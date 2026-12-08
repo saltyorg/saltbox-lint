@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var variableContextDirectories = []string{"roles", "resources/roles", "group_vars", "host_vars", "inventory", "inventories"}
+var variableContextDirectories = []string{"roles", "resources/roles", retiredRolesDirectory, "group_vars", "host_vars", "inventory", "inventories"}
 
 func variableContextDirectory(name string) bool {
 	return slices.Contains(variableContextDirectories, name)
@@ -39,9 +39,14 @@ func localhostInventoryOverride(name string) bool {
 	return false
 }
 
+// variableDeclarationPath reports the files a variables-only context reads:
+// variable declarations and the role metadata that defines owned variables.
 func variableDeclarationPath(name string) bool {
 	if !supportedSource(name) {
 		return false
+	}
+	if roleMetadataPath(name) {
+		return true
 	}
 	kind, _, _ := classify(name)
 	return variableDeclarationSource(&Source{Path: name, Kind: kind})

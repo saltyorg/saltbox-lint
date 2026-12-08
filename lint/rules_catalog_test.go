@@ -10,8 +10,8 @@ import (
 // Executable metadata makes every advertised policy earn a pass and a failure.
 func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 	rules := Rules()
-	if len(rules) != 38 {
-		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables and include loop variables", len(rules))
+	if len(rules) != 39 {
+		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables and role metadata ownership", len(rules))
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -46,6 +46,9 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 					path = "roles/example/tasks/main.yml"
 				}
 				files := map[string]string{path: input}
+				if roleMetadataExampleRules[r.ID] {
+					files[exampleMetadataPath] = exampleMetadata
+				}
 				if !bad && (r.ID == "traefik-adapter-contract" || r.ID == "traefik-renderer-contract") {
 					defaults, tasks, ok := strings.Cut(input, "\n---\n")
 					if !ok {
@@ -84,6 +87,14 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 		})
 	}
 }
+
+// Metadata rules judge files against a role's metadata, so their examples
+// run beside this one.
+const exampleMetadataPath = "roles/example/meta/saltbox_role.yml"
+const exampleMetadata = "schema: 1\ninstances:\n  multi: [\"example\"]\npaths:\n  folder: \"{name}\"\n"
+
+var roleMetadataExampleRules = map[string]bool{"role-metadata-owned-keys": true}
+
 func TestEngineAcceptsAdditionalPoliciesWithoutCatalogCeiling(t *testing.T) {
 	p := traefikProject(map[string]string{"example.yml": "{}\n"})
 	rules := append(Rules(), Rule{ID: "additional-policy", Kinds: []Kind{Generic}, Check: func(_ *Project, s *Source) []Diagnostic {

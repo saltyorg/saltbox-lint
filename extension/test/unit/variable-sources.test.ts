@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { variableDeclarationPath } from "../../src/variable-sources.ts";
 
-test("declaration paths include defaults, vars and inventory but exclude tasks and user overrides", () => {
+test("declaration paths include defaults, vars, inventory and role metadata but exclude tasks and user overrides", () => {
   for (const file of [
     "roles/example/defaults/main.yml",
     "resources/roles/example/vars/nested/main.yaml",
@@ -15,6 +15,9 @@ test("declaration paths include defaults, vars and inventory but exclude tasks a
     "inventory.yaml",
     "vars.yml",
     "vars.yaml",
+    "roles/example/meta/saltbox_role.yml",
+    "resources/roles/example/meta/saltbox_role.yml",
+    "roles_retired/example.yml",
   ])
     assert.equal(variableDeclarationPath(file), true, file);
   for (const file of [
@@ -28,6 +31,10 @@ test("declaration paths include defaults, vars and inventory but exclude tasks a
     "inventory/prod/tasks/main.yml",
     "roles/example/defaults/data.txt",
     "inventory.yaml.j2",
+    "roles/example/meta/main.yml",
+    "roles/example/meta/nested/saltbox_role.yml",
+    "roles_retired/example.yaml",
+    "roles_retired/nested/example.yml",
   ])
     assert.equal(variableDeclarationPath(file), false, file);
 });

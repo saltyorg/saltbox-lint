@@ -31,6 +31,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-directory-name](#role-directory-name)
 - [role-docker-state](#role-docker-state)
 - [role-lookup-target](#role-lookup-target)
+- [role-metadata-owned-keys](#role-metadata-owned-keys)
 - [role-var-empty-default](#role-var-empty-default)
 - [role-variable-prefix](#role-variable-prefix)
 - [role-web-contract](#role-web-contract)
@@ -504,7 +505,7 @@ Keep lint allowances exact and local
 
 Use # saltbox-lint allow cmd-shell on a Docker healthcheck test key that needs shell execution, or # saltbox-lint ignore RULE_ID after YAML code on the primary finding line. An inline ignore suppresses only the named rule on that physical line, or on every line of a multi-line flow scalar or flow collection it directly follows, never YAML syntax or lint-directive validation. Unknown, malformed and misplaced directives fail, as do ignores that suppress no finding; unnecessary cmd-shell allowances fail. Quoted and block scalar contents are not comments.
 
-Source kinds: defaults, generic, handlers, inventory, playbook, tasks, vars. Scope: file. Automatic fix: false.
+Source kinds: defaults, generic, handlers, inventory, playbook, retired-role, role-metadata, tasks, vars. Scope: file. Automatic fix: false.
 
 Expected example:
 
@@ -598,7 +599,7 @@ Use snake_case role directories
 
 Role directories under roles and resources/roles use lowercase snake_case names; each selected source reports its own invalid owner.
 
-Source kinds: defaults, generic, handlers, tasks, vars. Scope: file path. Automatic fix: false.
+Source kinds: defaults, generic, handlers, role-metadata, tasks, vars. Scope: file path. Automatic fix: false.
 
 Expected example:
 
@@ -652,6 +653,28 @@ Violation example:
 
 ```yaml
 example_role_value: "{{ lookup('role_var', '_value') }}"
+```
+
+## role-metadata-owned-keys
+
+Leave metadata-owned variables to the metadata
+
+A role's meta/saltbox_role.yml defines its instance variable (_instances or _name), its _role_paths_folder and _role_paths_location, and each sidecar's name and path variables; its renamed_from old names are retired. No defaults, vars or inventory file defines any of them. User overrides in localhost.yml and host_vars/localhost are exempt. Derived variables built from them stay in defaults. Removing a definition changes behaviour and has no automatic fix.
+
+Source kinds: defaults, inventory, vars. Scope: project role metadata and variable declarations. Automatic fix: false.
+
+Expected example:
+
+```yaml
+example_role_paths_folders_list:
+  - "{{ example_role_paths_location }}"
+```
+
+Violation example:
+
+```yaml
+# roles/example/meta/saltbox_role.yml declares paths
+example_role_paths_location: "{{ server_appdata_path }}/example"
 ```
 
 ## role-var-empty-default

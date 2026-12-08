@@ -11,6 +11,7 @@ type analysis struct {
 	namespaces           map[string][]RelatedLocation
 	namespaceReads       map[*Source][]RoleReference
 	variableDeclarations map[string][]RelatedLocation
+	roleCatalog          *roleCatalog
 }
 
 type traefikRoleIdentity struct{ path, name string }

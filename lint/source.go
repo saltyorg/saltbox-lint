@@ -135,6 +135,9 @@ func classify(filename string) (Kind, string, string) {
 	}
 	if len(parts) >= roleStart+4 && parts[roleStart] == "roles" {
 		kind := Generic
+		if len(parts) == roleStart+4 && parts[roleStart+2] == "meta" && parts[roleStart+3] == roleMetadataFile {
+			return RoleMetadata, parts[roleStart+1], strings.Join(parts[:roleStart+2], "/")
+		}
 		switch parts[roleStart+2] {
 		case "defaults":
 			kind = Defaults
@@ -172,6 +175,9 @@ func classify(filename string) (Kind, string, string) {
 		case "playbooks":
 			return Playbook, "", ""
 		}
+	}
+	if len(parts) == 2 && parts[0] == retiredRolesDirectory && strings.HasSuffix(parts[1], ".yml") {
+		return RetiredRole, "", ""
 	}
 	if parts[0] == "group_vars" || parts[0] == "host_vars" {
 		return Inventory, "", ""

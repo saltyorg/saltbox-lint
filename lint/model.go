@@ -53,6 +53,10 @@ const (
 	Inventory Kind = "inventory"
 	Playbook  Kind = "playbook"
 	Template  Kind = "template"
+	// RoleMetadata is roles/<role>/meta/saltbox_role.yml; RetiredRole is
+	// roles_retired/<role>.yml, the metadata of a removed role.
+	RoleMetadata Kind = "role-metadata"
+	RetiredRole  Kind = "retired-role"
 )
 
 type Source struct {
