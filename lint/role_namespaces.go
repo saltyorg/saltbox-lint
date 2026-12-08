@@ -29,7 +29,8 @@ func roleNamespaceDirectories(source *Source) []string {
 				continue
 			}
 			for _, role := range referenceRolePaths(source, prefix) {
-				for _, kind := range []string{"defaults", "tasks", "handlers", "vars"} {
+				// meta holds the role metadata, which owns a namespace too.
+				for _, kind := range []string{"defaults", "tasks", "handlers", "vars", "meta"} {
 					dirs[path.Join(role, kind)] = true
 				}
 			}
@@ -54,6 +55,25 @@ func roleNamespaceOwners(project *Project) map[string][]RelatedLocation {
 	for _, name := range sortedKeys(project.Sources) {
 		source := project.Sources[name]
 		if source == nil || source.Role == "" || source.RolePath == "" || len(source.parseDiagnostics) > 0 {
+			continue
+		}
+		// A role's metadata defines its variables, so it establishes the
+		// namespace even for a role without defaults. A role's defaults sort
+		// first and keep anchoring roles that have both.
+		if meta := parseRoleMeta(source); meta != nil && meta.version == 1 && !meta.retired && source.Kind == RoleMetadata {
+			if _, ok := anchors[source.RolePath]; !ok {
+				node := meta.single
+				if node == nil {
+					node = meta.multi
+				}
+				if node == nil {
+					node = meta.document
+				}
+				anchors[source.RolePath] = anchor{role: source.Role, rank: 1, location: RelatedLocation{
+					Path: source.Path, Span: node.Span,
+					Message: fmt.Sprintf("role %q owns the %q variable namespace", source.Role, source.Role+"_"),
+				}}
+			}
 			continue
 		}
 		if source.Kind != Defaults {

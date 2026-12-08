@@ -501,3 +501,30 @@ func TestRoleVariablePrefixOwnershipChangedSinceOwnerLifecycle(t *testing.T) {
 		})
 	}
 }
+
+// Role metadata establishes a namespace for a role without defaults, and a
+// selected foreign defaults file reads it as context.
+func TestRoleVariablePrefixMetadataOwner(t *testing.T) {
+	root := t.TempDir()
+	meta := filepath.Join(root, "roles/kcptun_client/meta/saltbox_role.yml")
+	writeTestSource(t, meta, "schema: 1\ninstances:\n  single: \"kcptun_client\"\n")
+	foreign := filepath.Join(root, "roles/periphery/defaults/main.yml")
+	writeTestSource(t, foreign, "periphery_name: periphery\nkcptun_client_role_port: 1\n")
+	p, err := Load(t.Context(), Options{Root: root, Paths: []string{foreign}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := Analyze(p, prefixRules())
+	if len(ds) != 1 || ds[0].RuleID != "role-variable-prefix" || len(ds[0].Related) != 1 || ds[0].Related[0].Path != "roles/kcptun_client/meta/saltbox_role.yml" {
+		t.Fatalf("diagnostics=%+v", ds)
+	}
+	// Defaults keep anchoring a role that has both.
+	writeTestSource(t, filepath.Join(root, "roles/kcptun_client/defaults/main.yml"), "kcptun_client_name: kcptun_client\n")
+	p, err = Load(t.Context(), Options{Root: root, Paths: []string{root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owners := roleNamespaceOwners(p)["kcptun_client"]; len(owners) != 1 || owners[0].Path != "roles/kcptun_client/defaults/main.yml" {
+		t.Fatalf("owners=%+v", owners)
+	}
+}
