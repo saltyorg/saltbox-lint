@@ -20,6 +20,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [docker-image-contract](#docker-image-contract)
 - [docker-vars-policy](#docker-vars-policy)
 - [git-clone-resource](#git-clone-resource)
+- [include-loop-var](#include-loop-var)
 - [jinja-conditional-length](#jinja-conditional-length)
 - [jinja-layout](#jinja-layout)
 - [jinja-redundant-conditional-parentheses](#jinja-redundant-conditional-parentheses)
@@ -409,6 +410,30 @@ Violation example:
 
 ```yaml
 - git: {repo: example}
+```
+
+## include-loop-var
+
+Name the loop variable of include loops
+
+A loop or with_ lookup on include_tasks, include_role, import_tasks or import_role sets loop_control.loop_var to a literal name other than item. Included tasks may loop again, and their default item would overwrite the outer value. Loops on other modules cannot nest and are not checked. Renaming item in the included files is a semantic change with no automatic fix.
+
+Source kinds: handlers, playbook, tasks. Scope: file. Automatic fix: false.
+
+Expected example:
+
+```yaml
+- include_tasks: instance.yml
+  loop: "{{ example_instances }}"
+  loop_control:
+    loop_var: instance
+```
+
+Violation example:
+
+```yaml
+- include_tasks: instance.yml
+  loop: "{{ example_instances }}"
 ```
 
 ## jinja-conditional-length

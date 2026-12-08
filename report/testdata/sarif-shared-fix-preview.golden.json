@@ -218,6 +218,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#git-clone-resource"
             },
             {
+              "id": "include-loop-var",
+              "shortDescription": {
+                "text": "Name the loop variable of include loops"
+              },
+              "fullDescription": {
+                "text": "A loop or with_ lookup on include_tasks, include_role, import_tasks or import_role sets loop_control.loop_var to a literal name other than item. Included tasks may loop again, and their default item would overwrite the outer value. Loops on other modules cannot nest and are not checked. Renaming item in the included files is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "A loop or with_ lookup on include_tasks, include_role, import_tasks or import_role sets loop_control.loop_var to a literal name other than item. Included tasks may loop again, and their default item would overwrite the outer value. Loops on other modules cannot nest and are not checked. Renaming item in the included files is a semantic change with no automatic fix.\n\nValid example:\n- include_tasks: instance.yml\n  loop: \"{{ example_instances }}\"\n  loop_control:\n    loop_var: instance\n\n\nInvalid example:\n- include_tasks: instance.yml\n  loop: \"{{ example_instances }}\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#include-loop-var"
+            },
+            {
               "id": "jinja-conditional-length",
               "shortDescription": {
                 "text": "Wrap long inline conditionals"
@@ -523,7 +536,7 @@
       "results": [
         {
           "ruleId": "jinja-layout",
-          "ruleIndex": 17,
+          "ruleIndex": 18,
           "level": "error",
           "message": {
             "text": "align continuation operator with its expression content\nalign continuation operator with its expression content."
@@ -550,7 +563,7 @@
         },
         {
           "ruleId": "jinja-layout",
-          "ruleIndex": 17,
+          "ruleIndex": 18,
           "level": "error",
           "message": {
             "text": "align continuation operator with its expression content\nalign continuation operator with its expression content."
@@ -577,7 +590,7 @@
         },
         {
           "ruleId": "jinja-layout",
-          "ruleIndex": 17,
+          "ruleIndex": 18,
           "level": "error",
           "message": {
             "text": "align continuation operator with its expression content\nalign continuation operator with its expression content."

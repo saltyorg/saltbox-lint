@@ -95,6 +95,39 @@ func checkAnsibleStaticImports(_ *Project, s *Source) []Diagnostic {
 	}
 	return ds
 }
+
+// includeLoopModules are the actions whose loops run other task files, where
+// an inner loop's default item would overwrite the outer loop's value.
+var includeLoopModules = map[string]bool{"include_tasks": true, "include_role": true, "import_tasks": true, "import_role": true}
+
+func checkIncludeLoopVar(_ *Project, s *Source) []Diagnostic {
+	var ds []Diagnostic
+	for _, task := range TasksIn(s) {
+		if !includeLoopModules[task.Module] {
+			continue
+		}
+		var loop *Node
+		for _, entry := range task.Node.Entries {
+			if key := entry.Key.Value; key == "loop" || strings.HasPrefix(key, "with_") {
+				loop = entry.Key
+				break
+			}
+		}
+		if loop == nil {
+			continue
+		}
+		span := loop.Span
+		if name := task.Node.Get("loop_control").Get("loop_var"); name != nil {
+			kind, text := EffectiveScalar(name)
+			if kind == "string" && strings.TrimSpace(text) != "" && strings.TrimSpace(text) != "item" {
+				continue
+			}
+			span = name.Span
+		}
+		ds = append(ds, ansibleDiagnostic(s, "include-loop-var", span, task.Module+" loop does not name its loop variable", "Set loop_control.loop_var to a name other than item, and use that name in the included tasks."))
+	}
+	return ds
+}
 func checkRoleDirectoryName(_ *Project, s *Source) []Diagnostic {
 	if s.Role == "" || ansibleRoleName.MatchString(s.Role) {
 		return nil

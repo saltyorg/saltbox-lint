@@ -326,3 +326,33 @@ func TestAnsibleTaskMetadataCannotHideActions(t *testing.T) {
 		})
 	}
 }
+func TestIncludeLoopVar(t *testing.T) {
+	const id = "include-loop-var"
+	for _, tc := range []struct{ name, input, span string }{
+		{"loop without control", "- include_tasks: one.yml\n  loop: \"{{ items }}\"\n", "loop"},
+		{"with_items", "- ansible.builtin.include_tasks: one.yml\n  with_items: \"{{ items }}\"\n", "with_items"},
+		{"include_role", "- include_role: {name: other}\n  loop: [a, b]\n", "loop"},
+		{"explicit item", "- include_tasks: one.yml\n  loop: [a]\n  loop_control:\n    loop_var: item\n", "item"},
+		{"control without loop_var", "- include_tasks: one.yml\n  loop: [a]\n  loop_control:\n    label: x\n", "loop"},
+		{"empty name", "- include_tasks: one.yml\n  loop: [a]\n  loop_control:\n    loop_var: ''\n", "''"},
+		{"action form", "- action: include_tasks one.yml\n  loop: [a]\n", "loop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAnsible(t, "roles/example/tasks/main.yml", tc.input, id, tc.span, "loop_control.loop_var")
+			nested := "- name: Parent\n  block:\n" + indentText(tc.input, 4)
+			assertAnsible(t, "roles/example/handlers/main.yml", nested, id, tc.span, "loop_control.loop_var")
+			play := "- hosts: all\n  tasks:\n" + indentText(tc.input, 4)
+			assertAnsible(t, "saltbox.yml", play, id, tc.span, "loop_control.loop_var")
+		})
+	}
+	for _, input := range []string{
+		"- include_tasks: one.yml\n  loop: [a]\n  loop_control:\n    loop_var: instance\n",
+		"- include_role: {name: other}\n  with_items: [a]\n  loop_control: {loop_var: outer_item}\n",
+		"- debug: {msg: '{{ item }}'}\n  loop: [a]\n",
+		"- include_tasks: one.yml\n",
+	} {
+		if ds := ansibleDiagnostics(t, "roles/example/tasks/main.yml", input, id); len(ds) > 0 {
+			t.Errorf("%q: unexpected %+v", input, ds)
+		}
+	}
+}
