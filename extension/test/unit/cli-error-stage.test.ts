@@ -208,7 +208,7 @@ test("context wrappers retain their exact source-owned formats", () => {
   );
   assert.ok(
     references.includes(
-      '[]string{"defaults", "vars", "tasks", "handlers", "templates"}',
+      '[]string{"defaults", "vars", "tasks", "handlers", "templates", "meta"}',
     ),
   );
   assert.ok(

@@ -387,6 +387,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-schema"
             },
             {
+              "id": "role-renamed-reference",
+              "shortDescription": {
+                "text": "Use renamed variables by their new names"
+              },
+              "fullDescription": {
+                "text": "Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one as its role-level name. A per-instance key that is also an old name still works through role_var, so lookups that reach it as an instance alias are allowed. Renaming a use is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one as its role-level name. A per-instance key that is also an old name still works through role_var, so lookups that reach it as an instance alias are allowed. Renaming a use is a semantic change with no automatic fix.\n\nValid example:\n- debug:\n    msg: \"{{ example_role_paths_location }}\"\n\n\nInvalid example:\n- debug:\n    msg: \"{{ example_paths_location }}\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-renamed-reference"
+            },
+            {
               "id": "role-var-empty-default",
               "shortDescription": {
                 "text": "Use role_var empty-value defaults"
@@ -609,7 +622,7 @@
         },
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 40,
+          "ruleIndex": 41,
           "level": "error",
           "message": {
             "text": "second rule"

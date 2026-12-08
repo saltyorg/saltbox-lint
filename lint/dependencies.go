@@ -56,6 +56,40 @@ type DependencyDirectory struct {
 	Path          string   `json:"path"`
 	Members       []string `json:"members"`
 	VariablesOnly bool     `json:"variables_only,omitempty"`
+	// MetadataOnly observes only role metadata files below the directory.
+	MetadataOnly bool `json:"metadata_only,omitempty"`
+}
+
+// contextMode is how much of a context directory a source reads. A directory
+// needed in several modes is read in the widest one.
+type contextMode uint8
+
+const (
+	metadataContext contextMode = iota + 1
+	variableContext
+	fullContext
+)
+
+// admits reports whether a file below a directory read in this mode is part
+// of the observation.
+func (m contextMode) admits(name string) bool {
+	switch m {
+	case metadataContext:
+		return roleMetadataPath(name)
+	case variableContext:
+		return variableDeclarationPath(name)
+	}
+	return true
+}
+
+func directoryMode(d DependencyDirectory) contextMode {
+	switch {
+	case d.MetadataOnly:
+		return metadataContext
+	case d.VariablesOnly:
+		return variableContext
+	}
+	return fullContext
 }
 
 func contextRequirements(s *Source, rules []Rule) []ContextRequirement {
@@ -82,8 +116,13 @@ func sortedContextRequirements(needs map[ContextRequirement]bool) []ContextRequi
 	slices.Sort(values)
 	return values
 }
-func contextDirectories(s *Source, rules []Rule) []string {
+
+// contextDirectoryModes gives each context directory of a source the mode it
+// is read in. Variable context directories are read for their declarations
+// only; the metadata catalog alone reads only metadata files.
+func contextDirectoryModes(s *Source, rules []Rule) map[string]contextMode {
 	dirs := map[string]bool{}
+	metadata := map[string]bool{}
 	for _, need := range contextRequirements(s, rules) {
 		switch need {
 		case OwningRole:
@@ -114,7 +153,7 @@ func contextDirectories(s *Source, rules []Rule) []string {
 			}
 		case RoleMetadataCatalog:
 			for _, dir := range []string{"roles", "resources/roles", retiredRolesDirectory} {
-				dirs[dir] = true
+				metadata[dir] = true
 			}
 		case VariableDeclarations:
 			if variableDeclarationSource(s) {
@@ -124,7 +163,17 @@ func contextDirectories(s *Source, rules []Rule) []string {
 			}
 		}
 	}
-	return sortedKeys(dirs)
+	modes := map[string]contextMode{}
+	for dir := range metadata {
+		modes[dir] = metadataContext
+	}
+	for dir := range dirs {
+		modes[dir] = fullContext
+		if variableContextDirectory(dir) {
+			modes[dir] = variableContext
+		}
+	}
+	return modes
 }
 
 func dependencyRecord(p *Project, rules []Rule) *AnalysisRecord {
@@ -165,18 +214,20 @@ func dependencyRecord(p *Project, rules []Rule) *AnalysisRecord {
 				files[file] = true
 			}
 		}
-		dirs := append(contextDirectories(source, rules), p.referenceDirectories[name]...)
-		slices.Sort(dirs)
-		for _, dir := range slices.Compact(dirs) {
+		modes := contextDirectoryModes(source, rules)
+		for _, dir := range p.referenceDirectories[name] {
+			modes[dir] = fullContext
+		}
+		for _, dir := range sortedKeys(modes) {
 			if p.excluded[dir] || p.configuration.excludes(dir) {
 				continue
 			}
-			variablesOnly := variableContextDirectory(dir) && !slices.Contains(p.referenceDirectories[name], dir)
+			mode := modes[dir]
 			directoryMembers := members[dir]
-			if p.referenceDirectories != nil || variableContextDirectory(dir) {
+			if p.referenceDirectories != nil || mode != fullContext {
 				directoryMembers = nil
 				for _, context := range names {
-					if strings.HasPrefix(context, dir+"/") && (!variablesOnly || variableDeclarationPath(context)) {
+					if strings.HasPrefix(context, dir+"/") && mode.admits(context) {
 						directoryMembers = append(directoryMembers, context)
 					}
 				}
@@ -187,7 +238,7 @@ func dependencyRecord(p *Project, rules []Rule) *AnalysisRecord {
 			for _, context := range directoryMembers {
 				files[context] = true
 			}
-			record.Directories = append(record.Directories, DependencyDirectory{Path: dir, State: p.directories[dir], Members: directoryMembers, VariablesOnly: variablesOnly})
+			record.Directories = append(record.Directories, DependencyDirectory{Path: dir, State: p.directories[dir], Members: directoryMembers, VariablesOnly: mode == variableContext, MetadataOnly: mode == metadataContext})
 		}
 		// Literal template targets include negative lookups. Directory observations
 		// also invalidate newly admitted templates regardless of filename extension.
@@ -222,7 +273,7 @@ func dependencyRecord(p *Project, rules []Rule) *AnalysisRecord {
 			}
 			for i := range record.Directories {
 				directory := &record.Directories[i]
-				if strings.HasPrefix(owner, directory.Path+"/") && (!directory.VariablesOnly || variableDeclarationPath(owner)) && !slices.Contains(directory.Members, owner) {
+				if strings.HasPrefix(owner, directory.Path+"/") && directoryMode(*directory).admits(owner) && !slices.Contains(directory.Members, owner) {
 					directory.Members = append(directory.Members, owner)
 					slices.Sort(directory.Members)
 				}

@@ -476,9 +476,12 @@ Analysis records cover every selected source, including clean and invalid YAML,
 with the canonical root, a source-set generation digest, exact primary SHA-256
 and dependency observations. Each source lists required files and conservative
 conventional directories with admitted members. Directory observations with
-`variables_only: true` cover defaults, vars
+`variables_only: true` cover defaults, vars, role metadata
 and inventory declarations across the project, excluding tasks, templates and
-user `localhost.yml` overrides. This scope also observes new declaration files.
+user `localhost.yml` overrides. Observations with `metadata_only: true` cover
+only role metadata: each role's `meta/saltbox_role.yml` and `roles_retired/*.yml`.
+A directory carries at most one of the two flags. Both scopes also observe new
+files of their kind.
 File states distinguish read bytes, physically missing paths, unavailable or Git-excluded inputs, and regular
 or nonregular project identity markers. Separate `identity` observations preserve
 marker existence/type independently of loaded YAML bytes. `discovery` records

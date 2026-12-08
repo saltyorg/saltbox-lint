@@ -64,6 +64,8 @@ type ownedKey struct {
 	node *Node
 	meta *roleMeta
 	old  bool
+	// replacement is the variable that replaced an old name.
+	replacement string
 }
 
 func metadataRoleName(s *Source) string {
@@ -158,25 +160,34 @@ func (m *roleMeta) ownedKeys() []ownedKey {
 	} else if m.single != nil {
 		add(r+"_name", m.single, false)
 	}
+	// Each key points at the value that sets it, or at the mapping that
+	// gives it a default.
+	at := func(declared, fallback *Node) *Node {
+		if declared != nil {
+			return declared
+		}
+		return fallback
+	}
 	if m.paths != nil {
-		add(r+"_role_paths_folder", m.paths, false)
-		add(r+"_role_paths_location", m.paths, false)
+		add(r+"_role_paths_folder", at(at(m.shared, m.paths.Get("folder")), m.paths), false)
+		add(r+"_role_paths_location", at(at(m.shared, m.paths.Get("location")), m.paths), false)
 	}
 	for _, sidecar := range m.sidecars {
 		prefix := r + "_role_" + sidecar.id
-		add(prefix+"_name", sidecar.key, false)
+		add(prefix+"_name", at(sidecar.name, sidecar.key), false)
 		if sidecar.noData {
 			continue
 		}
 		if !sidecar.existing || sidecar.folder != nil {
-			add(prefix+"_paths_folder", sidecar.key, false)
+			add(prefix+"_paths_folder", at(sidecar.folder, sidecar.key), false)
 		}
 		if !sidecar.existing || sidecar.location != nil {
-			add(prefix+"_paths_location", sidecar.key, false)
+			add(prefix+"_paths_location", at(sidecar.location, sidecar.key), false)
 		}
 	}
 	for _, name := range m.renamed {
 		add(name.old, name.node, true)
+		keys[len(keys)-1].replacement = name.key
 	}
 	return keys
 }

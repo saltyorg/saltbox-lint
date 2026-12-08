@@ -1,5 +1,5 @@
 import type { AnalysisRecord, SourceDependencies } from "./protocol.ts";
-import { variableDeclarationPath } from "./variable-sources.ts";
+import { directoryAdmits } from "./variable-sources.ts";
 
 interface Entry {
   record: SourceDependencies;
@@ -40,10 +40,9 @@ const observesDirectory = (
 ) => {
   if (contains(directory.path, file))
     return (
-      !directory.variables_only ||
       file === directory.path ||
       file.endsWith("/.gitignore") ||
-      variableDeclarationPath(file)
+      directoryAdmits(directory, file)
     );
   if (file === ".gitignore") return true;
   if (!file.endsWith("/.gitignore")) return false;

@@ -415,3 +415,78 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 	}
 	return ds
 }
+
+// checkRoleRenamedReference rejects uses of renamed_from old names: reads in
+// Jinja, assignments in task vars and set_fact, and role_var lookups whose
+// role-level name is an old name. A per-instance key that is also an old name
+// still works through role_var, so alias lookups are not reported.
+func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
+	if p == nil {
+		return nil
+	}
+	old := map[string]ownedKey{}
+	for name, owners := range projectRoleCatalog(p).owned {
+		for _, owner := range owners {
+			if owner.old {
+				old[name] = owner
+			}
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	var ds []Diagnostic
+	report := func(span Span, name, use string) {
+		owner := old[name]
+		d := Diagnostic{Path: s.Path, RuleID: "role-renamed-reference", Severity: "error", Span: span, Message: fmt.Sprintf("%s old name %q, renamed to %q in %s", use, name, owner.replacement, owner.meta.describe()), Expected: fmt.Sprintf("Use %s instead.", owner.replacement)}
+		if !owner.meta.external {
+			d.Related = []RelatedLocation{{Path: owner.meta.source.Path, Span: owner.node.Span, Message: "renamed_from lists the old name here"}}
+		}
+		ds = append(ds, d)
+	}
+	expressions := RuntimeExpressions(s)
+	if s.Kind == Template {
+		expressions = scanTemplate(s).expressions
+	}
+	for _, expression := range expressions {
+		for _, token := range VariableReads(expression) {
+			if _, found := old[token.Text]; found {
+				report(token.Span, token.Text, "reads")
+			}
+		}
+	}
+	if s.Kind == Template {
+		return ds
+	}
+	for _, read := range sourceRoleReferences(s) {
+		if read.Target == "" || read.TargetKind == "dynamic" {
+			continue
+		}
+		for _, suffix := range read.Suffixes {
+			name := read.Target + "_role" + suffix
+			if suffix == "_name" {
+				name = read.Target + suffix
+			}
+			if _, found := old[name]; found {
+				report(Span(read.Location.Span), name, "looks up")
+			}
+		}
+	}
+	for _, task := range TasksIn(s) {
+		var entries []Entry
+		if task.Vars != nil && task.Vars.Kind == "mapping" {
+			entries = append(entries, task.Vars.Entries...)
+		}
+		if task.Module == "set_fact" {
+			entries = append(entries, task.mappingArgumentEntries()...)
+		}
+		for _, entry := range entries {
+			if entry.Key != nil && entry.Key.Kind == "string" {
+				if _, found := old[entry.Key.Value]; found {
+					report(entry.Key.Span, entry.Key.Value, "sets")
+				}
+			}
+		}
+	}
+	return ds
+}

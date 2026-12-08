@@ -268,7 +268,7 @@ func dependencyReason(source SourceDependencies, name string) string {
 	case slices.ContainsFunc(source.Identity, func(file DependencyFile) bool { return file.Path == name }):
 		return "project-identity"
 	case slices.ContainsFunc(source.Directories, func(dir DependencyDirectory) bool {
-		if dir.VariablesOnly && !variableDeclarationPath(name) {
+		if !directoryMode(dir).admits(name) {
 			return false
 		}
 		return name == dir.Path || strings.HasPrefix(name, dir.Path+"/")

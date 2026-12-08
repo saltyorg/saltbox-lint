@@ -96,6 +96,76 @@ test("variable-only directory metadata keeps declaration membership strict while
   assert.throws(() => parseCheck(wire(report(invalidMember)), true));
 });
 
+test("metadata-only directory observations invalidate only role metadata changes", () => {
+  const a = source("a");
+  a.directories = [
+    { path: "roles", state: "directory", members: [], metadata_only: true },
+    {
+      path: "roles_retired",
+      state: "missing",
+      members: [],
+      metadata_only: true,
+    },
+  ];
+  for (const [file, expected] of [
+    ["roles/b/meta/saltbox_role.yml", true],
+    ["roles_retired/b.yml", true],
+    ["roles_retired", true],
+    ["roles/b/.gitignore", true],
+    ["roles/b/defaults/main.yml", false],
+    ["roles/b/vars/main.yml", false],
+    ["roles/b/tasks/main.yml", false],
+    ["roles/b/meta/main.yml", false],
+  ] as const) {
+    const graph = new Dependencies();
+    graph.accept("one", report(a), graph.begin(), true);
+    const token = graph.begin();
+    assert.deepEqual(
+      [...graph.event("one", "/project", file)!],
+      expected ? [a.path] : [],
+      file,
+    );
+    assert.equal(graph.accept("one", report(a), token, false), !expected, file);
+  }
+});
+
+test("metadata-only directory records accept only metadata members and one mode", () => {
+  const metadata = "roles/b/meta/saltbox_role.yml";
+  const a = source("a");
+  a.files.push({ path: metadata, sha256: hash("schema: 1\n"), state: "read" });
+  a.directories = [
+    {
+      path: "roles",
+      state: "directory",
+      members: [metadata],
+      metadata_only: true,
+    },
+  ];
+  const wire = (value: unknown) =>
+    JSON.stringify({
+      schema_version: 2,
+      diagnostics: [],
+      fixes: [],
+      analysis: value,
+    });
+  // The owning task file is read below roles/ but is not metadata.
+  assert.ok(parseCheck(wire(report(a)), true).analysis);
+  for (const directory of [
+    { ...a.directories[0], metadata_only: false },
+    { ...a.directories[0], metadata_only: "true" },
+    { ...a.directories[0], variables_only: true },
+    { ...a.directories[0], members: [] },
+    { ...a.directories[0], members: [metadata, a.path] },
+  ]) {
+    const invalid = { ...a, directories: [directory] };
+    assert.throws(
+      () => parseCheck(wire({ ...report(a), sources: [invalid] }), true),
+      Error,
+      JSON.stringify(directory),
+    );
+  }
+});
+
 test("dependency lifecycle observes clean files, missing creations, directories and deletions within owning roots", () => {
   const graph = new Dependencies();
   const a = source("a"),

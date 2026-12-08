@@ -652,3 +652,30 @@ func queryReferenceBoundaryFixture(t *testing.T, input string) ReferenceReport {
 	}
 	return selected
 }
+
+func TestReferencesResolveMetadataOwnedVariables(t *testing.T) {
+	root := t.TempDir()
+	primary := filepath.Join(root, "roles/a/tasks/main.yml")
+	writeTestSource(t, primary, "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='b') }} {{ lookup('role_var', '_postgres_name', role='b') }}\"\n")
+	writeTestSource(t, filepath.Join(root, "roles/b/defaults/main.yml"), "b_role_paths_folders_list: []\n")
+	metadata := "schema: 1\ninstances:\n  single: \"b\"\npaths:\n  location: \"{appdata}/b\"\nsidecars:\n  postgres: {}\n"
+	writeTestSource(t, filepath.Join(root, "roles/b/meta/saltbox_role.yml"), metadata)
+	report, err := References(t.Context(), Options{Root: root, Paths: []string{primary}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"b_role_paths_location": "\"{appdata}/b\"", "b_role_postgres_name": "postgres"}
+	for _, read := range report.References {
+		if read.State != "resolved" || len(read.Candidates) != 1 {
+			t.Fatalf("metadata read: %#v", read)
+		}
+		declaration := read.Candidates[0].Declaration
+		if declaration.Provenance != "role-metadata" || declaration.Key.Path != "roles/b/meta/saltbox_role.yml" || metadata[declaration.Key.Span.Start:declaration.Key.Span.End] != want[declaration.Name] {
+			t.Errorf("declaration=%#v", declaration)
+		}
+		delete(want, declaration.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("unresolved: %v", want)
+	}
+}

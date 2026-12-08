@@ -159,7 +159,7 @@ func referenceContextDirectories(p *Project) map[string][]string {
 			}
 		}
 		for role := range roles {
-			for _, kind := range []string{"defaults", "vars", "tasks", "handlers", "templates"} {
+			for _, kind := range []string{"defaults", "vars", "tasks", "handlers", "templates", "meta"} {
 				dirs[path.Join(role, kind)] = true
 			}
 		}
@@ -346,6 +346,15 @@ func newRoleSymbolIndex(p *Project) roleSymbolIndex {
 					}
 				}
 			}
+		}
+		// Metadata defines its owned variables; each points at the value
+		// that sets it.
+		for _, key := range parseRoleMeta(source).ownedKeys() {
+			if key.old {
+				continue
+			}
+			declaration := RoleDeclaration{Name: key.name, Role: source.Role, RolePath: source.RolePath, Provenance: "role-metadata", Key: referenceLocation(source, key.node.Span), Value: referenceLocation(source, key.node.Span), Comments: []ReferenceLocation{}}
+			index.declarations = append(index.declarations, indexedRoleDeclaration{declaration: declaration, value: key.node})
 		}
 		for _, task := range TasksIn(source) {
 			if task.Vars != nil && task.Vars.Kind == "mapping" {
@@ -624,5 +633,5 @@ func referenceBindings(expression Expression) map[int]bool {
 }
 
 func roleDeclarationContext(source *Source) bool {
-	return slices.Contains([]Kind{Defaults, Vars, Tasks, Handlers}, source.Kind)
+	return slices.Contains([]Kind{Defaults, Vars, Tasks, Handlers, RoleMetadata}, source.Kind)
 }

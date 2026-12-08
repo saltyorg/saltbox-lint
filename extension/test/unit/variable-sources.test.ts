@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { variableDeclarationPath } from "../../src/variable-sources.ts";
+import {
+  directoryAdmits,
+  roleMetadataPath,
+  variableDeclarationPath,
+} from "../../src/variable-sources.ts";
 
 test("declaration paths include defaults, vars, inventory and role metadata but exclude tasks and user overrides", () => {
   for (const file of [
@@ -37,4 +41,36 @@ test("declaration paths include defaults, vars, inventory and role metadata but 
     "roles_retired/nested/example.yml",
   ])
     assert.equal(variableDeclarationPath(file), false, file);
+});
+
+test("metadata paths are exactly role metadata and retired role files", () => {
+  for (const file of [
+    "roles/example/meta/saltbox_role.yml",
+    "resources/roles/example/meta/saltbox_role.yml",
+    "roles_retired/example.yml",
+  ]) {
+    assert.equal(roleMetadataPath(file), true, file);
+    assert.equal(directoryAdmits({ metadata_only: true }, file), true, file);
+  }
+  for (const file of [
+    "roles/example/defaults/main.yml",
+    "roles/example/vars/main.yml",
+    "roles/example/tasks/main.yml",
+    "roles/example/meta/main.yml",
+    "roles/example/meta/nested/saltbox_role.yml",
+    "roles_retired/example.yaml",
+    "roles_retired/nested/example.yml",
+    "group_vars/all.yml",
+  ]) {
+    assert.equal(roleMetadataPath(file), false, file);
+    assert.equal(directoryAdmits({ metadata_only: true }, file), false, file);
+  }
+  assert.equal(
+    directoryAdmits(
+      { variables_only: true },
+      "roles/example/defaults/main.yml",
+    ),
+    true,
+  );
+  assert.equal(directoryAdmits({}, "roles/example/tasks/main.yml"), true);
 });

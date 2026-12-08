@@ -117,7 +117,11 @@ Candidates contain the requested suffix, constructed lookup name, lookup layer
 and declaration. Layers are `fallback`, `possible-primary` and their `-underscore`
 variants. Declarations retain their name, owning role/path, provenance, key/value
 locations and contiguous preceding or inline documentation comments. Provenance
-is `defaults`, `vars`, `inventory`, `task-vars` or `set-fact`. Alias declarations
+is `defaults`, `vars`, `inventory`, `task-vars`, `set-fact` or `role-metadata`.
+A `role-metadata` declaration is a variable a role's `meta/saltbox_role.yml`
+defines; its key and value locations are the metadata value that sets it, or the
+mapping that gives it a default. Saltbox's metadata read while checking Sandbox
+is outside the project root and is not indexed. Alias declarations
 retain both literal and dynamic source representations. Spelling candidates are
 nearby declared names, capped at 256 bytes per comparison. They are suggestions
 and never resolution evidence or lint findings.

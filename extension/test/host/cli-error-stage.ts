@@ -90,7 +90,15 @@ const unknown = "error_stage_unknown";
 
 // The paths below belong to the original first-definition fixture. Ownership
 // is fixture-declared; these comparisons perform no filesystem inspection.
-const contextKinds = ["defaults", "vars", "tasks", "handlers", "templates"];
+// Reference context also reads each role's meta/ for its role metadata.
+const contextKinds = [
+  "defaults",
+  "vars",
+  "tasks",
+  "handlers",
+  "templates",
+  "meta",
+];
 const contextDirectories = [
   ...[
     "navsource",

@@ -33,6 +33,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-lookup-target](#role-lookup-target)
 - [role-metadata-owned-keys](#role-metadata-owned-keys)
 - [role-metadata-schema](#role-metadata-schema)
+- [role-renamed-reference](#role-renamed-reference)
 - [role-var-empty-default](#role-var-empty-default)
 - [role-variable-prefix](#role-variable-prefix)
 - [role-web-contract](#role-web-contract)
@@ -705,6 +706,28 @@ instances:
   multi: [example]
 paths:
   location: "/opt/{folder}"
+```
+
+## role-renamed-reference
+
+Use renamed variables by their new names
+
+Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one as its role-level name. A per-instance key that is also an old name still works through role_var, so lookups that reach it as an instance alias are allowed. Renaming a use is a semantic change with no automatic fix.
+
+Source kinds: defaults, generic, handlers, inventory, playbook, tasks, template, vars. Scope: project role metadata and every role-visible source. Automatic fix: false.
+
+Expected example:
+
+```yaml
+- debug:
+    msg: "{{ example_role_paths_location }}"
+```
+
+Violation example:
+
+```yaml
+- debug:
+    msg: "{{ example_paths_location }}"
 ```
 
 ## role-var-empty-default

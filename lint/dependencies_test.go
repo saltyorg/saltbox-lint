@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,7 +59,9 @@ func TestDependencyContextAndNegativeObservations(t *testing.T) {
 	if states["roles/demo/templates/missing.conf"] != "missing" || states["roles/demo/templates/ignored.conf"] != "unavailable" || states["saltbox.yml"] != "missing" {
 		t.Fatalf("states: %v", states)
 	}
-	if len(record.Directories) != 5 {
+	// Five owning-role directories plus the metadata catalog, which observes
+	// only metadata files.
+	if len(record.Directories) != 8 || len(metadataOnlyDirectories(record.Directories)) != 3 {
 		t.Fatalf("directories: %v", record.Directories)
 	}
 	if p.Sources["roles/other/defaults/main.yml"] != nil {
@@ -108,8 +111,10 @@ func TestDependencySharedDockerAndSelectedParity(t *testing.T) {
 		t.Fatalf("selected/full mismatch: %v %v", got, want)
 	}
 	dirs := selected.Dependencies.Sources[0].Directories
-	if len(dirs) != 1 || dirs[0].Path != "resources/tasks/docker" || len(dirs[0].Members) != 2 {
-		t.Fatalf("shared: %+v", dirs)
+	catalog := metadataOnlyDirectories(dirs)
+	dirs = slices.DeleteFunc(slices.Clone(dirs), func(d DependencyDirectory) bool { return d.MetadataOnly })
+	if len(catalog) != 3 || len(dirs) != 1 || dirs[0].Path != "resources/tasks/docker" || len(dirs[0].Members) != 2 {
+		t.Fatalf("shared: %+v", selected.Dependencies.Sources[0].Directories)
 	}
 	before := selected.Dependencies.Generation
 	if err := os.Rename(filepath.Join(root, "resources/tasks/docker/policy.yml"), filepath.Join(root, "resources/tasks/docker/replaced.yaml")); err != nil {
@@ -207,5 +212,63 @@ func TestTemplateAliasDependencyPreservesConflictingCanonicalOverlay(t *testing.
 	}
 	if got, err := os.ReadFile(filename); err != nil || string(got) != saved {
 		t.Fatal("dependency capture changed saved source")
+	}
+}
+
+// metadataOnlyDirectories returns the paths of the metadata catalog's
+// directory observations, which must match exactly.
+func metadataOnlyDirectories(dirs []DependencyDirectory) []string {
+	var paths []string
+	for _, d := range dirs {
+		if d.MetadataOnly && !d.VariablesOnly {
+			paths = append(paths, d.Path)
+		}
+	}
+	if !slices.Equal(paths, []string{"resources/roles", "roles", retiredRolesDirectory}) {
+		return nil
+	}
+	return paths
+}
+
+func TestDependencyMetadataCatalogObservesOnlyMetadata(t *testing.T) {
+	root := t.TempDir()
+	source := putFile(t, root, "roles/demo/tasks/main.yml", "- debug:\n    msg: \"{{ demo_role_x }}\"\n")
+	putFile(t, root, "roles/other/defaults/main.yml", "other_role_enabled: true\n")
+	putFile(t, root, "roles/other/tasks/main.yml", "- debug: {msg: x}\n")
+	putFile(t, root, "roles/other/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"other\"\n")
+	putFile(t, root, "roles_retired/gone.yml", "schema: 1\nretired: true\n")
+	p, err := Load(t.Context(), Options{Root: root, Paths: []string{source}, IncludeAnalysis: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"roles/other/defaults/main.yml", "roles/other/tasks/main.yml"} {
+		if p.Sources[name] != nil {
+			t.Errorf("metadata catalog read %s", name)
+		}
+	}
+	var roles *DependencyDirectory
+	for i, d := range p.Dependencies.Sources[0].Directories {
+		if d.Path == "roles" {
+			roles = &p.Dependencies.Sources[0].Directories[i]
+		}
+	}
+	if roles == nil || !roles.MetadataOnly || roles.VariablesOnly || !slices.Equal(roles.Members, []string{"roles/other/meta/saltbox_role.yml"}) || p.Sources["roles_retired/gone.yml"] == nil {
+		t.Fatalf("catalog observation: %+v", roles)
+	}
+	source2 := SourceDependencies{Directories: []DependencyDirectory{*roles}}
+	for name, want := range map[string]string{"roles/other/meta/saltbox_role.yml": "dependency-scope", "roles/new/meta/saltbox_role.yml": "dependency-scope", "roles/other/defaults/main.yml": "", "roles/other/tasks/main.yml": ""} {
+		if got := dependencyReason(source2, name); got != want {
+			t.Errorf("%s: reason %q, want %q", name, got, want)
+		}
+	}
+	// A defaults file needs every declaration; the wider mode wins.
+	defaults := filepath.Join(root, "roles/demo/defaults/main.yml")
+	putFile(t, root, "roles/demo/defaults/main.yml", "demo_role_x: 1\n")
+	p, err = Load(t.Context(), Options{Root: root, Paths: []string{source, defaults}, IncludeAnalysis: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Sources["roles/other/defaults/main.yml"] == nil || p.Sources["roles/other/tasks/main.yml"] != nil {
+		t.Fatal("variables mode did not widen the shared directory read")
 	}
 }

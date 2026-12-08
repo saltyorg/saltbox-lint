@@ -150,3 +150,44 @@ func TestRoleMetadataSchemaSources(t *testing.T) {
 		t.Fatalf("Sandbox with Saltbox: %+v", ds)
 	}
 }
+
+func TestRoleRenamedReference(t *testing.T) {
+	const id = "role-renamed-reference"
+	metadata := map[string]string{
+		"roles/whisparr/meta/saltbox_role.yml":   "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  whisparr_role_paths_location:\n    - {name: \"whisparr_paths_location\", instance: \"whisparr\"}\n",
+		"roles/rocketchat/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"rocketchat\"\nrenamed_from:\n  rocketchat_role_mongodb_docker_image:\n    - {name: \"rocketchat_mongodb_role_docker_image\"}\n",
+	}
+	project := func(path, data string) *Project {
+		files := map[string]string{path: data}
+		for name, text := range metadata {
+			files[name] = text
+		}
+		return ansibleProject(t, "saltbox", files)
+	}
+	for _, tc := range []struct{ name, path, data, span, message string }{
+		{"task read", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_paths_location }}\"\n", "whisparr_paths_location", "reads old name"},
+		{"template read", "roles/other/templates/config.j2", "path={{ whisparr_paths_location }}\n", "whisparr_paths_location", "reads old name"},
+		{"defaults read", "roles/other/defaults/main.yml", "other_role_x: \"{{ rocketchat_mongodb_role_docker_image }}\"\n", "rocketchat_mongodb_role_docker_image", "renamed to \"rocketchat_role_mongodb_docker_image\""},
+		{"role-level lookup", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_docker_image', role='rocketchat_mongodb') }}\"\n", "lookup('role_var', '_docker_image', role='rocketchat_mongodb')", "looks up old name"},
+		{"task vars", "roles/other/tasks/main.yml", "- include_role: {name: whisparr}\n  vars:\n    whisparr_paths_location: /x\n", "whisparr_paths_location", "sets old name"},
+		{"set_fact", "roles/other/tasks/main.yml", "- set_fact:\n    whisparr_paths_location: /x\n", "whisparr_paths_location", "sets old name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := Analyze(project(tc.path, tc.data), dockerRules(id))
+			if len(ds) != 1 || ds[0].Path != tc.path || tc.data[ds[0].Span.Start:ds[0].Span.End] != tc.span || !strings.Contains(ds[0].Message, tc.message) || len(ds[0].Related) != 1 {
+				t.Fatalf("diagnostics=%+v", ds)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, path, data string }{
+		{"new name", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_role_paths_location }}\"\n"},
+		{"instance alias lookup", "roles/whisparr/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='whisparr') }}\"\n"},
+		{"literal text", "roles/other/tasks/main.yml", "- debug:\n    msg: whisparr_paths_location\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ds := Analyze(project(tc.path, tc.data), dockerRules(id)); len(ds) > 0 {
+				t.Fatalf("unexpected %+v", ds)
+			}
+		})
+	}
+}

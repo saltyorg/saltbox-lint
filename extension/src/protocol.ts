@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { variableDeclarationPath } from "./variable-sources.ts";
+import { directoryAdmits } from "./variable-sources.ts";
 
 export interface Position {
   line: number;
@@ -62,6 +62,8 @@ export interface SourceDependencies {
     state: "directory" | "missing" | "non-directory";
     members: string[];
     variables_only?: true;
+    // Observes only role metadata files below the directory.
+    metadata_only?: true;
   }[];
 }
 export interface AnalysisRecord {
@@ -373,6 +375,11 @@ export function analysisRecord(
           directory.variables_only === true,
       );
       valid(
+        directory.metadata_only === undefined ||
+          (directory.metadata_only === true &&
+            directory.variables_only === undefined),
+      );
+      valid(
         ["directory", "missing", "non-directory"].includes(
           directory.state as string,
         ),
@@ -388,7 +395,7 @@ export function analysisRecord(
           member.startsWith(`${directory.path}/`) &&
             !members.has(member) &&
             files.get(member)?.state === "read" &&
-            (!directory.variables_only || variableDeclarationPath(member)),
+            directoryAdmits(directory, member),
         );
         members.add(member);
       }
@@ -396,7 +403,7 @@ export function analysisRecord(
         if (
           entry.state === "read" &&
           file.startsWith(`${directory.path}/`) &&
-          (!directory.variables_only || variableDeclarationPath(file))
+          directoryAdmits(directory, file)
         )
           valid(members.has(file));
     }

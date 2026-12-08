@@ -59,7 +59,9 @@ func contextFiles(source *Source, rules []Rule) []string {
 	return nil
 }
 
-func (l *sourceLoader) variableDirectory(dir string) error {
+// filteredDirectory loads only the files below dir that a directory read in
+// mode admits.
+func (l *sourceLoader) filteredDirectory(dir string, mode contextMode) error {
 	var paths []string
 	var discoveryErr error
 	if l.gitFiles != nil {
@@ -68,7 +70,7 @@ func (l *sourceLoader) variableDirectory(dir string) error {
 			return err
 		}
 		for name := range gitDirectoryCandidates(l.gitFiles, filepath.FromSlash(relative)) {
-			if variableDeclarationPath(filepath.ToSlash(name)) {
+			if mode.admits(filepath.ToSlash(name)) {
 				paths = append(paths, filepath.Join(l.project.Root, name))
 			}
 		}
@@ -80,7 +82,7 @@ func (l *sourceLoader) variableDirectory(dir string) error {
 			if err != nil {
 				return err
 			}
-			if variableDeclarationPath(relative) {
+			if mode.admits(relative) {
 				paths = append(paths, absolute)
 			}
 		}

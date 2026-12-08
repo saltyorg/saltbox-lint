@@ -207,11 +207,12 @@ func load(ctx context.Context, opts Options) (*Project, error) {
 		return nil, fmt.Errorf("no supported sources selected")
 	}
 	rules := Rules()
-	contextDirs := map[string]bool{}
+	contextDirs := map[string]contextMode{}
 	contextFilesToRead := map[string]bool{}
 	for selected := range p.Selected {
-		for _, dir := range contextDirectories(p.Sources[selected], rules) {
-			contextDirs[filepath.Join(root, filepath.FromSlash(dir))] = true
+		for dir, mode := range contextDirectoryModes(p.Sources[selected], rules) {
+			absolute := filepath.Join(root, filepath.FromSlash(dir))
+			contextDirs[absolute] = max(contextDirs[absolute], mode)
 		}
 		for _, file := range contextFiles(p.Sources[selected], rules) {
 			contextFilesToRead[file] = true
@@ -271,7 +272,7 @@ func load(ctx context.Context, opts Options) (*Project, error) {
 		}
 		for _, dirs := range p.referenceDirectories {
 			for _, dir := range dirs {
-				contextDirs[filepath.Join(root, filepath.FromSlash(dir))] = true
+				contextDirs[filepath.Join(root, filepath.FromSlash(dir))] = fullContext
 			}
 		}
 	}
@@ -287,7 +288,7 @@ func load(ctx context.Context, opts Options) (*Project, error) {
 	return p, nil
 }
 
-func (l *sourceLoader) contextDirectories(contextDirs map[string]bool) error {
+func (l *sourceLoader) contextDirectories(contextDirs map[string]contextMode) error {
 	p, root := l.project, l.project.Root
 	directories := sortedKeys(contextDirs)
 	reasons, err := l.exclusionReasons(directories)
@@ -302,12 +303,18 @@ func (l *sourceLoader) contextDirectories(contextDirs map[string]bool) error {
 		if reasons[dir] != "" {
 			continue
 		}
-		referenceScope := false
+		mode := contextDirs[dir]
 		for _, dirs := range p.referenceDirectories {
-			referenceScope = referenceScope || slices.Contains(dirs, relative)
+			if slices.Contains(dirs, relative) {
+				mode = fullContext
+			}
 		}
-		if _, observed := p.directories[relative]; observed && (!variableContextDirectory(relative) || !referenceScope) {
-			continue
+		// A directory read in a narrower mode is read again when a wider one
+		// is needed; one observed otherwise was read in full.
+		if _, observed := p.directories[relative]; observed {
+			if loaded, filtered := l.contextModes[relative]; !filtered || loaded >= mode {
+				continue
+			}
 		}
 		info, err := l.stat(dir)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -322,10 +329,14 @@ func (l *sourceLoader) contextDirectories(contextDirs map[string]bool) error {
 			p.directories[relative] = "non-directory"
 		}
 		var loadErr error
-		if variableContextDirectory(relative) && !referenceScope {
-			loadErr = l.variableDirectory(dir)
-		} else {
+		if mode == fullContext {
 			loadErr = l.directory(dir, false)
+		} else {
+			if l.contextModes == nil {
+				l.contextModes = map[string]contextMode{}
+			}
+			l.contextModes[relative] = mode
+			loadErr = l.filteredDirectory(dir, mode)
 		}
 		if loadErr != nil {
 			return loadErr
@@ -455,6 +466,8 @@ type sourceLoader struct {
 	// template location. Every name below it is then an explicit template
 	// spelling, so directory discovery admits it the same way.
 	rootTemplate bool
+	// contextModes records context directories read in a filtered mode.
+	contextModes map[string]contextMode
 }
 
 func (l *sourceLoader) rememberTemplateSpelling(filename, absolute string) {
