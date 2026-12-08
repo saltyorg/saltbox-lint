@@ -4,7 +4,7 @@ Generated: 2026-09-12
 Updated: 2026-10-27 for directory and changed template selection
 
 ## Stack
-- Go 1.27.2; CLI builds for Linux, Darwin and Windows amd64/arm64 with CGO disabled; six native binaries feed eight explicit platform VSIXs, including Alpine reuse.
+- Go 1.27.4; CLI builds for Linux, Darwin and Windows amd64/arm64 with CGO disabled; six native binaries feed eight explicit platform VSIXs, including Alpine reuse.
 - Cobra v1.10.2; command factories own explicit I/O and exit-code boundaries.
 - colorprofile v0.4.3, x/term v0.2.2 and uniseg v0.4.7 provide destination-aware terminal presentation and grapheme wrapping.
 - Locally patched goccy/go-yaml v1.19.2 validates lint sources with iterative same-column mapping accumulation, preserved comment unwind, lazily rendered shared-parent YAML paths and source-faithful plain scalar origins; yaml.v3 v3.0.1 independently defines semantic acceptance. Immutable yamlindex records share preview lexing.

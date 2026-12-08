@@ -31,7 +31,7 @@ root to enable it. The standalone CLI and process tasks do not require this
 extension opt-in marker. Version v0.2.3 and newer also read optional
 project configuration from this file.
 
-With Go 1.27.2 or newer, installation from a complete local checkout is also
+With Go 1.27.4 or newer, installation from a complete local checkout is also
 supported. The checkout must include the repository's `third_party/nuri`
 replacement, and the command must run from the module root:
 
