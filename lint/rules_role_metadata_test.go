@@ -51,7 +51,7 @@ func TestRoleMetadataSchemaValid(t *testing.T) {
 		{"shared paths", map[string]string{"roles/plex_extra/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex_extra\"\npaths:\n  shared_with: \"plex\"\n", "roles/plex/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex\"\npaths: {}\n"}},
 		{"standard sidecar", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nsidecars:\n  redis:\n    location: \"{parent.location}/{folder}\"\n"}},
 		{"sidecar of a retired role", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n", "roles_retired/redis.yml": "schema: 1\ninstances:\n  single: \"redis\"\nretired: \"2026-11-30\"\n"}},
-		{"renamed owned and derived keys", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nrenamed_from:\n  immich_role_paths_location:\n    - \"immich_paths_location\"\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\", instance: \"immich\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
+		{"renamed owned and derived keys", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nrenamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\"}\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\", instance: \"immich\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
 		{"retired", map[string]string{"roles_retired/gone.yml": "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,11 +98,19 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"shared with multi", immichPath, base + "paths:\n  shared_with: \"postgres\"\n", "must be single-instance", "\"postgres\"", nil},
 		{"unknown sidecar role", immichPath, base + "sidecars:\n  db:\n    role: \"nope\"\n", "sidecar role \"nope\" has no metadata", "\"nope\"", nil},
 		{"unknown sidecar id", immichPath, base + "sidecars:\n  nope: {}\n", "sidecar role \"nope\" has no metadata", "nope", nil},
-		{"renamed foreign key", immichPath, base + "renamed_from:\n  other_role_x:\n    - \"other_x\"\n", "does not start with", "other_role_x", nil},
-		{"renamed unknown key", immichPath, base + "renamed_from:\n  immich_role_x:\n    - \"immich_x\"\n", "neither owned", "immich_role_x", nil},
+		{"renamed foreign key", immichPath, base + "renamed_from:\n  other_role_x:\n    - {name: \"other_x\"}\n", "does not start with", "other_role_x", nil},
+		{"renamed unknown key", immichPath, base + "renamed_from:\n  immich_role_x:\n    - {name: \"immich_x\"}\n", "neither owned", "immich_role_x", nil},
 		{"retired without date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\n", "needs retired", "", nil},
 		{"retired in live role", immichPath, base + "retired: \"2026-01-01\"\n", "only allowed in roles_retired", "\"2026-01-01\"", nil},
 		{"live and retired", "roles_retired/immich.yml", "schema: 1\ninstances:\n  single: \"immich\"\nretired: \"2026-01-01\"\n", "both live and retired", "", map[string]string{immichPath: base}},
+		{"renamed bare string", immichPath, base + "renamed_from:\n  immich_role_x:\n    - \"immich_x\"\n", "want object", "\"immich_x\"", nil},
+		{"renamed empty mapping", immichPath, base + "renamed_from:\n  immich_role_x:\n    - {}\n", "missing property 'name'", "{}", nil},
+		{"empty renamed_from", immichPath, base + "renamed_from: {}\n", "minProperties", "{}", nil},
+		{"empty sidecars", immichPath, base + "sidecars: {}\n", "minProperties", "{}", nil},
+		{"repeated multi names", immichPath, "schema: 1\ninstances:\n  multi: [\"a\", \"a\"]\n", "items at 0 and 1 are equal", "", nil},
+		{"data true", immichPath, base + "sidecars:\n  postgres:\n    data: true\n", "value must be false", "true", nil},
+		{"float schema", immichPath, "schema: 1.0\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "1.0", nil},
+		{"boolean schema", immichPath, "schema: true\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "true", nil},
 		{"bad retired date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-13-01\"\n", "does not match pattern", "\"2026-13-01\"", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

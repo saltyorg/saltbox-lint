@@ -118,11 +118,10 @@ func parseRoleMeta(s *Source) *roleMeta {
 				continue
 			}
 			for _, item := range entry.Value.Items {
+				// Schema 1 lists each old name as {name, instance?}; other
+				// forms are left to role-metadata-schema.
 				name := renamedName{key: entry.Key.Value, keyNode: entry.Key, node: item}
-				switch item.Kind {
-				case "string":
-					name.old = item.Value
-				case "mapping":
+				if item.Kind == "mapping" {
 					if old := item.Get("name"); old != nil && old.Kind == "string" {
 						name.old, name.node = old.Value, old
 					}

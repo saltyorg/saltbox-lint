@@ -62,7 +62,7 @@ func TestRoleMetadataOwnedKeys(t *testing.T) {
 		{"standard sidecar", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n", []string{"immich_instances", "immich_role_redis_name", "immich_role_redis_paths_folder", "immich_role_redis_paths_location"}},
 		{"existing sidecar with location only", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  postgres:\n    location: \"{appdata}/x\"\n    shape: \"existing\"\n", []string{"immich_instances", "immich_role_postgres_name", "immich_role_postgres_paths_location"}},
 		{"sidecar without data", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis:\n    data: false\n", []string{"immich_instances", "immich_role_redis_name"}},
-		{"renamed", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - \"immich_paths_folder\"\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n", []string{"immich_instances", "immich_paths_folder", "immich_paths_location"}},
+		{"renamed", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_folder\"}\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n", []string{"immich_instances", "immich_paths_folder", "immich_paths_location"}},
 		{"unsupported version", "schema: 2\ninstances:\n  multi: []\n", nil},
 		{"quoted version", "schema: \"1\"\ninstances:\n  multi: []\n", nil},
 	} {
@@ -117,7 +117,7 @@ func TestRoleCatalogLookupOrder(t *testing.T) {
 
 func TestRoleMetadataOwnedKeysRule(t *testing.T) {
 	const id = "role-metadata-owned-keys"
-	metadata := "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres:\n    location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\nrenamed_from:\n  immich_role_paths_location:\n    - \"immich_paths_location\"\n"
+	metadata := "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres:\n    location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\nrenamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\"}\n"
 	for _, tc := range []struct{ name, path, data, key, message string }{
 		{"instances in defaults", "roles/immich/defaults/main.yml", "immich_instances: [\"immich\"]\n", "immich_instances", "is defined by roles/immich/meta/saltbox_role.yml"},
 		{"paths in role vars", "roles/immich/vars/main.yml", "immich_role_paths_location: /opt/immich\n", "immich_role_paths_location", "is defined by"},
