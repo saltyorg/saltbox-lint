@@ -43,7 +43,13 @@ func TestScaffoldCLI(t *testing.T) {
 			if code != 0 || !strings.Contains(written, "# Title: Project 🌨") || strings.Contains(written, "Preview only.") || strings.Count(stderr, "Created:") != 5 {
 				t.Fatalf("write: %d %q %q", code, written, stderr)
 			}
-			code, output, stderr := invoke(t, "", "check", "--root", root, "--format", "json", filepath.Join(root, "roles", "example"))
+			checkArgs := []string{"check", "--root", root, "--format", "json", filepath.Join(root, "roles", "example")}
+			if project == "sandbox" {
+				// Name a Saltbox checkout explicitly, so the check neither depends
+				// on CI nor reads a real /srv/git/saltbox.
+				checkArgs = append(checkArgs, "--saltbox-root", scaffoldRoot(t, "saltbox"))
+			}
+			code, output, stderr := invoke(t, "", checkArgs...)
 			if code != 0 || stderr != "" || output != "{\"schema_version\":2,\"diagnostics\":[],\"fixes\":[]}\n" {
 				t.Fatalf("actual CLI check: %d %q %q", code, output, stderr)
 			}

@@ -300,14 +300,16 @@ export function smokeBinary(executable, version, target) {
       assert.ok(preview.stdout.includes(tasks.toString()));
       if (project === "sandbox")
         assert.match(defaults.toString(), /# Author\(s\): salty\n/);
-      const checked = call([
-        "check",
-        "--root",
-        root,
-        "--format",
-        "json",
-        rolePath,
-      ]);
+      const checkArgs = ["check", "--root", root, "--format", "json", rolePath];
+      // A Sandbox check names its Saltbox checkout explicitly, so it neither
+      // depends on CI nor reads a real /srv/git/saltbox.
+      if (project === "sandbox") {
+        const saltbox = join(directory, "saltbox checkout 🌨");
+        mkdirSync(saltbox, { recursive: true });
+        writeFileSync(join(saltbox, "saltbox.yml"), "---\n[]\n");
+        checkArgs.push("--saltbox-root", saltbox);
+      }
+      const checked = call(checkArgs);
       assert.equal(checked.status, 0, checked.stderr);
       assert.deepEqual(JSON.parse(checked.stdout), {
         schema_version: 2,
