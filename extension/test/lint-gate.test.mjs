@@ -309,6 +309,7 @@ test("every configured JavaScript helper root retains strict compiler and typed 
       "no-misused-promises",
       "await-thenable",
     ]) {
+      /** @type {unknown} */
       const setting = policy.rules?.[`@typescript-eslint/${rule}`];
       assert.ok(Array.isArray(setting));
       assert.equal(setting[0], 2, `${name} must enforce ${rule}`);
