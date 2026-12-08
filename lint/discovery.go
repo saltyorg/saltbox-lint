@@ -21,10 +21,18 @@ import (
 // Saved exclusions apply to directory scans, explicit files and stdin buffers.
 // No repository or source files are changed.
 func Load(ctx context.Context, opts Options) (*Project, error) {
+	load := load
 	if opts.ChangedSince != "" {
-		return loadChanged(ctx, opts)
+		load = loadChanged
 	}
-	return load(ctx, opts)
+	p, err := load(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := attachSaltbox(p, opts); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func load(ctx context.Context, opts Options) (*Project, error) {

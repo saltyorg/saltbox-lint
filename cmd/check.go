@@ -18,6 +18,7 @@ import (
 
 type checkOptions struct {
 	root, format, stdinFilename, stdinSourceFilename, changedSince string
+	saltboxRoot                                                    string
 	fix, diff                                                      bool
 	includeAnalysis                                                bool
 	stats                                                          bool
@@ -40,6 +41,7 @@ func newCheckCommand(rootOpts *rootOptions) *cobra.Command {
 	flags := command.Flags()
 	flags.StringVar(&opts.changedSince, "changed-since", "", "Check current worktree changes from an exact commit and affected primary sources")
 	flags.StringVar(&opts.root, "root", "", "Source root for identities and context")
+	flags.StringVar(&opts.saltboxRoot, "saltbox-root", "", "Saltbox checkout read when checking Sandbox (default: $"+saltboxRootVariable+", else "+lint.DefaultSaltboxRoot+" outside CI)")
 	flags.StringVar(&opts.stdinFilename, "stdin-filename", "", "Working-directory-relative filename for '-' input")
 	flags.StringVar(&opts.stdinSourceFilename, "stdin-source-filename", "", "Original source spelling for stdin classification; must resolve to the same source owner")
 	flags.StringVar(&opts.format, "format", "auto", "Output format: auto, human, concise, json, github, sarif (auto uses human on a terminal)")
@@ -64,6 +66,7 @@ func (opts checkOptions) loadOptions(args []string, in io.Reader) (lint.Options,
 		return lint.Options{}, fmt.Errorf("--include-analysis requires --format json")
 	}
 	load := lint.Options{Root: opts.root, IncludeAnalysis: opts.includeAnalysis, ChangedSince: opts.changedSince}
+	load.SaltboxRoot, load.SaltboxRootDefault, load.SaltboxRootRequired = saltboxRootOptions(opts.saltboxRoot)
 	if opts.changedSince != "" {
 		if len(args) != 0 || opts.stdinFilename != "" || opts.stdinSourceFilename != "" || opts.fix {
 			return load, fmt.Errorf("--changed-since cannot be combined with paths, stdin or --fix")
@@ -138,6 +141,9 @@ func runCheck(command *cobra.Command, args []string, opts checkOptions, colorMod
 	statistics.parsing("parsing", load.Statistics, err)
 	if err != nil {
 		return err
+	}
+	for _, note := range project.Notes {
+		_, _ = fmt.Fprintln(command.ErrOrStderr(), "saltbox-lint: note: "+note)
 	}
 	if opts.fix {
 		statistics.begin("fix_selection")
@@ -321,4 +327,20 @@ func renderCheck(ctx context.Context, out io.Writer, project *lint.Project, diag
 	renderErr := report.Render(out, project, diagnostics, opts)
 	closeErr := summary.Close()
 	return errors.Join(renderErr, closeErr)
+}
+
+const saltboxRootVariable = "SALTBOX_LINT_SALTBOX_ROOT"
+
+// saltboxRootOptions takes the flag over the environment. CI runs must name
+// the checkout, so a missing setting fails rather than skipping checks.
+func saltboxRootOptions(flag string) (root, fallback string, required bool) {
+	root = flag
+	if root == "" {
+		root = os.Getenv(saltboxRootVariable)
+	}
+	required = os.Getenv("CI") == "true"
+	if !required {
+		fallback = lint.DefaultSaltboxRoot
+	}
+	return root, fallback, required
 }

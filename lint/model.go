@@ -150,13 +150,16 @@ type Project struct {
 	discovery     []DependencyFile
 	directories   map[string]string
 	analysis      *analysis
+	saltbox       *externalSaltbox
 	configuration projectConfiguration
 	Root, Name    string
 	Sources       map[string]*Source
 	Selected      map[string]bool
 	Diagnostics   []Diagnostic
-	Dependencies  *AnalysisRecord
-	Selection     *SelectionRecord
+	// Notes are operational remarks for stderr, never findings.
+	Notes        []string
+	Dependencies *AnalysisRecord
+	Selection    *SelectionRecord
 }
 type Options struct {
 	referenceContext    bool
@@ -169,6 +172,12 @@ type Options struct {
 	Statistics          *LoadStatistics
 	ChangedSince        string
 	allowEmpty          bool
+	// SaltboxRoot is the Saltbox checkout a Sandbox project reads; it must be
+	// a checkout when set. Without it, SaltboxRootRequired (CI) fails the
+	// load, and otherwise SaltboxRootDefault is used when it is a checkout.
+	SaltboxRoot         string
+	SaltboxRootDefault  string
+	SaltboxRootRequired bool
 }
 type Change struct {
 	fixRules      []string

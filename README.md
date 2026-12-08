@@ -122,6 +122,21 @@ Quoted strings and block scalar contents do not act as directives. Automatic lin
 fixes are declined if their edit range would touch a line covered by an ignore;
 explicit canonical formatting remains a separate action.
 
+### Saltbox checkout for Sandbox checks
+
+Sandbox roles use Saltbox's role metadata (`roles/<role>/meta/saltbox_role.yml`,
+`roles_retired/`) and schemas, so checking Sandbox reads a Saltbox checkout.
+Name it with `--saltbox-root PATH` or the `SALTBOX_LINT_SALTBOX_ROOT`
+environment variable; the flag wins. A path that is not a Saltbox checkout
+(no `saltbox.yml`) exits 2. Without a setting, a run with `CI=true` exits 2, so a
+workflow cannot skip these checks silently. Other runs use `/srv/git/saltbox`
+when it is a checkout, and otherwise skip the checks that need Saltbox with a
+note on stderr. Checking Saltbox itself ignores the setting.
+
+Saltbox is read again on every check. Its files lie outside the Sandbox
+workspace, so the editor does not re-check open Sandbox files when only
+Saltbox changes; the next check of each file uses the new Saltbox files.
+
 ## Commands
 
 ```sh

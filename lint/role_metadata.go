@@ -264,9 +264,11 @@ func projectRoleCatalog(p *Project) *roleCatalog {
 }
 
 // externalRoleMetadata is Saltbox's metadata when this project is Sandbox.
-// It is empty until the Saltbox checkout is resolved.
 func (p *Project) externalRoleMetadata() []*roleMeta {
-	return nil
+	if p.saltbox == nil {
+		return nil
+	}
+	return p.saltbox.metas
 }
 
 // describe names a metadata file for messages. Saltbox's files are outside
