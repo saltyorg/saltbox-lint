@@ -1,0 +1,91 @@
+package lint
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const mountMeta = "schema: 1\ninstances:\n  single: \"app\"\npaths:\n  folder: \"{name}\"\n"
+
+func mountProject(t *testing.T, files map[string]string) *Project {
+	t.Helper()
+	files["roles/app/meta/saltbox_role.yml"] = mountMeta
+	return ansibleProject(t, "saltbox", files)
+}
+
+func TestRoleMountAppdata(t *testing.T) {
+	const id = "role-mount-appdata"
+	const defaults = "roles/app/defaults/main.yml"
+	for _, tc := range []struct{ name, path, data, span, message string }{
+		{"direct volume", defaults, "app_role_docker_volumes_default:\n  - \"{{ server_appdata_path }}/app:/config\"\n", "\"{{ server_appdata_path }}/app:/config\"", "mount source \"{{ server_appdata_path }}/app\" reaches server_appdata_path without"},
+		{"through a default", defaults, "app_role_data: \"{{ server_appdata_path }}/data\"\napp_role_docker_volumes_global:\n  - \"{{ lookup('role_var', '_data', role='app') }}:/data\"\n", "\"{{ lookup('role_var', '_data', role='app') }}:/data\"", "through app_role_data"},
+		{"through a bare name", defaults, "app_data: \"{{ server_appdata_path }}\"\napp_role_docker_mounts_default:\n  - source: \"{{ app_data }}/x\"\n    target: /x\n", "\"{{ app_data }}/x\"", "through app_data"},
+		{"docker_container task", "roles/app/tasks/main.yml", "- community.docker.docker_container:\n    name: app\n    volumes:\n      - \"{{ server_appdata_path }}/app:/config\"\n", "\"{{ server_appdata_path }}/app:/config\"", "reaches server_appdata_path"},
+		{"allowance for another role", defaults, "app_role_docker_volumes_default:\n  - \"{{ server_appdata_path }}:/backup\"\n", "\"{{ server_appdata_path }}:/backup\"", "reaches server_appdata_path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mountProject(t, map[string]string{tc.path: tc.data})
+			p.configuration.mountAppdata = []mountAllowance{{source: "{{ server_appdata_path }}", roles: []string{"duplicati"}}}
+			ds := Analyze(p, dockerRules(id))
+			if len(ds) != 1 || ds[0].Path != tc.path || tc.data[ds[0].Span.Start:ds[0].Span.End] != tc.span || !strings.Contains(ds[0].Message, tc.message) {
+				t.Fatalf("diagnostics=%+v", ds)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, path, data string }{
+		{"paths location", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_paths_location', role='app') }}:/config\"\n"},
+		{"sidecar location", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_postgres_paths_location', role='app') }}:/db\"\n"},
+		{"location variable", defaults, "app_role_docker_volumes_default:\n  - \"{{ app_role_paths_location }}/x:/x\"\n"},
+		{"allowed shared mount", defaults, "app_role_docker_volumes_default:\n  - \"{{server_appdata_path}}/scripts:/scripts\"\n"},
+		{"other role's variable is not judged", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_data', role='other') }}:/x\"\n"},
+		{"literal path", defaults, "app_role_docker_volumes_default:\n  - \"/mnt:/mnt\"\n"},
+		{"other keys", defaults, "app_role_paths_extra: \"{{ server_appdata_path }}\"\n"},
+		{"role without metadata", "roles/plain/defaults/main.yml", "plain_role_docker_volumes_default:\n  - \"{{ server_appdata_path }}/plain:/config\"\n"},
+		{"cyclic defaults", defaults, "app_a: \"{{ app_b }}\"\napp_b: \"{{ app_a }}\"\napp_role_docker_volumes_default:\n  - \"{{ app_a }}:/x\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mountProject(t, map[string]string{tc.path: tc.data})
+			p.configuration.mountAppdata = []mountAllowance{{source: "{{ server_appdata_path }}/scripts"}}
+			if ds := Analyze(p, dockerRules(id)); len(ds) > 0 {
+				t.Fatalf("unexpected %+v", ds)
+			}
+		})
+	}
+}
+
+// Unused entries are reported in .saltbox-lint only on whole-project checks
+// without analysis records.
+func TestRoleMountAppdataUnusedAllowances(t *testing.T) {
+	root := t.TempDir()
+	config := "mount_appdata:\n  - source: \"{{ server_appdata_path }}/scripts\"\n    reason: \"shared scripts\"\n  - source: \"{{ server_appdata_path }}\"\n    roles: [\"duplicati\"]\n    reason: \"backs up appdata\"\n"
+	writeTestSource(t, filepath.Join(root, ".saltbox-lint"), config)
+	writeTestSource(t, filepath.Join(root, "roles/app/meta/saltbox_role.yml"), mountMeta)
+	defaults := filepath.Join(root, "roles/app/defaults/main.yml")
+	writeTestSource(t, defaults, "app_role_docker_volumes_default:\n  - \"{{ server_appdata_path }}/scripts:/scripts\"\n")
+	run := func(opts Options) []Diagnostic {
+		t.Helper()
+		opts.Root = root
+		p, err := Load(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ds []Diagnostic
+		for _, d := range Analyze(p, dockerRules("role-mount-appdata")) {
+			ds = append(ds, d)
+			if d.Path == configurationPath && p.ReportSource(d.Path) == nil {
+				t.Fatal("configuration finding has no report source")
+			}
+		}
+		return ds
+	}
+	ds := run(Options{Paths: []string{root}})
+	if len(ds) != 1 || ds[0].Path != configurationPath || config[ds[0].Span.Start:ds[0].Span.End] != "\"{{ server_appdata_path }}\"" || !strings.Contains(ds[0].Message, "(duplicati) matches no mount") {
+		t.Fatalf("whole project: %+v", ds)
+	}
+	for _, opts := range []Options{{Paths: []string{defaults}}, {Paths: []string{root}, IncludeAnalysis: true}} {
+		if ds := run(opts); len(ds) != 0 {
+			t.Fatalf("%+v reported %+v", opts, ds)
+		}
+	}
+}

@@ -86,7 +86,7 @@ func (r *humanRenderer) documentTokensWithIndex(path, source string, throughLine
 		return nil
 	}
 	opts := highlight.DocumentOptions{SourcePath: path, Collections: collections, SourceIndex: index}
-	original := r.project != nil && r.project.Sources[path] != nil && string(r.project.Sources[path].Data) == source
+	original := r.project != nil && r.project.ReportSource(path) != nil && string(r.project.ReportSource(path).Data) == source
 	var tokens *nuri.TokensResult
 	if original {
 		document := r.prepareOriginalDocument(highlighter, key, source, opts)
@@ -108,7 +108,7 @@ func (r *humanRenderer) roleCollections(path string) []string {
 	if r.project == nil {
 		return nil
 	}
-	source := r.project.Sources[path]
+	source := r.project.ReportSource(path)
 	if source == nil || source.RolePath == "" {
 		return nil
 	}

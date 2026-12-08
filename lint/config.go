@@ -16,7 +16,19 @@ const configurationPath = ".saltbox-lint"
 type projectConfiguration struct {
 	namespaceSharing map[string][]string
 	excludePaths     []string
+	mountAppdata     []mountAllowance
+	nonstandardRoles map[string]string
 	observation      DependencyFile
+	// source is the parsed file, for findings located in it.
+	source *Source
+}
+
+// mountAllowance is one mount_appdata entry: a container mount source that
+// may reach server_appdata_path directly, for the listed roles or all roles.
+type mountAllowance struct {
+	source string
+	roles  []string
+	node   *Node
 }
 
 func (c projectConfiguration) excludes(name string) bool {
@@ -62,6 +74,7 @@ func (l *sourceLoader) loadConfiguration() (projectConfiguration, error) {
 		position := source.Position(d.Span.Start)
 		return config, fmt.Errorf("%s:%d:%d: %s", configurationPath, position.Line, position.Column, d.Message)
 	}
+	config.source = source
 	if len(source.Documents) == 0 {
 		return config, nil
 	}
@@ -93,9 +106,31 @@ func (l *sourceLoader) loadConfiguration() (projectConfiguration, error) {
 				config.excludePaths = append(config.excludePaths, name)
 			}
 			continue
+		case "mount_appdata":
+			allowances, err := parseMountAppdata(field.Value)
+			if err != nil {
+				return config, err
+			}
+			config.mountAppdata = allowances
+			continue
+		case "nonstandard_roles":
+			if !configurationNode(field.Value, "mapping") {
+				return config, fmt.Errorf("%s: nonstandard_roles must map role names to the reason each has no standard role metadata", configurationPath)
+			}
+			config.nonstandardRoles = map[string]string{}
+			for _, role := range field.Value.Entries {
+				if !configurationRole(role.Key) || !configurationNode(role.Value, "string") || strings.TrimSpace(role.Value.Value) == "" {
+					return config, fmt.Errorf("%s: each nonstandard_roles entry maps a snake_case role name to a non-empty reason", configurationPath)
+				}
+				if _, exists := config.nonstandardRoles[role.Key.Value]; exists {
+					return config, fmt.Errorf("%s: repeated nonstandard_roles role %q", configurationPath, role.Key.Value)
+				}
+				config.nonstandardRoles[role.Key.Value] = role.Value.Value
+			}
+			continue
 		case "namespace_sharing":
 		default:
-			return config, fmt.Errorf("%s: unknown configuration key %q; expected namespace_sharing or exclude_paths", configurationPath, field.Key.Value)
+			return config, fmt.Errorf("%s: unknown configuration key %q; expected exclude_paths, mount_appdata, namespace_sharing or nonstandard_roles", configurationPath, field.Key.Value)
 		}
 		if !configurationNode(field.Value, "mapping") {
 			return config, fmt.Errorf("%s: namespace_sharing must map role names to lists of allowed namespaces", configurationPath)
@@ -130,4 +165,85 @@ func configurationNode(node *Node, kind string) bool {
 
 func configurationRole(node *Node) bool {
 	return configurationNode(node, "string") && ansibleRoleName.MatchString(node.Value)
+}
+
+// parseMountAppdata reads mount_appdata: a list of entries, each with a
+// source, a reason and optionally the roles it is limited to.
+func parseMountAppdata(node *Node) ([]mountAllowance, error) {
+	shape := fmt.Errorf("%s: mount_appdata must be a list of entries with source, reason and optional roles", configurationPath)
+	if !configurationNode(node, "sequence") {
+		return nil, shape
+	}
+	var allowances []mountAllowance
+	for _, item := range node.Items {
+		if !configurationNode(item, "mapping") {
+			return nil, shape
+		}
+		allowance := mountAllowance{node: item}
+		seen := map[string]bool{}
+		for _, field := range item.Entries {
+			if !configurationNode(field.Key, "string") || seen[field.Key.Value] {
+				return nil, shape
+			}
+			seen[field.Key.Value] = true
+			switch field.Key.Value {
+			case "source", "reason":
+				if !configurationNode(field.Value, "string") || strings.TrimSpace(field.Value.Value) == "" {
+					return nil, fmt.Errorf("%s: mount_appdata %s must be a non-empty string", configurationPath, field.Key.Value)
+				}
+				if field.Key.Value == "source" {
+					allowance.source, allowance.node = field.Value.Value, field.Value
+				}
+			case "roles":
+				if !configurationNode(field.Value, "sequence") || len(field.Value.Items) == 0 {
+					return nil, fmt.Errorf("%s: mount_appdata roles must be a non-empty list of snake_case role names", configurationPath)
+				}
+				for _, role := range field.Value.Items {
+					if !configurationRole(role) || slices.Contains(allowance.roles, role.Value) {
+						return nil, fmt.Errorf("%s: mount_appdata roles must be a non-empty list of distinct snake_case role names", configurationPath)
+					}
+					allowance.roles = append(allowance.roles, role.Value)
+				}
+			default:
+				return nil, fmt.Errorf("%s: unknown mount_appdata field %q; expected source, reason or roles", configurationPath, field.Key.Value)
+			}
+		}
+		if !seen["source"] || !seen["reason"] {
+			return nil, fmt.Errorf("%s: each mount_appdata entry needs a source and a reason", configurationPath)
+		}
+		for _, prior := range allowances {
+			if sameMountSource(prior.source, allowance.source) && slices.Equal(prior.roles, allowance.roles) {
+				return nil, fmt.Errorf("%s: repeated mount_appdata entry for %q", configurationPath, allowance.source)
+			}
+		}
+		allowances = append(allowances, allowance)
+	}
+	return allowances, nil
+}
+
+// sameMountSource compares mount sources exactly, except for spaces inside
+// {{ }}.
+func sameMountSource(a, b string) bool {
+	return compactJinja(a) == compactJinja(b)
+}
+
+func compactJinja(text string) string {
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(text); i++ {
+		switch {
+		case strings.HasPrefix(text[i:], "{{"):
+			depth++
+			b.WriteString("{{")
+			i++
+		case strings.HasPrefix(text[i:], "}}") && depth > 0:
+			depth--
+			b.WriteString("}}")
+			i++
+		case depth > 0 && (text[i] == ' ' || text[i] == '\t'):
+		default:
+			b.WriteByte(text[i])
+		}
+	}
+	return b.String()
 }

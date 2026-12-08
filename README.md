@@ -105,6 +105,38 @@ Explicit selection does not override these rules. A scan whose supported sources
 are all excluded succeeds with no findings. Outside a Git worktree, only the
 configured `exclude_paths` apply. This behavior requires v0.2.4 or newer.
 
+### Appdata mounts and nonstandard roles
+
+The next release accepts two more keys. `mount_appdata` lists container mount
+sources that may reach `server_appdata_path` directly, for the
+`role-mount-appdata` rule:
+
+```yaml
+mount_appdata:
+  - source: "{{ server_appdata_path }}/scripts"
+    reason: "shared folder for user scripts, mounted by every role that runs them"
+  - source: "{{ server_appdata_path }}"
+    roles: ["duplicati"]
+    reason: "backs up the whole appdata tree"
+```
+
+Each entry needs a `source` and a non-empty `reason`. `roles` limits the entry
+to those roles; without it, the entry applies to every role. Sources are
+compared exactly, except for spaces inside `{{ }}`. An entry that matches no
+mount is a finding in `.saltbox-lint`, reported only when the whole project is
+checked without `--include-analysis`, as CI does.
+
+`nonstandard_roles` maps a role name to the reason it has no standard
+`meta/saltbox_role.yml`:
+
+```yaml
+nonstandard_roles:
+  koito_migrate: "one-off migration whose sidecar defaults predate schema 1"
+```
+
+This release validates its shape only. A later release uses it to exempt those
+roles from requiring metadata.
+
 To ignore one YAML finding, put a trailing comment on the same physical line as
 its primary location:
 

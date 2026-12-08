@@ -145,18 +145,23 @@ type Project struct {
 	discoverable         map[string]bool
 	// explicit records sources selected by a named file target or stdin.
 	// Directory and changed selection never grant or remove this status.
-	explicit      map[string]bool
-	identity      []DependencyFile
-	discovery     []DependencyFile
-	directories   map[string]string
-	analysis      *analysis
-	saltbox       *externalSaltbox
-	roleSchemas   map[string][]byte
-	configuration projectConfiguration
-	Root, Name    string
-	Sources       map[string]*Source
-	Selected      map[string]bool
-	Diagnostics   []Diagnostic
+	explicit    map[string]bool
+	identity    []DependencyFile
+	discovery   []DependencyFile
+	directories map[string]string
+	analysis    *analysis
+	saltbox     *externalSaltbox
+	// reportsConfiguration is set when the whole project is checked without
+	// analysis records, as CI does. Only then can configuration entries be
+	// reported unused: the selection saw every source, and no analysis record
+	// needs to cover the configuration file.
+	reportsConfiguration bool
+	roleSchemas          map[string][]byte
+	configuration        projectConfiguration
+	Root, Name           string
+	Sources              map[string]*Source
+	Selected             map[string]bool
+	Diagnostics          []Diagnostic
 	// Notes are operational remarks for stderr, never findings.
 	Notes        []string
 	Dependencies *AnalysisRecord
@@ -185,4 +190,16 @@ type Change struct {
 	fixEdits      []Edit
 	Path          string
 	Before, After []byte
+}
+
+// ReportSource returns the source a finding at path is reported in: a project
+// source, or the parsed .saltbox-lint file for configuration findings.
+func (p *Project) ReportSource(path string) *Source {
+	if source := p.Sources[path]; source != nil {
+		return source
+	}
+	if path == configurationPath && p.reportsConfiguration {
+		return p.configuration.source
+	}
+	return nil
 }

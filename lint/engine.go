@@ -46,8 +46,11 @@ func Analyze(project *Project, rules []Rule) []Diagnostic {
 	}
 	seen := map[diagnosticKey][]Diagnostic{}
 	result := make([]Diagnostic, 0, len(diagnostics))
+	if project.reportsConfiguration && slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "role-mount-appdata" }) {
+		diagnostics = append(diagnostics, unusedMountAllowances(project)...)
+	}
 	for _, d := range diagnostics {
-		if !project.Selected[d.Path] {
+		if !project.Selected[d.Path] && (d.Path != configurationPath || !project.reportsConfiguration) {
 			continue
 		}
 		if source := project.Sources[d.Path]; source != nil && source.Kind == Template {

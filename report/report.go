@@ -94,7 +94,7 @@ type Diagnostic struct {
 }
 
 func location(p *lint.Project, path string, span lint.Span) Location {
-	s := p.Sources[path]
+	s := p.ReportSource(path)
 	start, end := s.Position(span.Start), s.Position(span.End)
 	return Location{Path: path, Span: Span{span.Start, span.End}, Range: Range{Position{start.Line, start.Column}, Position{end.Line, end.Column}}}
 }

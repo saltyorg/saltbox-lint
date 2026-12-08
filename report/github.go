@@ -22,7 +22,7 @@ func githubReport(w io.Writer, p *lint.Project, ds []Diagnostic, opts Options) e
 	for _, d := range ds {
 		end := d.Range.Start
 		if d.Span.End > d.Span.Start {
-			s := p.Sources[d.Path]
+			s := p.ReportSource(d.Path)
 			if s != nil {
 				offset := min(d.Span.End, len(s.Data))
 				_, size := utf8.DecodeLastRune(s.Data[:offset])

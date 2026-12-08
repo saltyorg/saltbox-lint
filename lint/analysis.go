@@ -12,6 +12,8 @@ type analysis struct {
 	namespaceReads       map[*Source][]RoleReference
 	variableDeclarations map[string][]RelatedLocation
 	roleCatalog          *roleCatalog
+	// mountAllowUsed records the mount_appdata entries a mount matched.
+	mountAllowUsed map[int]bool
 }
 
 type traefikRoleIdentity struct{ path, name string }

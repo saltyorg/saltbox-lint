@@ -15,7 +15,7 @@ func concise(w io.Writer, p *lint.Project, ds []Diagnostic) error {
 	var b strings.Builder
 	for _, d := range ds {
 		pos := d.Range.Start
-		pos.Column = utf16Column(p.Sources[d.Path], d.Span.Start)
+		pos.Column = utf16Column(p.ReportSource(d.Path), d.Span.Start)
 		fmt.Fprintf(&b, "%s:%d:%d: %s [%s] %s\n", concisePath(d.Path), pos.Line, pos.Column, singleLine(d.Severity), singleLine(d.RuleID), singleLine(d.Message))
 	}
 	_, err := io.WriteString(w, b.String())

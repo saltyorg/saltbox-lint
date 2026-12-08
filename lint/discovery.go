@@ -194,6 +194,9 @@ func load(ctx context.Context, opts Options) (*Project, error) {
 			if !isTemplate(filepath.Join(target, "source")) || isTemplate(filepath.Join(absolute, "source")) {
 				p.selectionSpellings = append(p.selectionSpellings, spelling)
 				err = l.directory(absolute, true)
+				if owner == "." && !opts.IncludeAnalysis {
+					p.reportsConfiguration = true
+				}
 			}
 		} else {
 			p.selectionSpellings = append(p.selectionSpellings, spelling)

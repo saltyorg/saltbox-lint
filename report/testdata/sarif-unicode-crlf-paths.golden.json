@@ -400,6 +400,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-schema"
             },
             {
+              "id": "role-mount-appdata",
+              "shortDescription": {
+                "text": "Mount appdata through the role's paths"
+              },
+              "fullDescription": {
+                "text": "In a role with metadata, a container volume or mount source, in the role's docker volume and mount defaults or in a docker_container task, never reaches server_appdata_path except through a *_paths_location variable. The source is followed through the role's own defaults and role_var lookups until it reaches a *_paths_location variable or server_appdata_path; sources through other roles' variables are not judged. Shared mounts are listed under mount_appdata in the root .saltbox-lint file, each with a source, compared exactly except for spaces inside {{ }}, a reason, and optionally the roles it is limited to. An entry no mount matches is reported in .saltbox-lint when the whole project is checked without --include-analysis, as CI does. Changing a mount source moves data and has no automatic fix."
+              },
+              "help": {
+                "text": "In a role with metadata, a container volume or mount source, in the role's docker volume and mount defaults or in a docker_container task, never reaches server_appdata_path except through a *_paths_location variable. The source is followed through the role's own defaults and role_var lookups until it reaches a *_paths_location variable or server_appdata_path; sources through other roles' variables are not judged. Shared mounts are listed under mount_appdata in the root .saltbox-lint file, each with a source, compared exactly except for spaces inside {{ }}, a reason, and optionally the roles it is limited to. An entry no mount matches is reported in .saltbox-lint when the whole project is checked without --include-analysis, as CI does. Changing a mount source moves data and has no automatic fix.\n\nValid example:\nexample_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_paths_location', role='example') }}:/config\"\n\n\nInvalid example:\nexample_role_docker_volumes_default:\n  - \"{{ server_appdata_path }}/example:/config\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-mount-appdata"
+            },
+            {
               "id": "role-paths-not-in-tasks",
               "shortDescription": {
                 "text": "Leave metadata-owned variables to the metadata"
@@ -674,7 +687,7 @@
         },
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 45,
+          "ruleIndex": 46,
           "level": "error",
           "message": {
             "text": "second rule"

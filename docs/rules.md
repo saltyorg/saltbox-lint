@@ -34,6 +34,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-lookup-target](#role-lookup-target)
 - [role-metadata-owned-keys](#role-metadata-owned-keys)
 - [role-metadata-schema](#role-metadata-schema)
+- [role-mount-appdata](#role-mount-appdata)
 - [role-paths-not-in-tasks](#role-paths-not-in-tasks)
 - [role-renamed-reference](#role-renamed-reference)
 - [role-sidecar-include](#role-sidecar-include)
@@ -741,6 +742,28 @@ instances:
   multi: [example]
 paths:
   location: "/opt/{folder}"
+```
+
+## role-mount-appdata
+
+Mount appdata through the role's paths
+
+In a role with metadata, a container volume or mount source, in the role's docker volume and mount defaults or in a docker_container task, never reaches server_appdata_path except through a *_paths_location variable. The source is followed through the role's own defaults and role_var lookups until it reaches a *_paths_location variable or server_appdata_path; sources through other roles' variables are not judged. Shared mounts are listed under mount_appdata in the root .saltbox-lint file, each with a source, compared exactly except for spaces inside {{ }}, a reason, and optionally the roles it is limited to. An entry no mount matches is reported in .saltbox-lint when the whole project is checked without --include-analysis, as CI does. Changing a mount source moves data and has no automatic fix.
+
+Source kinds: defaults, tasks. Scope: the owning role's defaults and metadata, and .saltbox-lint. Automatic fix: false.
+
+Expected example:
+
+```yaml
+example_role_docker_volumes_default:
+  - "{{ lookup('role_var', '_paths_location', role='example') }}:/config"
+```
+
+Violation example:
+
+```yaml
+example_role_docker_volumes_default:
+  - "{{ server_appdata_path }}/example:/config"
 ```
 
 ## role-paths-not-in-tasks

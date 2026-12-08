@@ -92,9 +92,9 @@ func (r *humanRenderer) renderComparison(b textWriter, d Diagnostic) bool {
 	var prepared lint.PreparedPreview
 	var ok bool
 	if r.color {
-		prepared, ok = lint.PreparePreview(r.project.Sources[d.Path], raw)
+		prepared, ok = lint.PreparePreview(r.project.ReportSource(d.Path), raw)
 	} else {
-		prepared.Change, prepared.Edits, ok = lint.PreviewChange(r.project.Sources[d.Path], raw)
+		prepared.Change, prepared.Edits, ok = lint.PreviewChange(r.project.ReportSource(d.Path), raw)
 	}
 	change, edits := prepared.Change, prepared.Edits
 	if !ok {

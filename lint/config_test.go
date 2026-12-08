@@ -83,6 +83,22 @@ func TestProjectConfigurationValidation(t *testing.T) {
 		{"duplicate role", "namespace_sharing: {remote: [rclone], remote: [user]}\n", false},
 		{"duplicate permission", "namespace_sharing: {remote: [rclone, rclone]}\n", false},
 		{"alias", "namespace_sharing: {remote: &shared [rclone], other: *shared}\n", false},
+		{"mount allowances", "mount_appdata:\n  - source: \"{{ server_appdata_path }}/scripts\"\n    reason: \"shared scripts\"\n  - source: \"{{ server_appdata_path }}\"\n    roles: [duplicati, code_server]\n    reason: \"backs up appdata\"\n", true},
+		{"empty mount allowances", "mount_appdata: []\n", true},
+		{"mount allowance without reason", "mount_appdata: [{source: x}]\n", false},
+		{"mount allowance without source", "mount_appdata: [{reason: x}]\n", false},
+		{"empty mount reason", "mount_appdata: [{source: x, reason: ' '}]\n", false},
+		{"unknown mount field", "mount_appdata: [{source: x, reason: y, role: [a]}]\n", false},
+		{"empty mount roles", "mount_appdata: [{source: x, reason: y, roles: []}]\n", false},
+		{"repeated mount role", "mount_appdata: [{source: x, reason: y, roles: [a, a]}]\n", false},
+		{"invalid mount role", "mount_appdata: [{source: x, reason: y, roles: [A-b]}]\n", false},
+		{"repeated mount entry", "mount_appdata: [{source: '{{ a }}', reason: y}, {source: '{{a}}', reason: z}]\n", false},
+		{"mount allowances not a list", "mount_appdata: {source: x}\n", false},
+		{"nonstandard roles", "nonstandard_roles:\n  koito_migrate: \"one-off migration with legacy sidecar defaults\"\n", true},
+		{"nonstandard role without reason", "nonstandard_roles: {koito_migrate: ''}\n", false},
+		{"nonstandard role list", "nonstandard_roles: [koito_migrate]\n", false},
+		{"invalid nonstandard role", "nonstandard_roles: {Koito: x}\n", false},
+		{"nonstandard role reason not text", "nonstandard_roles: {koito_migrate: [x]}\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()

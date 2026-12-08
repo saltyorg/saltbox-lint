@@ -61,7 +61,7 @@ func originalPrefixLine(project *lint.Project, group diagnosticGroup) int {
 	if project == nil || len(group.diagnostics) == 0 {
 		return 0
 	}
-	source := project.Sources[group.diagnostics[0].Path]
+	source := project.ReportSource(group.diagnostics[0].Path)
 	if source == nil {
 		return 0
 	}
@@ -232,7 +232,7 @@ func (r *humanRenderer) prewarmOriginal(group diagnosticGroup) {
 		return
 	}
 	path := group.diagnostics[0].Path
-	source := r.project.Sources[path]
+	source := r.project.ReportSource(path)
 	throughLine := originalPrefixLine(r.project, group)
 	if source == nil || throughLine == 0 {
 		return

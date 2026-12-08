@@ -31,10 +31,10 @@ func (r *humanRenderer) sourceLines(path string) ([]sourceLine, bool) {
 	if lines, ok := r.lines[path]; ok {
 		return lines, true
 	}
-	if r.project == nil || r.project.Sources[path] == nil {
+	if r.project == nil || r.project.ReportSource(path) == nil {
 		return nil, false
 	}
-	data := r.project.Sources[path].Data
+	data := r.project.ReportSource(path).Data
 	lines := splitSourceLines(data)
 	r.lines[path] = lines
 	return lines, true
@@ -82,8 +82,8 @@ func (r *humanRenderer) renderExcerpt(b textWriter, location Location) {
 	indexes := excerptIndexes(startLine, endLine, len(lines))
 	digits := len(fmt.Sprint(indexes[len(indexes)-1]))
 	var tokens *nuri.TokensResult
-	if r.project != nil && r.project.Sources[location.Path] != nil {
-		tokens = r.documentTokens(location.Path, string(r.project.Sources[location.Path].Data), indexes[len(indexes)-1])
+	if r.project != nil && r.project.ReportSource(location.Path) != nil {
+		tokens = r.documentTokens(location.Path, string(r.project.ReportSource(location.Path).Data), indexes[len(indexes)-1])
 	}
 	for _, index := range indexes {
 		if r.ctx.Err() != nil || outputError(b) != nil {
