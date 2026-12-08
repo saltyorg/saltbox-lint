@@ -48,7 +48,7 @@ uses the project's pinned ESLint and the same rules as `npm run lint`; the
 command-line gates work without installing the editor extension.
 ESLint 10.12.0 requires Node `^20.19.0 || ^22.13.0 || >=24`. If the editor's
 embedded Node is older, set `eslint.runtime` to the absolute path of your Node
-24.20.0 executable, or to `"node"` when that version is on the editor's PATH.
+24.23.0 executable, or to `"node"` when that version is on the editor's PATH.
 The ESLint extension's [runtime and working-directory settings](https://github.com/microsoft/vscode-eslint#settings-options)
 control this development setup independently of the packaged Saltbox extension.
 
