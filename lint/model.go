@@ -151,6 +151,7 @@ type Project struct {
 	directories   map[string]string
 	analysis      *analysis
 	saltbox       *externalSaltbox
+	roleSchemas   map[string][]byte
 	configuration projectConfiguration
 	Root, Name    string
 	Sources       map[string]*Source

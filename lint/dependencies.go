@@ -23,6 +23,9 @@ const (
 	ProjectIdentity      ContextRequirement = "project-identity"
 	RoleNamespaces       ContextRequirement = "role-namespaces"
 	VariableDeclarations ContextRequirement = "variable-declarations"
+	// RoleMetadataCatalog reads every role's metadata and defaults: metadata
+	// rules resolve other roles and the role's own declarations.
+	RoleMetadataCatalog ContextRequirement = "role-metadata"
 )
 
 // AnalysisRecord is an optional, data-only check projection. Generation hashes
@@ -107,6 +110,10 @@ func contextDirectories(s *Source, rules []Rule) []string {
 			}
 		case RoleNamespaces:
 			for _, dir := range roleNamespaceDirectories(s) {
+				dirs[dir] = true
+			}
+		case RoleMetadataCatalog:
+			for _, dir := range []string{"roles", "resources/roles", retiredRolesDirectory} {
 				dirs[dir] = true
 			}
 		case VariableDeclarations:

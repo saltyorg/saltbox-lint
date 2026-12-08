@@ -10,8 +10,8 @@ import (
 // Executable metadata makes every advertised policy earn a pass and a failure.
 func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 	rules := Rules()
-	if len(rules) != 39 {
-		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables and role metadata ownership", len(rules))
+	if len(rules) != 40 {
+		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables and two role metadata policies", len(rules))
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -44,6 +44,8 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 					}
 				case "traefik-adapter-contract":
 					path = "roles/example/tasks/main.yml"
+				case "role-metadata-schema":
+					path = exampleMetadataPath
 				}
 				files := map[string]string{path: input}
 				if roleMetadataExampleRules[r.ID] {
@@ -57,6 +59,9 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 					files = map[string]string{traefikDefaultsPath: defaults, traefikTasksPath: tasks}
 				}
 				p := traefikProject(files)
+				if r.ID == "role-metadata-schema" {
+					p.roleSchemas = map[string][]byte{metadataSchemaPath: metadataSchemaFixture(t)}
+				}
 				if len(r.Kinds) == 1 && r.Kinds[0] == Template {
 					p.Selected[path] = true
 				}

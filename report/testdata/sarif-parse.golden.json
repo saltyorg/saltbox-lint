@@ -374,6 +374,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-owned-keys"
             },
             {
+              "id": "role-metadata-schema",
+              "shortDescription": {
+                "text": "Keep role metadata valid"
+              },
+              "fullDescription": {
+                "text": "roles/\u003crole\u003e/meta/saltbox_role.yml and roles_retired/\u003crole\u003e.yml declare a supported schema: version and match that version's JSON Schema, read from Saltbox's schema folder (Sandbox reads it from the Saltbox checkout). Strings are double-quoted and schema is a plain integer, without anchors, aliases or tags. Placeholders follow the per-field rules of the semantics page. shared_with names a single-instance role with its own paths, sidecar roles have metadata, renamed_from keys start with the role's prefix and are owned or defined in its defaults, and retired: appears only, and always, in roles_retired."
+              },
+              "help": {
+                "text": "roles/\u003crole\u003e/meta/saltbox_role.yml and roles_retired/\u003crole\u003e.yml declare a supported schema: version and match that version's JSON Schema, read from Saltbox's schema folder (Sandbox reads it from the Saltbox checkout). Strings are double-quoted and schema is a plain integer, without anchors, aliases or tags. Placeholders follow the per-field rules of the semantics page. shared_with names a single-instance role with its own paths, sidecar roles have metadata, renamed_from keys start with the role's prefix and are owned or defined in its defaults, and retired: appears only, and always, in roles_retired.\n\nValid example:\nschema: 1\ninstances:\n  multi: [\"example\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n\n\nInvalid example:\nschema: 1\ninstances:\n  multi: [example]\npaths:\n  location: \"/opt/{folder}\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-schema"
+            },
+            {
               "id": "role-var-empty-default",
               "shortDescription": {
                 "text": "Use role_var empty-value defaults"
@@ -549,7 +562,7 @@
       "results": [
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 39,
+          "ruleIndex": 40,
           "level": "error",
           "message": {
             "text": "[1:4] sequence end token ']' not found\n\u003e  1 | v: [\n          ^\n"

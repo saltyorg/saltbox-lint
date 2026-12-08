@@ -32,6 +32,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-docker-state](#role-docker-state)
 - [role-lookup-target](#role-lookup-target)
 - [role-metadata-owned-keys](#role-metadata-owned-keys)
+- [role-metadata-schema](#role-metadata-schema)
 - [role-var-empty-default](#role-var-empty-default)
 - [role-variable-prefix](#role-variable-prefix)
 - [role-web-contract](#role-web-contract)
@@ -675,6 +676,35 @@ Violation example:
 ```yaml
 # roles/example/meta/saltbox_role.yml declares paths
 example_role_paths_location: "{{ server_appdata_path }}/example"
+```
+
+## role-metadata-schema
+
+Keep role metadata valid
+
+roles/<role>/meta/saltbox_role.yml and roles_retired/<role>.yml declare a supported schema: version and match that version's JSON Schema, read from Saltbox's schema folder (Sandbox reads it from the Saltbox checkout). Strings are double-quoted and schema is a plain integer, without anchors, aliases or tags. Placeholders follow the per-field rules of the semantics page. shared_with names a single-instance role with its own paths, sidecar roles have metadata, renamed_from keys start with the role's prefix and are owned or defined in its defaults, and retired: appears only, and always, in roles_retired.
+
+Source kinds: retired-role, role-metadata. Scope: role metadata, its schema and the roles it names. Automatic fix: false.
+
+Expected example:
+
+```yaml
+schema: 1
+instances:
+  multi: ["example"]
+paths:
+  folder: "{name}"
+  location: "{appdata}/{folder}"
+```
+
+Violation example:
+
+```yaml
+schema: 1
+instances:
+  multi: [example]
+paths:
+  location: "/opt/{folder}"
 ```
 
 ## role-var-empty-default

@@ -1,0 +1,152 @@
+package lint
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+const metadataSchemaPath = "schema/saltbox_role.v1.schema.json"
+
+func metadataSchemaFixture(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/role-metadata/saltbox_role.v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func metadataProject(t *testing.T, files map[string]string) *Project {
+	t.Helper()
+	p := ansibleProject(t, "saltbox", files)
+	p.roleSchemas = map[string][]byte{metadataSchemaPath: metadataSchemaFixture(t)}
+	return p
+}
+
+const (
+	validImmich   = "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nsidecars:\n  postgres:\n    name: \"{parent.name}-postgres\"\n    folder: \"{parent.name}\"\n    location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\n  redis:\n    data: false\n"
+	validPostgres = "schema: 1\ninstances:\n  multi: [\"postgres\"]\npaths:\n  folder: \"{name}\"\n"
+	validRedis    = "schema: 1\ninstances:\n  single: \"redis\"\n"
+	immichPath    = "roles/immich/meta/saltbox_role.yml"
+)
+
+func metadataFindings(t *testing.T, p *Project) []Diagnostic {
+	t.Helper()
+	ds := Analyze(p, dockerRules("role-metadata-schema"))
+	for _, d := range ds {
+		if d.RuleID != "role-metadata-schema" || d.Expected == "" {
+			t.Errorf("unhelpful diagnostic %+v", d)
+		}
+	}
+	return ds
+}
+
+func TestRoleMetadataSchemaValid(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"sidecars", map[string]string{immichPath: validImmich}},
+		{"shared paths", map[string]string{"roles/plex_extra/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex_extra\"\npaths:\n  shared_with: \"plex\"\n", "roles/plex/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex\"\npaths: {}\n"}},
+		{"standard sidecar", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nsidecars:\n  redis:\n    location: \"{parent.location}/{folder}\"\n"}},
+		{"sidecar of a retired role", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n", "roles_retired/redis.yml": "schema: 1\ninstances:\n  single: \"redis\"\nretired: \"2026-11-30\"\n"}},
+		{"renamed owned and derived keys", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nrenamed_from:\n  immich_role_paths_location:\n    - \"immich_paths_location\"\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\", instance: \"immich\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
+		{"retired", map[string]string{"roles_retired/gone.yml": "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres, "roles/redis/meta/saltbox_role.yml": validRedis}
+			for name, data := range tc.files {
+				files[name] = data
+			}
+			if tc.name == "sidecar of a retired role" {
+				delete(files, "roles/redis/meta/saltbox_role.yml")
+			}
+			if ds := metadataFindings(t, metadataProject(t, files)); len(ds) > 0 {
+				t.Fatalf("unexpected %+v", ds)
+			}
+		})
+	}
+}
+
+func TestRoleMetadataSchemaInvalid(t *testing.T) {
+	base := "schema: 1\ninstances:\n  multi: [\"immich\"]\n"
+	for _, tc := range []struct {
+		name, path, data, want, span string
+		extra                        map[string]string
+	}{
+		{"unsupported version", immichPath, "schema: 2\ninstances:\n  multi: []\n", "unsupported role metadata schema", "2", nil},
+		{"quoted version", immichPath, "schema: \"1\"\ninstances:\n  multi: []\n", "unsupported role metadata schema", "\"1\"", nil},
+		{"unknown field", immichPath, base + "extra: \"x\"\n", "additional", "extra", nil},
+		{"both instance models", immichPath, "schema: 1\ninstances:\n  multi: []\n  single: \"x\"\n", "maxProperties", "", nil},
+		{"bad instance name", immichPath, "schema: 1\ninstances:\n  single: \"-x\"\n", "does not match pattern", "\"-x\"", nil},
+		{"plain string", immichPath, "schema: 1\ninstances:\n  single: immich\n", "double-quoted", "immich", nil},
+		{"single-quoted string", immichPath, "schema: 1\ninstances:\n  single: 'immich'\n", "double-quoted", "'immich'", nil},
+		{"anchor", immichPath, "schema: 1\ninstances: &i\n  single: \"immich\"\n", "anchors", "", nil},
+		{"tag", immichPath, "schema: 1\ninstances:\n  single: !!str \"immich\"\n", "tags", "", nil},
+		{"absolute folder", immichPath, base + "paths:\n  folder: \"/abs\"\n", "folder must be relative", "\"/abs\"", nil},
+		{"location without root", immichPath, base + "paths:\n  location: \"{name}/x\"\n", "a location must be", "\"{name}/x\"", nil},
+		{"bare appdata location", immichPath, base + "paths:\n  location: \"{appdata}\"\n", "a location must be", "\"{appdata}\"", nil},
+		{"appdata later", immichPath, base + "paths:\n  location: \"{appdata}/{appdata}\"\n", "can only start a location", "", nil},
+		{"parent outside sidecar", immichPath, base + "paths:\n  folder: \"{parent.name}\"\n", "only allowed in sidecars", "\"{parent.name}\"", nil},
+		{"folder placeholder", immichPath, base + "paths:\n  folder: \"{appdata}\"\n", "a folder uses only", "", nil},
+		{"existing sidecar without folder", immichPath, base + "sidecars:\n  postgres:\n    location: \"{appdata}/{folder}\"\n    shape: \"existing\"\n", "{folder} needs a declared folder", "", nil},
+		{"sidecar name placeholder", immichPath, base + "sidecars:\n  postgres:\n    name: \"{name}-x\"\n", "a sidecar name uses only", "\"{name}-x\"", nil},
+		{"empty component", immichPath, base + "paths:\n  folder: \"{name}//x\"\n", "empty, . or ..", "", nil},
+		{"dot-dot component", immichPath, base + "paths:\n  location: \"{appdata}/../x\"\n", "empty, . or ..", "", nil},
+		{"shared with unknown", immichPath, base + "paths:\n  shared_with: \"nope\"\n", "has no metadata", "\"nope\"", nil},
+		{"shared with multi", immichPath, base + "paths:\n  shared_with: \"postgres\"\n", "must be single-instance", "\"postgres\"", nil},
+		{"unknown sidecar role", immichPath, base + "sidecars:\n  db:\n    role: \"nope\"\n", "sidecar role \"nope\" has no metadata", "\"nope\"", nil},
+		{"unknown sidecar id", immichPath, base + "sidecars:\n  nope: {}\n", "sidecar role \"nope\" has no metadata", "nope", nil},
+		{"renamed foreign key", immichPath, base + "renamed_from:\n  other_role_x:\n    - \"other_x\"\n", "does not start with", "other_role_x", nil},
+		{"renamed unknown key", immichPath, base + "renamed_from:\n  immich_role_x:\n    - \"immich_x\"\n", "neither owned", "immich_role_x", nil},
+		{"retired without date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\n", "needs retired", "", nil},
+		{"retired in live role", immichPath, base + "retired: \"2026-01-01\"\n", "only allowed in roles_retired", "\"2026-01-01\"", nil},
+		{"live and retired", "roles_retired/immich.yml", "schema: 1\ninstances:\n  single: \"immich\"\nretired: \"2026-01-01\"\n", "both live and retired", "", map[string]string{immichPath: base}},
+		{"bad retired date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-13-01\"\n", "does not match pattern", "\"2026-13-01\"", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres, tc.path: tc.data}
+			for name, data := range tc.extra {
+				files[name] = data
+			}
+			ds := metadataFindings(t, metadataProject(t, files))
+			found := false
+			for _, d := range ds {
+				if d.Path == tc.path && strings.Contains(d.Message, tc.want) && (tc.span == "" || tc.data[d.Span.Start:d.Span.End] == tc.span) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want %q at %q in %+v", tc.want, tc.span, ds)
+			}
+		})
+	}
+}
+
+func TestRoleMetadataSchemaSources(t *testing.T) {
+	files := map[string]string{immichPath: "schema: 1\ninstances:\n  single: \"immich\"\n"}
+	p := ansibleProject(t, "saltbox", files)
+	if ds := metadataFindings(t, p); len(ds) != 1 || !strings.Contains(ds[0].Message, "has no schema file schema/saltbox_role.v1.schema.json") {
+		t.Fatalf("missing schema: %+v", ds)
+	}
+	p.roleSchemas = map[string][]byte{metadataSchemaPath: []byte("{\"$ref\": \"file:///etc/passwd\"}")}
+	if ds := metadataFindings(t, p); len(ds) != 1 || !strings.Contains(ds[0].Message, "does not compile") {
+		t.Fatalf("external reference: %+v", ds)
+	}
+	// Sandbox without a Saltbox checkout skips what needs Saltbox, but
+	// still checks the file's own representation.
+	p = ansibleProject(t, "sandbox", map[string]string{immichPath: "schema: 1\ninstances:\n  single: immich\nsidecars:\n  nope: {}\n"})
+	if ds := metadataFindings(t, p); len(ds) != 1 || !strings.Contains(ds[0].Message, "double-quoted") {
+		t.Fatalf("Sandbox without Saltbox: %+v", ds)
+	}
+	p.saltbox = &externalSaltbox{files: map[string][]byte{metadataSchemaPath: metadataSchemaFixture(t)}}
+	ds := metadataFindings(t, p)
+	messages := ""
+	for _, d := range ds {
+		messages += d.Message + "\n"
+	}
+	if len(ds) != 2 || !strings.Contains(messages, "double-quoted") || !strings.Contains(messages, "sidecar role \"nope\" has no metadata") {
+		t.Fatalf("Sandbox with Saltbox: %+v", ds)
+	}
+}

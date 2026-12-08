@@ -27,6 +27,14 @@ type externalSaltbox struct {
 // other runs fall back to the default location or skip the cross-repository
 // checks with a note.
 func attachSaltbox(p *Project, opts Options) error {
+	if p.Name == "saltbox" {
+		schemas, err := readOwnRoleSchemas(p.Root)
+		if err != nil {
+			return err
+		}
+		p.roleSchemas = schemas
+		return nil
+	}
 	if p.Name != "sandbox" {
 		return nil
 	}
