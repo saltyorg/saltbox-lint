@@ -10,8 +10,8 @@ import (
 // Executable metadata makes every advertised policy earn a pass and a failure.
 func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 	rules := Rules()
-	if len(rules) != 41 {
-		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables and three role metadata policies", len(rules))
+	if len(rules) != 45 {
+		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables and seven role metadata policies", len(rules))
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -44,12 +44,16 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 					}
 				case "traefik-adapter-contract":
 					path = "roles/example/tasks/main.yml"
-				case "role-metadata-schema":
+				case "role-metadata-schema", "role-sidecar-shape":
 					path = exampleMetadataPath
 				}
 				files := map[string]string{path: input}
 				if roleMetadataExampleRules[r.ID] {
 					files[exampleMetadataPath] = exampleMetadata
+				}
+				if r.ID == "role-sidecar-include" {
+					files["roles/postgres/meta/saltbox_role.yml"] = "schema: 1\ninstances:\n  multi: [\"postgres\"]\npaths:\n  folder: \"{name}\"\n"
+					files["roles/redis/meta/saltbox_role.yml"] = "schema: 1\ninstances:\n  multi: [\"redis\"]\npaths:\n  folder: \"{name}\"\n"
 				}
 				if !bad && (r.ID == "traefik-adapter-contract" || r.ID == "traefik-renderer-contract") {
 					defaults, tasks, ok := strings.Cut(input, "\n---\n")
@@ -96,9 +100,9 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 // Metadata rules judge files against a role's metadata, so their examples
 // run beside this one.
 const exampleMetadataPath = "roles/example/meta/saltbox_role.yml"
-const exampleMetadata = "schema: 1\ninstances:\n  multi: [\"example\"]\npaths:\n  folder: \"{name}\"\nrenamed_from:\n  example_role_paths_location:\n    - {name: \"example_paths_location\"}\n"
+const exampleMetadata = "schema: 1\ninstances:\n  multi: [\"example\"]\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres: {}\nrenamed_from:\n  example_role_paths_location:\n    - {name: \"example_paths_location\"}\n"
 
-var roleMetadataExampleRules = map[string]bool{"role-metadata-owned-keys": true, "role-renamed-reference": true}
+var roleMetadataExampleRules = map[string]bool{"role-metadata-owned-keys": true, "role-renamed-reference": true, "role-paths-not-in-tasks": true, "role-instance-loop": true, "role-sidecar-include": true}
 
 func TestEngineAcceptsAdditionalPoliciesWithoutCatalogCeiling(t *testing.T) {
 	p := traefikProject(map[string]string{"example.yml": "{}\n"})

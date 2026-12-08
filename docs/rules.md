@@ -30,10 +30,14 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [paths-role-var](#paths-role-var)
 - [role-directory-name](#role-directory-name)
 - [role-docker-state](#role-docker-state)
+- [role-instance-loop](#role-instance-loop)
 - [role-lookup-target](#role-lookup-target)
 - [role-metadata-owned-keys](#role-metadata-owned-keys)
 - [role-metadata-schema](#role-metadata-schema)
+- [role-paths-not-in-tasks](#role-paths-not-in-tasks)
 - [role-renamed-reference](#role-renamed-reference)
+- [role-sidecar-include](#role-sidecar-include)
+- [role-sidecar-shape](#role-sidecar-shape)
 - [role-var-empty-default](#role-var-empty-default)
 - [role-variable-prefix](#role-variable-prefix)
 - [role-web-contract](#role-web-contract)
@@ -637,6 +641,37 @@ Violation example:
 example_role_docker_state: started
 ```
 
+## role-instance-loop
+
+Loop over instances in the standard form
+
+In a multi-instance role with metadata, an include_tasks or include_role that loops over <role>_instances uses loop: or with_items: over exactly "{{ <role>_instances }}", and its vars set only <role>_name, to the loop variable. Every instance then runs with the same variables, and other values belong to the metadata, defaults or inventory. Restructuring a loop is a semantic change with no automatic fix.
+
+Source kinds: tasks. Scope: the owning role's metadata. Automatic fix: false.
+
+Expected example:
+
+```yaml
+- ansible.builtin.include_tasks: main2.yml
+  vars:
+    example_name: "{{ instance }}"
+  with_items: "{{ example_instances }}"
+  loop_control:
+    loop_var: instance
+```
+
+Violation example:
+
+```yaml
+- ansible.builtin.include_tasks: main2.yml
+  vars:
+    example_name: "{{ instance }}"
+    example_port: 8080
+  with_items: "{{ example_instances }}"
+  loop_control:
+    loop_var: instance
+```
+
 ## role-lookup-target
 
 Target role-aware lookups explicitly
@@ -708,6 +743,32 @@ paths:
   location: "/opt/{folder}"
 ```
 
+## role-paths-not-in-tasks
+
+Leave metadata-owned variables to the metadata
+
+A role's tasks and handlers never set, through task vars or set_fact, a variable the role's metadata defines: its name or instances, its paths, or its sidecars' names and paths. Nor does any task set server_appdata_path. The one exception is the instance loop, whose vars set <role>_name to each instance; role-instance-loop checks that loop. Moving a value into metadata is a semantic change with no automatic fix.
+
+Source kinds: handlers, tasks. Scope: the owning role's metadata. Automatic fix: false.
+
+Expected example:
+
+```yaml
+- ansible.builtin.include_tasks: main2.yml
+  vars:
+    example_name: "{{ instance }}"
+  with_items: "{{ example_instances }}"
+  loop_control:
+    loop_var: instance
+```
+
+Violation example:
+
+```yaml
+- ansible.builtin.set_fact:
+    example_role_paths_location: /opt/example
+```
+
 ## role-renamed-reference
 
 Use renamed variables by their new names
@@ -728,6 +789,66 @@ Violation example:
 ```yaml
 - debug:
     msg: "{{ example_paths_location }}"
+```
+
+## role-sidecar-include
+
+Include sidecar roles through declared sidecars
+
+When a role with metadata includes another role and passes that role's name or instances, or its paths, its metadata declares a sidecar for the included role, and each passed key is one the sidecar defines. A sidecar with data: false has no paths, and one with shape: "existing" has only the folder and location it declares. Declaring a sidecar is a semantic change with no automatic fix.
+
+Source kinds: tasks. Scope: the owning role's metadata and the included role's metadata. Automatic fix: false.
+
+Expected example:
+
+```yaml
+- ansible.builtin.include_role:
+    name: postgres
+  vars:
+    postgres_instances: ["{{ lookup('role_var', '_postgres_name', role='example') }}"]
+    postgres_role_paths_location: "{{ lookup('role_var', '_postgres_paths_location', role='example') }}"
+```
+
+Violation example:
+
+```yaml
+- ansible.builtin.include_role:
+    name: redis
+  vars:
+    redis_instances: ["example-redis"]
+```
+
+## role-sidecar-shape
+
+Place new sidecars in the standard layout
+
+A sidecar without shape: "existing" uses the standard layout: its folder is {parent.folder}/<id> and its location {parent.location}/<id>. Omit both to get them. Sidecars that kept a layout from before metadata declare shape: "existing" and their own folder or location. A sidecar with data: false has no paths. Moving a sidecar's data is a semantic change with no automatic fix.
+
+Source kinds: role-metadata. Scope: the metadata file. Automatic fix: false.
+
+Expected example:
+
+```yaml
+schema: 1
+instances:
+  single: "example"
+paths:
+  folder: "{name}"
+sidecars:
+  postgres: {}
+```
+
+Violation example:
+
+```yaml
+schema: 1
+instances:
+  single: "example"
+paths:
+  folder: "{name}"
+sidecars:
+  postgres:
+    location: "{appdata}/{folder}/db"
 ```
 
 ## role-var-empty-default

@@ -348,6 +348,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-docker-state"
             },
             {
+              "id": "role-instance-loop",
+              "shortDescription": {
+                "text": "Loop over instances in the standard form"
+              },
+              "fullDescription": {
+                "text": "In a multi-instance role with metadata, an include_tasks or include_role that loops over \u003crole\u003e_instances uses loop: or with_items: over exactly \"{{ \u003crole\u003e_instances }}\", and its vars set only \u003crole\u003e_name, to the loop variable. Every instance then runs with the same variables, and other values belong to the metadata, defaults or inventory. Restructuring a loop is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "In a multi-instance role with metadata, an include_tasks or include_role that loops over \u003crole\u003e_instances uses loop: or with_items: over exactly \"{{ \u003crole\u003e_instances }}\", and its vars set only \u003crole\u003e_name, to the loop variable. Every instance then runs with the same variables, and other values belong to the metadata, defaults or inventory. Restructuring a loop is a semantic change with no automatic fix.\n\nValid example:\n- ansible.builtin.include_tasks: main2.yml\n  vars:\n    example_name: \"{{ instance }}\"\n  with_items: \"{{ example_instances }}\"\n  loop_control:\n    loop_var: instance\n\n\nInvalid example:\n- ansible.builtin.include_tasks: main2.yml\n  vars:\n    example_name: \"{{ instance }}\"\n    example_port: 8080\n  with_items: \"{{ example_instances }}\"\n  loop_control:\n    loop_var: instance\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-instance-loop"
+            },
+            {
               "id": "role-lookup-target",
               "shortDescription": {
                 "text": "Target role-aware lookups explicitly"
@@ -387,6 +400,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-schema"
             },
             {
+              "id": "role-paths-not-in-tasks",
+              "shortDescription": {
+                "text": "Leave metadata-owned variables to the metadata"
+              },
+              "fullDescription": {
+                "text": "A role's tasks and handlers never set, through task vars or set_fact, a variable the role's metadata defines: its name or instances, its paths, or its sidecars' names and paths. Nor does any task set server_appdata_path. The one exception is the instance loop, whose vars set \u003crole\u003e_name to each instance; role-instance-loop checks that loop. Moving a value into metadata is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "A role's tasks and handlers never set, through task vars or set_fact, a variable the role's metadata defines: its name or instances, its paths, or its sidecars' names and paths. Nor does any task set server_appdata_path. The one exception is the instance loop, whose vars set \u003crole\u003e_name to each instance; role-instance-loop checks that loop. Moving a value into metadata is a semantic change with no automatic fix.\n\nValid example:\n- ansible.builtin.include_tasks: main2.yml\n  vars:\n    example_name: \"{{ instance }}\"\n  with_items: \"{{ example_instances }}\"\n  loop_control:\n    loop_var: instance\n\n\nInvalid example:\n- ansible.builtin.set_fact:\n    example_role_paths_location: /opt/example\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-paths-not-in-tasks"
+            },
+            {
               "id": "role-renamed-reference",
               "shortDescription": {
                 "text": "Use renamed variables by their new names"
@@ -398,6 +424,32 @@
                 "text": "Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one as its role-level name. A per-instance key that is also an old name still works through role_var, so lookups that reach it as an instance alias are allowed. Renaming a use is a semantic change with no automatic fix.\n\nValid example:\n- debug:\n    msg: \"{{ example_role_paths_location }}\"\n\n\nInvalid example:\n- debug:\n    msg: \"{{ example_paths_location }}\"\n"
               },
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-renamed-reference"
+            },
+            {
+              "id": "role-sidecar-include",
+              "shortDescription": {
+                "text": "Include sidecar roles through declared sidecars"
+              },
+              "fullDescription": {
+                "text": "When a role with metadata includes another role and passes that role's name or instances, or its paths, its metadata declares a sidecar for the included role, and each passed key is one the sidecar defines. A sidecar with data: false has no paths, and one with shape: \"existing\" has only the folder and location it declares. Declaring a sidecar is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "When a role with metadata includes another role and passes that role's name or instances, or its paths, its metadata declares a sidecar for the included role, and each passed key is one the sidecar defines. A sidecar with data: false has no paths, and one with shape: \"existing\" has only the folder and location it declares. Declaring a sidecar is a semantic change with no automatic fix.\n\nValid example:\n- ansible.builtin.include_role:\n    name: postgres\n  vars:\n    postgres_instances: [\"{{ lookup('role_var', '_postgres_name', role='example') }}\"]\n    postgres_role_paths_location: \"{{ lookup('role_var', '_postgres_paths_location', role='example') }}\"\n\n\nInvalid example:\n- ansible.builtin.include_role:\n    name: redis\n  vars:\n    redis_instances: [\"example-redis\"]\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-sidecar-include"
+            },
+            {
+              "id": "role-sidecar-shape",
+              "shortDescription": {
+                "text": "Place new sidecars in the standard layout"
+              },
+              "fullDescription": {
+                "text": "A sidecar without shape: \"existing\" uses the standard layout: its folder is {parent.folder}/\u003cid\u003e and its location {parent.location}/\u003cid\u003e. Omit both to get them. Sidecars that kept a layout from before metadata declare shape: \"existing\" and their own folder or location. A sidecar with data: false has no paths. Moving a sidecar's data is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "A sidecar without shape: \"existing\" uses the standard layout: its folder is {parent.folder}/\u003cid\u003e and its location {parent.location}/\u003cid\u003e. Omit both to get them. Sidecars that kept a layout from before metadata declare shape: \"existing\" and their own folder or location. A sidecar with data: false has no paths. Moving a sidecar's data is a semantic change with no automatic fix.\n\nValid example:\nschema: 1\ninstances:\n  single: \"example\"\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres: {}\n\n\nInvalid example:\nschema: 1\ninstances:\n  single: \"example\"\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres:\n    location: \"{appdata}/{folder}/db\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-sidecar-shape"
             },
             {
               "id": "role-var-empty-default",
@@ -622,7 +674,7 @@
         },
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 41,
+          "ruleIndex": 45,
           "level": "error",
           "message": {
             "text": "second rule"
