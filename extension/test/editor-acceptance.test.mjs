@@ -1208,17 +1208,149 @@ test("actual process failure joins the owned group or Job and removes its profil
 
 test("SDK download failure never creates or launches a profile", async () => {
   const failure = new Error("SDK download failed");
+  /** @type {number[]} */
+  const delays = [];
+  /** @type {string[]} */
+  const warnings = [];
+  let downloads = 0;
   await assert.rejects(
     runNativeHosts(
       {},
       {
         download: async () => {
+          downloads++;
           throw failure;
         },
+        retryDelay: async (milliseconds) => {
+          delays.push(milliseconds);
+        },
+        warn: (message) => warnings.push(message),
         profile: () => assert.fail("download failure cannot admit a profile"),
       },
     ),
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, failure);
+      assert.deepEqual(error.errors, [failure, failure, failure]);
+      assert.match(error.message, /VS Code 1\.100\.0 download failed after 3/);
+      return true;
+    },
+  );
+  assert.equal(downloads, 3);
+  assert.deepEqual(delays, [10000, 30000]);
+  assert.equal(warnings.length, 2);
+});
+
+test("editor download retry recovers the runner's dual-stack connect failure before any profile", async (t) => {
+  const evidence = profileFor(t);
+  const resultsFile = join(evidence.root, "results.json");
+  // The shape of CI run 48320308045: the IPv4 attempt is abandoned at Node's
+  // 250 ms happy-eyeballs timeout and the runner has no IPv6 route.
+  const transient = Object.assign(
+    new AggregateError([
+      Object.assign(new Error("connect ETIMEDOUT 150.171.110.150:443"), {
+        code: "ETIMEDOUT",
+      }),
+      Object.assign(
+        new Error("connect ENETUNREACH 2603:1061:14:193::1:443 - Local (:::0)"),
+        { code: "ENETUNREACH" },
+      ),
+    ]),
+    { code: "ETIMEDOUT" },
+  );
+  /** @type {string[]} */
+  const downloads = [];
+  /** @type {number[]} */
+  const delays = [];
+  /** @type {string[]} */
+  const warnings = [];
+  /** @type {(string | undefined)[]} */
+  const executables = [];
+  await runNativeHosts(
+    {
+      env: resultEnvironment,
+      resultsFile,
+      versions: hostVersions,
+      modes: ["normal", "navigation"],
+    },
+    {
+      download: async (version) => {
+        downloads.push(version);
+        if (downloads.length === 1) throw transient;
+        return `/sdk/${version}`;
+      },
+      retryDelay: async (milliseconds) => {
+        const result = readHostResults(resultsFile);
+        assert.equal(result.status, "running");
+        assert.equal(result.failure, undefined);
+        assert.ok(result.profiles.every((entry) => entry.status === "not_run"));
+        delays.push(milliseconds);
+      },
+      warn: (message) => warnings.push(message),
+      profile: async (configuration) => {
+        executables.push(configuration?.env?.VSCODE_EXECUTABLE_PATH);
+      },
+    },
+  );
+  assert.deepEqual(downloads, ["1.100.0", "1.100.0", "1.137.0"]);
+  assert.deepEqual(delays, [10000]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /VS Code 1\.100\.0 download attempt 1 of 3/);
+  assert.match(warnings[0], /connect ETIMEDOUT 150\.171\.110\.150:443/);
+  assert.match(warnings[0], /connect ENETUNREACH/);
+  assert.deepEqual(executables, [
+    "/sdk/1.100.0",
+    "/sdk/1.100.0",
+    "/sdk/1.137.0",
+    "/sdk/1.137.0",
+  ]);
+  const result = readHostResults(resultsFile);
+  assert.equal(result.status, "passed");
+  assert.ok(result.profiles.every((entry) => entry.status === "passed"));
+});
+
+test("worker SDK download failure is a reported setup failure that launches no editor", async (t) => {
+  const profile = profileFor(t);
+  // Without an explicit executable the worker downloads the editor itself.
+  const { VSCODE_EXECUTABLE_PATH: _explicit, ...env } =
+    workerEnvironment(profile);
+  const failure = Object.assign(
+    new AggregateError(
+      [new Error("connect ETIMEDOUT 150.171.110.150:443")],
+      "",
+    ),
+    { code: "ETIMEDOUT" },
+  );
+  /** @type {string[]} */
+  const requested = [];
+  /** @type {ProfileRecord[]} */
+  const records = [];
+  await assert.rejects(
+    runHostWorker(
+      { env },
+      {
+        command: async () => "",
+        electron: {
+          downloadAndUnzipVSCode: async (version) => {
+            requested.push(String(version));
+            throw failure;
+          },
+          runTests: () =>
+            assert.fail("a failed SDK download cannot launch the editor"),
+        },
+        report: (record) => records.push(record),
+      },
+    ),
     (error) => error === failure,
+  );
+  assert.deepEqual(requested, ["1.100.0"]);
+  assert.deepEqual(
+    records.map(({ phase, stage }) => `${phase} ${stage}`),
+    ["setup started", "setup failed"],
+  );
+  assert.ok(
+    existsSync(profile.root),
+    "the external parent retains directory ownership",
   );
 });
 
@@ -1999,6 +2131,10 @@ test("editor matrix download failure preserves completed editor profiles and adm
   const resultsFile = join(evidence.root, "results.json");
   const original = new Error("private download failure");
   let calls = 0;
+  /** @type {string[]} */
+  const downloads = [];
+  /** @type {number[]} */
+  const delays = [];
   await assert.rejects(
     runNativeHosts(
       {
@@ -2009,17 +2145,30 @@ test("editor matrix download failure preserves completed editor profiles and adm
       },
       {
         download: async (version) => {
+          downloads.push(version);
           if (version === "1.137.0") throw original;
           return "/sdk";
         },
+        retryDelay: async (milliseconds) => {
+          assert.equal(calls, 1, "a retry cannot repeat a completed profile");
+          delays.push(milliseconds);
+        },
+        warn() {},
         profile: async () => {
           calls++;
         },
       },
     ),
-    (error) => error === original,
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, original);
+      assert.deepEqual(error.errors, [original, original, original]);
+      return true;
+    },
   );
   assert.equal(calls, 1);
+  assert.deepEqual(downloads, ["1.100.0", "1.137.0", "1.137.0", "1.137.0"]);
+  assert.deepEqual(delays, [10000, 30000]);
   const result = readHostResults(resultsFile);
   assert.deepEqual(result.failure, { stage: "download", version: "1.137.0" });
   assert.equal(result.status, "failed");

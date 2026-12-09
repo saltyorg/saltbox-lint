@@ -644,6 +644,15 @@ cd extension
 node scripts/test-native-hosts.mjs
 ```
 
+Before admitting any profile of an editor version, the launcher downloads that
+version with the SDK. This infrastructure download, and nothing else, has a
+bounded retry: three attempts, 10 and 30 seconds apart, each failed attempt
+logged. The SDK retries its archive transfer but not its version lookup. Node's
+dual-stack connect abandons an IPv4 attempt after 250 ms and then fails at once
+on a runner without IPv6, so one late SYN failed that lookup in CI. The final
+download failure reports every attempt's error and records the `download`
+stage in the results file. Editor profiles are never retried.
+
 For focused cold-start reproduction, optionally run
 `node scripts/test-native-hosts.mjs --cold-diagnostics` with
 `SALTBOX_TEST_HOST_RESULTS_FILE` set to a fresh path. This exercises the diagnostics

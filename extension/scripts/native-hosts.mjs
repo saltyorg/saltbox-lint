@@ -22,6 +22,55 @@ const resultsIO = Object.freeze({
   remove: rmSync,
 });
 
+// Infrastructure retry for the pinned editor download only. The SDK retries
+// its archive transfer but not its version lookup, and a GitHub runner without
+// IPv6 fails that lookup outright when one IPv4 SYN is late (Node abandons the
+// attempt after its 250 ms happy-eyeballs timeout). Editor profiles are never
+// retried; a profile failure is terminal.
+export const downloadRetryDelaysMs = Object.freeze([10000, 30000]);
+
+/** @param {number} milliseconds @returns {Promise<void>} */
+function wait(milliseconds) {
+  return new Promise((resolveWait) => setTimeout(resolveWait, milliseconds));
+}
+
+/** @param {unknown} error @returns {string} */
+function describeFailure(error) {
+  if (error instanceof AggregateError && error.errors.length)
+    return error.errors.map(describeFailure).join("; ");
+  if (error instanceof Error) return error.message || String(error);
+  return String(error);
+}
+
+/**
+ * @param {string} version
+ * @param {{download: (version: string) => Promise<string>, retryDelay: (milliseconds: number) => Promise<void>, warn: (message: string) => void}} dependencies
+ * @returns {Promise<string>}
+ */
+async function downloadEditor(version, { download, retryDelay, warn }) {
+  const attempts = downloadRetryDelaysMs.length + 1;
+  /** @type {unknown[]} */
+  const failures = [];
+  for (const delay of [...downloadRetryDelaysMs, undefined]) {
+    try {
+      return await download(version);
+    } catch (error) {
+      failures.push(error);
+      if (delay === undefined) break;
+      warn(
+        `VS Code ${version} download attempt ${failures.length} of ${attempts} failed; ` +
+          `retrying the download in ${delay / 1000} s: ${describeFailure(error)}`,
+      );
+      await retryDelay(delay);
+    }
+  }
+  throw new AggregateError(
+    failures,
+    `VS Code ${version} download failed after ${attempts} attempts`,
+    { cause: failures[0] },
+  );
+}
+
 /** @param {string | undefined} filename @param {ResultsIO} io */
 function resultRecorder(filename, io) {
   let published = false;
@@ -118,7 +167,7 @@ export function profileEnvironment(env, { version, mode, executable, vsix }) {
 
 /**
  * @param {{env?: NodeJS.ProcessEnv, directory?: string, platform?: string, arch?: string, packageVersion?: string, versions?: readonly string[], modes?: readonly string[], resultsFile?: string}} [configuration]
- * @param {import('./host-types.js').HostProfileDependencies & {download?: (version: string) => Promise<string>, profile?: typeof runHostProfile, resultsIO?: ResultsIO}} [dependencies]
+ * @param {import('./host-types.js').HostProfileDependencies & {download?: (version: string) => Promise<string>, retryDelay?: (milliseconds: number) => Promise<void>, warn?: (message: string) => void, profile?: typeof runHostProfile, resultsIO?: ResultsIO}} [dependencies]
  */
 export async function runNativeHosts(
   {
@@ -133,6 +182,8 @@ export async function runNativeHosts(
   } = {},
   {
     download = downloadAndUnzipVSCode,
+    retryDelay = wait,
+    warn = (message) => console.error(message),
     profile = runHostProfile,
     resultsIO: io = resultsIO,
     ...dependencies
@@ -178,7 +229,11 @@ export async function runNativeHosts(
   for (const version of versions) {
     let executable;
     try {
-      executable = await download(version);
+      executable = await downloadEditor(version, {
+        download,
+        retryDelay,
+        warn,
+      });
     } catch (error) {
       recordFailure(error, { stage: "download", version });
     }
