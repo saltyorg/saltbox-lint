@@ -82,7 +82,10 @@
           "additionalProperties": false,
           "required": ["name"],
           "properties": {
-            "name": { "$ref": "#/$defs/variable_name" },
+            "name": {
+              "description": "The exact old name.",
+              "$ref": "#/$defs/variable_name"
+            },
             "instance": {
               "description": "The old name is also the per-instance key of this instance, which still works for it alone.",
               "$ref": "#/$defs/instance_name"
