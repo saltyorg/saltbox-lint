@@ -73,9 +73,24 @@ export interface LogicalSource extends Identity {
   markerFingerprint: string;
   parents: { filename: string; canonical: string; fingerprint: string }[];
 }
+// Every captured request, saved or never-saved, pins its root's regular
+// opt-in marker. The final fences refuse once it is removed, replaced or
+// rewritten, whatever the root directory's own timestamps show.
 interface SourceOrigin extends Identity {
   sourceFilename: string;
+  markerFingerprint: string;
   logical?: LogicalSource;
+}
+// Missing, inaccessible and nonregular markers do not opt a root in.
+export async function observeRootMarker(
+  root: string,
+): Promise<string | undefined> {
+  try {
+    const marker = await lstat(path.join(root, rootMarker), { bigint: true });
+    return marker.isFile() ? fileFingerprint(marker) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 async function absent(filename: string): Promise<boolean> {
   try {
@@ -245,7 +260,12 @@ function* sourceOriginChecks(
 ): Generator<AuthorityRead, boolean, unknown> {
   try {
     const identity = yield* identityRead(origin.root, origin.sourceFilename);
-    if (identity.filename !== origin.filename || identity.path !== origin.path)
+    if (
+      identity.filename !== origin.filename ||
+      identity.path !== origin.path ||
+      fileFingerprint(yield* entryRead(path.join(origin.root, rootMarker))) !==
+        origin.markerFingerprint
+    )
       return false;
     return origin.logical
       ? yield* logicalSourceChecks(origin.logical)

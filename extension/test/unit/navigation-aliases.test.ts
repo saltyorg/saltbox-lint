@@ -81,6 +81,8 @@ async function fixture() {
     "owned-admin",
   ])
     await mkdir(join(root, directory), { recursive: true });
+  // The stubbed root owner stands for a marked root; requests pin its marker.
+  await writeFile(join(root, ".saltbox-lint"), "");
   await writeFile(join(root, sourcePath), primary);
   await writeFile(join(root, owner), text);
   await writeFile(join(root, "other.yml"), text);

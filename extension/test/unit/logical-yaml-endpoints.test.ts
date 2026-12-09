@@ -99,6 +99,34 @@ class Location {
     this.range = range;
   }
 }
+class MarkdownString {
+  value = "";
+  isTrusted?: boolean;
+  supportHtml?: boolean;
+  appendText(text: string) {
+    this.value += text;
+    return this;
+  }
+}
+class Hover {
+  readonly contents: MarkdownString;
+  readonly range?: Range;
+  constructor(contents: MarkdownString, range?: Range) {
+    this.contents = contents;
+    this.range = range;
+  }
+}
+class CompletionItem {
+  readonly label: string;
+  readonly kind?: number;
+  detail?: string;
+  documentation?: string;
+  textEdit?: vscode.TextEdit;
+  constructor(label: string, kind?: number) {
+    this.label = label;
+    this.kind = kind;
+  }
+}
 class WorkspaceEdit {
   readonly entries = new Map<vscode.Uri, vscode.TextEdit[]>();
   set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
@@ -168,6 +196,9 @@ async function fixture(saved = false, spelling = "plain") {
   const frozenEverywhere = new Set<string>();
   let formatter: vscode.DocumentFormattingEditProvider | undefined;
   let reference: vscode.ReferenceProvider | undefined;
+  let definition: vscode.DefinitionProvider | undefined;
+  let hover: vscode.HoverProvider | undefined;
+  let completion: vscode.CompletionItemProvider | undefined;
   let completions = 0;
   const requests: string[][] = [];
   const applied: WorkspaceEdit[] = [];
@@ -255,6 +286,10 @@ async function fixture(saved = false, spelling = "plain") {
     Disposable,
     Range,
     Location,
+    MarkdownString,
+    Hover,
+    CompletionItem,
+    CompletionItemKind: { Variable: 5 },
     WorkspaceEdit: class extends WorkspaceEdit {
       override set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
         super.set(uri, edits);
@@ -287,8 +322,24 @@ async function fixture(saved = false, spelling = "plain") {
     },
     languages: {
       registerCodeActionsProvider: () => new Disposable(),
-      registerDefinitionProvider: () => new Disposable(),
-      registerHoverProvider: () => new Disposable(),
+      registerDefinitionProvider: (
+        _selector: unknown,
+        provider: vscode.DefinitionProvider,
+      ) => {
+        definition = provider;
+        return new Disposable(() => {
+          definition = undefined;
+        });
+      },
+      registerHoverProvider: (
+        _selector: unknown,
+        provider: vscode.HoverProvider,
+      ) => {
+        hover = provider;
+        return new Disposable(() => {
+          hover = undefined;
+        });
+      },
       registerReferenceProvider: (
         _selector: unknown,
         provider: vscode.ReferenceProvider,
@@ -298,10 +349,15 @@ async function fixture(saved = false, spelling = "plain") {
           reference = undefined;
         });
       },
-      registerCompletionItemProvider: () => {
+      registerCompletionItemProvider: (
+        _selector: unknown,
+        provider: vscode.CompletionItemProvider,
+      ) => {
         completions++;
+        completion = provider;
         return new Disposable(() => {
           completions--;
+          if (completion === provider) completion = undefined;
         });
       },
       registerDocumentFormattingEditProvider: (
@@ -321,9 +377,38 @@ async function fixture(saved = false, spelling = "plain") {
         throw new Error("A source snapshot is required by this fixture");
       requests.push(request.args);
       assert.equal(request.input, primary);
+      const operation = request.args[request.args.indexOf("--operation") + 1];
+      // Other query operations share the References report and its targets.
+      // Completion requests a quoted literal inside the same origin and
+      // receives its one candidate there.
       const wire =
         request.args[0] === "query"
-          ? JSON.stringify(report)
+          ? JSON.stringify(
+              operation === report.operation
+                ? report
+                : {
+                    ...report,
+                    operation,
+                    offset: Number(
+                      request.args[request.args.indexOf("--offset") + 1],
+                    ),
+                    completions:
+                      operation === "completion"
+                        ? [
+                            {
+                              label: "demo_role_port",
+                              detail: "roles/demo/defaults/main.yml",
+                              text: "demo_role_port",
+                              location: location(
+                                primary,
+                                "source/new.yml",
+                                "_port",
+                              ),
+                            },
+                          ]
+                        : [],
+                  },
+            )
           : JSON.stringify({
               schema_version: 1,
               path: "source/new.yml",
@@ -404,7 +489,11 @@ async function fixture(saved = false, spelling = "plain") {
     api,
   });
   const formatting = new Scheduler();
-  const lane = new Scheduler();
+  const lanes = new Map(
+    (["definition", "completion", "hover", "references"] as const).map(
+      (operation) => [operation, new Scheduler()] as const,
+    ),
+  );
   const editor = Object.assign(
     Object.create(module.exports.EditorIntegration.prototype) as Pick<
       EditorIntegration,
@@ -434,7 +523,7 @@ async function fixture(saved = false, spelling = "plain") {
       relatedRevision: 0,
       formatting,
       lint: new Scheduler(),
-      queryLanes: new Map([["references", lane]]),
+      queryLanes: lanes,
       failures: new Map(),
       results: new Results(),
       collection: { delete() {} },
@@ -531,6 +620,31 @@ async function fixture(saved = false, spelling = "plain") {
           token,
         ) ?? [],
       ),
+    definition: () =>
+      Promise.resolve(
+        definition?.provideDefinition(
+          doc,
+          { line: 0, character: primary.indexOf("lookup") } as vscode.Position,
+          token,
+        ) ?? [],
+      ),
+    hover: () =>
+      Promise.resolve(
+        hover?.provideHover(
+          doc,
+          { line: 0, character: primary.indexOf("lookup") } as vscode.Position,
+          token,
+        ),
+      ),
+    completion: () =>
+      Promise.resolve(
+        completion?.provideCompletionItems(
+          doc,
+          { line: 0, character: primary.indexOf("_port") } as vscode.Position,
+          token,
+          { triggerKind: 0, triggerCharacter: undefined },
+        ) ?? [],
+      ),
     afterWire(callback: typeof afterWire) {
       afterWire = callback;
     },
@@ -568,7 +682,7 @@ async function fixture(saved = false, spelling = "plain") {
     async dispose() {
       editor.navigation.dispose();
       formatting.dispose();
-      lane.dispose();
+      for (const lane of lanes.values()) lane.dispose();
       (Reflect.get(editor, "lint") as Scheduler).dispose();
       for (const entry of providers.values()) entry.disposable.dispose();
       await fs.rm(root, { recursive: true, force: true });
@@ -956,6 +1070,136 @@ for (const endpoint of ["format", "fix all", "references"] as const) {
       await f.dispose();
     }
   });
+}
+
+// A saved source's root may lose, replace or rewrite its marker after the
+// request is captured. Freezing the root's metadata models a change within one
+// filesystem timestamp tick, so only the marker itself can revoke the request.
+for (const endpoint of [
+  "format",
+  "fix all",
+  "shared",
+  "definition",
+  "hover",
+  "completion",
+  "references",
+] as const) {
+  for (const mutation of [
+    "unchanged",
+    "marker",
+    "marker with unchanged root metadata",
+    "replaced marker with unchanged root metadata",
+    "rewritten marker with unchanged root metadata",
+  ] as const) {
+    test(`saved YAML ${endpoint} refuses ${mutation} after the captured request`, async () => {
+      const f = await fixture(true);
+      try {
+        assert.equal(
+          Reflect.get(f.editor, "sourceOwners").get(f.doc.uri.toString())
+            .physical,
+          true,
+        );
+        let reached = false;
+        // Synchronous changes complete inside the shared fix's application
+        // seam, which cannot await before its final authority checks.
+        const mutate = () => {
+          reached = true;
+          const marker = path.join(f.root, ".saltbox-lint");
+          if (mutation !== "marker" && mutation !== "unchanged")
+            f.freezeEntry(f.root, "all");
+          if (
+            mutation === "marker" ||
+            mutation === "marker with unchanged root metadata"
+          )
+            syncFs.rmSync(marker);
+          if (mutation === "replaced marker with unchanged root metadata") {
+            syncFs.writeFileSync(marker + ".new", "{}\n");
+            syncFs.renameSync(marker + ".new", marker);
+          }
+          if (mutation === "rewritten marker with unchanged root metadata")
+            syncFs.writeFileSync(marker, "{}\n");
+        };
+        const accepted = mutation === "unchanged";
+        if (endpoint === "shared") {
+          const snapshot = await Reflect.apply(
+            Reflect.get(f.editor, "snapshot"),
+            f.editor,
+            [f.doc],
+          );
+          assert.ok(snapshot);
+          Reflect.set(f.editor, "results", {
+            document: () => ({
+              id: "report",
+              snapshot,
+              report: {
+                fixes: new Map([
+                  [
+                    "fix",
+                    {
+                      id: "fix",
+                      path: "source/new.yml",
+                      edits: [
+                        {
+                          range: {
+                            start: {
+                              line: 1,
+                              column: primary.indexOf("\n") + 1,
+                            },
+                            end: { line: 2, column: 1 },
+                          },
+                          span: {
+                            start: primary.indexOf("\n"),
+                            end: primary.indexOf("\n") + 1,
+                          },
+                          text: "",
+                        },
+                      ],
+                    },
+                  ],
+                ]),
+              },
+            }),
+          });
+          // The shared fix was captured with its report; mutate before the
+          // final authority checks that precede application.
+          f.beforeApply(mutate);
+          await f.editor.applyShared(f.doc.uri, hash(primary), "fix", "report");
+        } else
+          f.afterWire(async () => {
+            mutate();
+          });
+        if (endpoint === "format")
+          assert.equal((await f.format())?.length, accepted ? 1 : 0);
+        if (endpoint === "fix all") await f.editor.fixAll(f.doc.uri);
+        if (endpoint === "fix all" || endpoint === "shared")
+          assert.equal(f.applied.length, accepted ? 1 : 0);
+        if (endpoint === "definition")
+          assert.equal(
+            ((await f.definition()) as vscode.Location[]).length,
+            accepted ? 3 : 0,
+          );
+        if (endpoint === "hover")
+          assert.equal((await f.hover()) !== undefined, accepted);
+        if (endpoint === "completion")
+          assert.equal(
+            ((await f.completion()) as vscode.CompletionItem[]).length,
+            accepted ? 1 : 0,
+          );
+        if (endpoint === "references")
+          assert.equal((await f.references())?.length, accepted ? 4 : 0);
+        assert.equal(
+          reached,
+          true,
+          "the control must reach the endpoint response seam",
+        );
+        assert.equal(f.requests.length, endpoint === "shared" ? 0 : 1);
+        assert.equal(f.errors.length, 0);
+        assert.equal(await fs.readFile(f.filename, "utf8"), "saved: true\n");
+      } finally {
+        await f.dispose();
+      }
+    });
+  }
 }
 
 for (const mutation of [

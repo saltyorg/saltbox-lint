@@ -717,6 +717,8 @@ test("snapshot check and query retain reverse template spelling while responses 
   try {
     await mkdir(join(root, "roles/demo/defaults"), { recursive: true });
     await mkdir(join(root, "roles/a/templates"), { recursive: true });
+    // The stubbed root owner stands for a marked root; requests pin its marker.
+    await writeFile(join(root, ".saltbox-lint"), "");
     await writeFile(filename, text);
     await symlink(filename, alias, "file");
     await editor.check(document, true, 1);

@@ -211,6 +211,8 @@ test("pending writable requests and final application retain the original source
       await mkdir(directory, { recursive: true });
       await writeFile(join(directory, "main.yaml"), text);
     }
+    // The stubbed root owner stands for a marked root; requests pin its marker.
+    await writeFile(join(root, ".saltbox-lint"), "");
     for (const operation of [
       "canonical",
       "lint-fixes",

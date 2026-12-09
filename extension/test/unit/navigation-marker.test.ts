@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { lstat, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import type { CancellationToken } from "vscode";
 import type { ProcessRequest } from "../../src/process.ts";
 import {
   deferred,
@@ -93,3 +94,51 @@ test("an edit during the actual manual marker probe declines the original cursor
     },
   );
 });
+
+// The real root owner receives no watcher event here, and the backend response
+// arrives after the change. Only the request's pinned marker can refuse it.
+for (const change of ["removed", "replaced", "rewritten"] as const) {
+  test(`background definition refuses a ${change} marker after the captured request without watcher delivery`, async () => {
+    const noCancellation = {
+      isCancellationRequested: false,
+      onCancellationRequested: () => ({ dispose() {} }),
+    } as CancellationToken;
+    let wire!: (request: ProcessRequest) => string;
+    let marker!: string;
+    let armed = false;
+    let calls = 0;
+    await withNavigationFixture(
+      {
+        runProcess: async (request) => {
+          calls++;
+          const response = wire(request);
+          if (armed) {
+            armed = false;
+            if (change === "removed") await rm(marker);
+            if (change === "replaced") {
+              await writeFile(marker + ".new", "{}\n");
+              await rename(marker + ".new", marker);
+            }
+            if (change === "rewritten") await writeFile(marker, "{}\n");
+          }
+          return response;
+        },
+      },
+      async (f) => {
+        wire = f.wire;
+        marker = join(f.root, ".saltbox-lint");
+        const definition = () =>
+          f.editor.navigation.definition(
+            f.document.asDocument(),
+            f.position,
+            noCancellation,
+          );
+        assert.equal((await definition()).length, 1);
+        armed = true;
+        assert.equal((await definition()).length, 0);
+        assert.equal(armed, false, "the change must follow request capture");
+        assert.equal(calls, 2);
+      },
+    );
+  });
+}

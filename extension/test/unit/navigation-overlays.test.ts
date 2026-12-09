@@ -114,6 +114,8 @@ async function fixture(originalPath = "reverse-alias.j2") {
     "aliases",
   ])
     await mkdir(join(root, directory), { recursive: true });
+  // The stubbed root owner stands for a marked root; requests pin its marker.
+  await writeFile(join(root, ".saltbox-lint"), "");
   await writeFile(join(root, sourcePath), "saved contents");
   await writeFile(join(root, earlier), earlierText);
   await writeFile(join(root, later), laterText);

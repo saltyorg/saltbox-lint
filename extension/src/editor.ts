@@ -53,6 +53,7 @@ import {
   observeAnalysis,
   observationFingerprint,
   observeLogicalSource,
+  observeRootMarker,
   logicalSourceCurrent,
   sourceOriginCurrent,
   sourceOriginCurrentNow,
@@ -131,6 +132,7 @@ interface ContextTarget {
 interface Snapshot extends Identity {
   logical?: LogicalSource;
   sourceFilename: string;
+  markerFingerprint: string;
   uri: vscode.Uri;
   version: number;
   text: string;
@@ -768,10 +770,15 @@ export class EditorIntegration implements vscode.Disposable {
     const owner = this.sourceOwners.get(document.uri.toString());
     const logical = owner?.logical;
     if (logical && !(await logicalSourceCurrent(logical))) return;
+    // Watcher delivery and root timestamps cannot prove that the marker
+    // admitted above still exists when a result returns. Pin it here.
+    const markerFingerprint = await observeRootMarker(identity.root);
+    if (!markerFingerprint) return;
     const snapshot = {
       ...identity,
       logical,
       sourceFilename: document.uri.fsPath,
+      markerFingerprint,
       uri: document.uri,
       version,
       text,
