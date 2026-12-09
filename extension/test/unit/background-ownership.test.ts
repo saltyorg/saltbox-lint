@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, stat, writeFile } from "node:fs/promises";
 import { relative } from "node:path";
 import type { ProcessRequest } from "../../src/process.ts";
 import type { AnalysisRecord } from "../../src/protocol.ts";
@@ -148,6 +148,118 @@ test("live measurement waits for queued startup admission before capturing its z
     operations,
   );
 });
+
+for (const firstRefresh of ["before", "after"] as const) {
+  test(`public join owns the startup root probe, its listener refresh and admitted checks when the first refresh fires ${firstRefresh} the marker is read`, async () => {
+    const timer = clock();
+    const probing = deferred<void>(),
+      probed = deferred<void>(),
+      entered = deferred<void>(),
+      release = deferred<void>();
+    let rescheduled: (() => void) | undefined;
+    let fixture!: NavigationFixture;
+    let holdProbe = true,
+      holdCheck = true;
+    await withNavigationFixture(
+      {
+        schedule: (perform, milliseconds) => {
+          const cancel = timer.schedule(perform, milliseconds);
+          rescheduled?.();
+          return cancel;
+        },
+        roots: {
+          lstat: (async (...args: Parameters<typeof lstat>) => {
+            if (holdProbe) {
+              holdProbe = false;
+              probing.resolve();
+              await probed.promise;
+            }
+            return Reflect.apply(lstat, undefined, args);
+          }) as typeof lstat,
+        },
+        runProcess: async (request) => {
+          if (holdCheck && request.args[0] === "check") {
+            holdCheck = false;
+            entered.resolve();
+            await release.promise;
+          }
+          return wire(request, fixture);
+        },
+      },
+      async (f) => {
+        fixture = f;
+        const documents = [f.document, f.targetDocument];
+        await probing.promise;
+        assert.equal(
+          timer.active(),
+          1,
+          "the invalidating startup probe installs its refresh before the marker is read",
+        );
+        let joined = false,
+          settled = false;
+        const pending = f.editor.join().then(() => {
+          joined = true;
+        });
+        try {
+          if (firstRefresh === "before") {
+            // The unmarked refresh runs while the marker read is held.
+            assert.equal(timer.deliver(), 1);
+            await turn();
+            assert.equal(timer.active(), 0);
+            assert.equal(
+              joined,
+              false,
+              "a pending startup root probe keeps join open after the unmarked refresh",
+            );
+          }
+          const listenerRefresh = new Promise<void>((resolve) => {
+            rescheduled = resolve;
+          });
+          probed.resolve();
+          await listenerRefresh;
+          await turn();
+          assert.equal(
+            timer.active(),
+            1,
+            "the marked root's listener replaces any queued refresh",
+          );
+          assert.equal(
+            joined,
+            false,
+            "the root listener refresh is admitted before the completed probe leaves join",
+          );
+          assert.equal(timer.deliver(), 1);
+          await entered.promise;
+          await turn();
+          assert.equal(
+            joined,
+            false,
+            "a native check admitted by the startup refresh keeps join open",
+          );
+          release.resolve();
+          await pending;
+          settled = true;
+        } finally {
+          probed.resolve();
+          release.resolve();
+          if (!settled) {
+            f.editor.dispose();
+            await pending;
+          }
+        }
+        assert.equal(timer.active(), 0);
+        assert.deepEqual(
+          documents
+            .filter((document) => !f.diagnostics.has(document.uri.toString()))
+            .map((document) => document.uri.fsPath),
+          [],
+          "join resolves only after every open startup document is published",
+        );
+      },
+      { ...operations, waitForReady: false },
+    );
+  });
+}
 
 for (const phase of ["saved rendering", "source synchronization"] as const) {
   test(`public join owns pending file admission and complete ${phase} after backend closure`, async () => {

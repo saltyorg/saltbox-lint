@@ -64,6 +64,15 @@ export async function runQueue(parentSignal?: AbortSignal): Promise<void> {
       );
       for (const document of documents)
         await vscode.window.showTextDocument(document, { preview: false });
+      const withoutLayoutFinding = () =>
+        documents
+          .filter(
+            (document) =>
+              !findings(document).some(
+                (finding) => diagnosticCode(finding) === "jinja-layout",
+              ),
+          )
+          .map((document) => vscode.workspace.asRelativePath(document.uri));
       let editor: EditorIntegration | undefined;
       const release = async () => {
         delete fixtureEnv.SALTBOX_TEST_PROCESS_GATE;
@@ -132,13 +141,15 @@ export async function runQueue(parentSignal?: AbortSignal): Promise<void> {
               "startup check held at fixture gate",
             );
             await release();
-            await waitFor(
-              () =>
-                documents.every((document) =>
-                  findings(document).some(
-                    (finding) => diagnosticCode(finding) === "jinja-layout",
-                  ),
-                ),
+            // The startup root probe installs a refresh timer before it reads
+            // the marker, and its root listener replaces that timer before the
+            // probe settles. join() owns the probe, the timer and every check
+            // it admits, which run one at a time through the native lane, so
+            // the assertion follows observed completion rather than a deadline.
+            await editor.join();
+            assert.deepEqual(
+              withoutLayoutFinding(),
+              [],
               "all 40 open documents receive findings",
             );
           },
@@ -163,16 +174,7 @@ export async function runQueue(parentSignal?: AbortSignal): Promise<void> {
             await pending;
             await editor!.join();
             assert.deepEqual(
-              documents
-                .filter(
-                  (document) =>
-                    !findings(document).some(
-                      (finding) => diagnosticCode(finding) === "jinja-layout",
-                    ),
-                )
-                .map((document) =>
-                  vscode.workspace.asRelativePath(document.uri),
-                ),
+              withoutLayoutFinding(),
               [],
               "root refresh keeps all 40 documents",
             );
