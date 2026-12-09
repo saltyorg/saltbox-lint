@@ -665,6 +665,20 @@ The regressions profile forces cancellation after a real coexisting provider
 callback proves SDK admission, then verifies initial action acquisition and joins
 the provider callbacks, listeners and deadline on every path.
 
+The [code-action query](https://github.com/microsoft/vscode/blob/1.137.0/src/vs/editor/contrib/codeAction/browser/codeAction.ts)
+cancels its cohort when the provider set for the model changes. Results from
+providers that have not yet returned are dropped, or the query rejects as
+cancelled. The workbench registers two `*` snippet providers from a
+[restored-phase contribution](https://github.com/microsoft/vscode/blob/1.137.0/src/vs/workbench/contrib/snippets/browser/snippets.contribution.ts)
+that is created when the window is idle. On macOS runners at 1.137.0 this
+happened 6 to 12 seconds after the window opened, during the I1 single request
+after the Markdown edit. The response then kept the workbench actions and lost
+every Saltbox action. A Linux 1.137.0 probe saw exactly one cancellation at that
+point in each of nine launches, and none in seven launches with
+`editor.snippets.codeActions.enabled` set to `false`. The host fixture's user
+settings disable those unrelated providers so the registry does not change
+under a tested request. Assertions remain single requests.
+
 The live-performance profile creates its initial Unicode/CRLF sources, template
 and 4,000-variable context before launching the SDK. The component's public
 `join()` drains queued producers and complete background work before the baseline
@@ -722,6 +736,17 @@ model identity, diagnostic-code links, active resource and source status. The
 provider lookup and assertions remain unchanged; evidence collection adds no
 retry or readiness delay. Earlier template-action failure evidence remains
 open until its specific cause is reproduced and corrected.
+
+Every host profile's user settings disable
+[content-based language detection](https://github.com/microsoft/vscode/blob/1.100.0/src/vs/workbench/services/textfile/common/textFileEditorModel.ts)
+(`workbench.editor.languageDetection`). In both configured editors, a
+plaintext model of an extensionless file is reclassified 600 ms after its
+last edit. When the neural model is not confident, VS Code falls back to a
+detector biased by YAML that was opened and found in the workspace. That
+fallback retypes the template fixture's malformed Jinja buffer as `yaml`. On a
+slow runner the change landed inside initial code-action acquisition and
+failed its unchanged language guard. Cases that cover language transitions
+own them through `setTextDocumentLanguage`.
 
 Generic source watchers cover both the workspace-visible source directory and
 its native root. The pinned [VS Code watcher contract](https://github.com/microsoft/vscode/blob/1.100.0/src/vscode-dts/vscode.d.ts)

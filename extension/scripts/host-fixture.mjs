@@ -469,6 +469,15 @@ export async function populateHostFixture(
     JSON.stringify({
       "security.workspace.trust.startupPrompt": "never",
       "telemetry.telemetryLevel": "off",
+      // The workbench registers its "*" snippet code-action providers from an
+      // idle-time startup contribution. On slow hosts that registration lands
+      // after cases start, and VS Code drops pending provider results or
+      // cancels any in-flight action query whose provider set changes.
+      "editor.snippets.codeActions.enabled": false,
+      // Content-based language detection retypes extensionless plaintext
+      // fixtures about 600 ms after an edit, biased by the workspace's YAML
+      // history. Cases own language identity; transitions use the public API.
+      "workbench.editor.languageDetection": false,
     }),
   );
   const manifest = JSON.parse(
