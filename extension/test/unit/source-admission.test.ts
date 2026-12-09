@@ -68,6 +68,9 @@ async function fixture() {
   const root = await fs.realpath(
     await fs.mkdtemp(join(tmpdir(), "saltbox-source-admission-")),
   );
+  // The stubbed root owner always reports this root. Give it the regular
+  // marker that a real marked root, and its logical sources, require.
+  await fs.writeFile(join(root, ".saltbox-lint"), "");
   const folder = { uri: uri(root) };
   const documents: TextDocument[] = [];
   const workspace = {

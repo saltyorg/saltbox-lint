@@ -163,6 +163,9 @@ async function fixture(saved = false, spelling = "plain") {
   let afterAbsence: ((filename: string) => Promise<void>) | undefined;
   let beforeApply: (() => void) | undefined;
   const frozenEntries = new Map<string, BigIntStats>();
+  // Directory metadata only changes at filesystem timestamp granularity. An
+  // entry frozen for both reads models a child removal in the same clock tick.
+  const frozenEverywhere = new Set<string>();
   let formatter: vscode.DocumentFormattingEditProvider | undefined;
   let reference: vscode.ReferenceProvider | undefined;
   let completions = 0;
@@ -360,6 +363,13 @@ async function fixture(saved = false, spelling = "plain") {
         ? {
             ...fs,
             lstat: async (...args: Parameters<typeof fs.lstat>) => {
+              const frozen = frozenEntries.get(String(args[0]));
+              if (
+                frozen &&
+                frozenEverywhere.has(String(args[0])) &&
+                args[1]?.bigint
+              )
+                return frozen;
               try {
                 return await fs.lstat(...args);
               } catch (error) {
@@ -536,8 +546,9 @@ async function fixture(saved = false, spelling = "plain") {
     beforeApply(callback: typeof beforeApply) {
       beforeApply = callback;
     },
-    freezeEntry(filename: string) {
+    freezeEntry(filename: string, scope: "sync" | "all" = "sync") {
       frozenEntries.set(filename, lstatSync(filename, { bigint: true }));
+      if (scope === "all") frozenEverywhere.add(filename);
     },
     rootValue(value: string | undefined) {
       activeRoot = value;
@@ -753,6 +764,7 @@ const mutations = [
   "canceled",
   "trust",
   "marker",
+  "marker with unchanged root metadata",
   "configuration",
   "configured root",
   "root revision",
@@ -800,6 +812,10 @@ for (const endpoint of ["format", "fix all", "references"] as const) {
               f.api.workspace.isTrusted = false;
               break;
             case "marker":
+              await fs.rm(path.join(f.root, ".saltbox-lint"));
+              break;
+            case "marker with unchanged root metadata":
+              f.freezeEntry(f.root, "all");
               await fs.rm(path.join(f.root, ".saltbox-lint"));
               break;
             case "configuration":

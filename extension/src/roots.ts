@@ -2,14 +2,14 @@ import * as vscode from "vscode";
 import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import * as path from "node:path";
-import { canonicalRoot, type Identity } from "./identity.ts";
+import { canonicalRoot, rootMarker, type Identity } from "./identity.ts";
 import {
   combineDisposables,
   disposeResources,
   rollbackResources,
 } from "./disposables.ts";
 
-export const rootMarker = ".saltbox-lint";
+export { rootMarker };
 export interface RootAdapters {
   lstat: typeof lstat;
   createFileSystemWatcher: typeof vscode.workspace.createFileSystemWatcher;

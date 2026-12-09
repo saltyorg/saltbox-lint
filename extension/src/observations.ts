@@ -2,6 +2,7 @@ import { lstat, readFile, stat, realpath } from "node:fs/promises";
 import {
   identify,
   identifyNow,
+  rootMarker,
   templatePath,
   unavailableSource,
   type Identity,
@@ -63,9 +64,13 @@ export interface ObservedSource {
 // A never-created YAML leaf has no disk fingerprint. Retain its original
 // spelling, canonical parent chain and absence instead of treating ENOENT as
 // permission to accept any missing source. Physical owners never use this path.
+// The root's own metadata changes only at filesystem timestamp granularity, so
+// a marker removed in the same clock tick can leave it identical. Pin the
+// regular opt-in marker itself as well.
 export interface LogicalSource extends Identity {
   sourceFilename: string;
   rootFingerprint: string;
+  markerFingerprint: string;
   parents: { filename: string; canonical: string; fingerprint: string }[];
 }
 interface SourceOrigin extends Identity {
@@ -97,12 +102,17 @@ export async function observeLogicalSource(
     !(await absent(identity.filename))
   )
     return;
+  const marker = await lstat(path.join(identity.root, rootMarker), {
+    bigint: true,
+  });
+  if (!marker.isFile()) return;
   const observation: LogicalSource = {
     ...identity,
     sourceFilename,
     rootFingerprint: fileFingerprint(
       await lstat(identity.root, { bigint: true }),
     ),
+    markerFingerprint: fileFingerprint(marker),
     parents: [],
   };
   const seen = new Set<string>();
@@ -274,7 +284,10 @@ function* logicalSourceChecks(
       identity.path !== observation.path ||
       (yield* canonicalRead(observation.root)) !== observation.root ||
       fileFingerprint(yield* entryRead(observation.root)) !==
-        observation.rootFingerprint
+        observation.rootFingerprint ||
+      fileFingerprint(
+        yield* entryRead(path.join(observation.root, rootMarker)),
+      ) !== observation.markerFingerprint
     )
       return false;
     for (const parent of observation.parents) {

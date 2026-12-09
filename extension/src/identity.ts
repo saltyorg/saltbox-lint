@@ -2,6 +2,8 @@ import { realpath } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
 import { sourcePath } from "./protocol.ts";
+// A regular file with this name opts a configured source root in.
+export const rootMarker = ".saltbox-lint";
 export interface Identity {
   root: string;
   filename: string;
