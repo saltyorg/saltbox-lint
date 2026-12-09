@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+- Read Saltbox role metadata (`roles/<role>/meta/saltbox_role.yml` and
+  `roles_retired/<role>.yml`) as its own source kind and check it:
+  - `role-metadata-schema` validates it against the schema version it names,
+    read from the Saltbox tree, plus the rules the schema cannot state.
+  - `role-metadata-owned-keys` rejects defaults, vars and inventory
+    definitions of variables the metadata owns, and of `renamed_from` names.
+  - `role-renamed-reference` rejects reads, task vars, `set_fact` keys and
+    `role_var` lookups that use an old name from `renamed_from`.
+  - `role-paths-not-in-tasks`, `role-instance-loop`, `role-sidecar-include`
+    and `role-sidecar-shape` check role tasks against their metadata.
+  - `role-mount-appdata` requires container mounts under
+    `server_appdata_path` to go through a `*_paths_location` variable.
+    `.saltbox-lint` accepts `mount_appdata` exceptions, each with a reason,
+    and `nonstandard_roles`.
+  - Metadata-owned variables resolve in `role_var` lookups, and a role with
+    metadata but no defaults now owns its variable namespace.
+- When checking Sandbox, `check` reads Saltbox's role metadata from
+  `--saltbox-root` or `SALTBOX_LINT_SALTBOX_ROOT`, falling back to
+  `/srv/git/saltbox` outside CI, so Sandbox cannot redefine variables that
+  Saltbox metadata owns.
+- `include-loop-var`: loops over `include_tasks`,
+  `include_role` and their import forms must set `loop_control.loop_var` to
+  a name other than `item`.
+- Show quotes and other special characters literally in human output instead
+  of as HTML entities such as `&#34;`.
+- Editor extension:
+  - Activate in a workspace whose root folder has `.saltbox-lint` without
+    a workspace search, which a busy workspace could time out.
+  - Recheck a newly opened or typed-in file when a `.gitignore` or
+    `.git/info/exclude` change lands during its first check, instead of
+    showing no diagnostics until the next edit.
+  - Refuse References, definition, hover, completion, format and Fix All
+    results that return after the root's `.saltbox-lint` marker was removed
+    or replaced mid-request.
+- Require Go 1.27.4; build with Node 24.23.0. Update glamour to v2.1.0,
+  golang.org/x/text to v0.44.0 and x/ansi to v0.12.0.
+
 ## 0.2.7 (2026-11-22)
 
 The v0.2.6 tag was never published; its release qualification failed on a
