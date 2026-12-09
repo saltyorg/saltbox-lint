@@ -8,6 +8,7 @@ import type { AnalysisRecord } from "../../src/protocol.ts";
 import { hash } from "../../src/protocol.ts";
 import {
   deferred,
+  fixtureUri,
   withNavigationFixture,
   type NavigationFixture,
 } from "../support/navigation-fixture.ts";
@@ -512,6 +513,103 @@ test(
         assert.equal(f.editor.status(source).state, "current");
         assert.deepEqual(f.notices, []);
         assert.ok(!f.lines.some((line) => line.includes("EACCES")));
+      },
+      operations,
+    );
+  },
+);
+
+test(
+  "an ignore-control change during a source's first check rechecks the open source",
+  { timeout: 30000 },
+  async () => {
+    const timer = fileClock();
+    const requests: ProcessRequest[] = [];
+    let fixture!: NavigationFixture;
+    let hold:
+      | {
+          entered: ReturnType<typeof deferred<void>>;
+          released: ReturnType<typeof deferred<void>>;
+        }
+      | undefined;
+    // Directory scans omit the source, like a file created after startup
+    // coverage, so its only analysis comes from its own document check. That
+    // check reports one finding for the open source.
+    const backend = async (request: ProcessRequest) => {
+      const output = await wire(request, fixture);
+      if (request.args[0] !== "check") return output;
+      const report = JSON.parse(output);
+      const sourcePath = relative(fixture.root, fixture.source).replaceAll(
+        "\\",
+        "/",
+      );
+      if (request.input === undefined) {
+        report.analysis.sources = report.analysis.sources.filter(
+          (source: { path: string }) => source.path !== sourcePath,
+        );
+        return JSON.stringify(report);
+      }
+      report.diagnostics.push({
+        path: sourcePath,
+        range: { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } },
+        span: { start: 0, end: 5 },
+        rule_id: "fixture-finding",
+        severity: "error",
+        message: "fixture finding",
+      });
+      const held = hold;
+      hold = undefined;
+      if (held) {
+        held.entered.resolve();
+        await held.released.promise;
+      }
+      return JSON.stringify(report);
+    };
+    await withNavigationFixture(
+      {
+        schedule: timer.schedule,
+        runProcess: async (request) => {
+          requests.push(request);
+          return backend(request);
+        },
+      },
+      async (f) => {
+        fixture = f;
+        const source = f.document.asDocument();
+        const ignore = join(f.root, ".gitignore");
+        await writeFile(ignore, "ignored.yml\n");
+        await settleFiles(f.editor, timer);
+        // Closing discards the startup result, so reopening has no result to
+        // retain and depends on its own first check.
+        f.editor.close(source);
+        await settleFiles(f.editor, timer);
+        assert.equal(f.diagnostics.get(source.uri.toString()), undefined);
+        const before = checks(requests, f.root, f.source);
+        const held = { entered: deferred<void>(), released: deferred<void>() };
+        hold = held;
+        f.editor.open(source);
+        try {
+          await held.entered.promise;
+          // The ignore policy changes after the request captured its
+          // admission and before its result is accepted.
+          await writeFile(ignore, "");
+          f.editor.removeFile(fixtureUri(ignore));
+          await f.editor.settleContext();
+        } finally {
+          held.released.resolve();
+        }
+        await settleFiles(f.editor, timer);
+        assert.equal(
+          checks(requests, f.root, f.source),
+          before + 2,
+          "the rejected first check queues exactly one replacement",
+        );
+        assert.equal(f.editor.status(source).state, "current");
+        assert.equal(
+          f.diagnostics.get(source.uri.toString())?.length,
+          1,
+          "the open source publishes its replacement check's finding",
+        );
       },
       operations,
     );

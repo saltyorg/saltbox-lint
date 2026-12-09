@@ -1062,22 +1062,27 @@ export class EditorIntegration implements vscode.Disposable {
     const admissionRevision = this.dependencies.admissionRevision(folder);
     // Ownership must exist while the request is queued, before any source copy.
     this.documentFolders.set(key, folder);
-    const current = () =>
+    const live = () =>
       !signal?.aborted &&
       (!typing || this.typingEligible(document)) &&
       this.eligible(document) &&
       document.version === version &&
       revision === this.documentRevision(document) &&
-      rootRevision === this.rootRevision(folder) &&
+      rootRevision === this.rootRevision(folder);
+    const current = () =>
+      live() &&
       admissionRevision === this.dependencies.admissionRevision(folder);
+    // An ignore-control event refreshes only sources whose accepted graph
+    // observes it. A clean request rejected by a newer admission decision
+    // still owns its replacement, or a first check would publish nothing.
     const retry = () => {
       if (typing && current())
         return () => {
           if (current()) this.scheduleTyping(document);
         };
-      if (current() && !document.isDirty)
+      if (live() && !document.isDirty)
         return () => {
-          if (current() && !document.isDirty)
+          if (live() && !document.isDirty)
             this.queueFile(document.uri, true, version);
         };
     };
@@ -1164,7 +1169,7 @@ export class EditorIntegration implements vscode.Disposable {
         },
         signal,
       );
-      if (!current()) return;
+      if (!current()) return retry();
       if (!result) {
         if (
           dependencyToken !== this.dependencies.begin() ||
