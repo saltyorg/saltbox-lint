@@ -16,9 +16,13 @@ When adding the first marker to an already open workspace, run **Developer:
 Reload Window** if the extension has not activated yet. For an override outside
 the workspace, run **Saltbox Lint: Check Document** or **Check Workspace** once
 to activate the extension and its marker watchers; the workspace activation
-search cannot see an external marker. The same command/reload fallback applies
-if a marker is created immediately while root configuration and its watchers
-are being set up. Manual commands refresh marker eligibility before acting.
+search cannot see an external marker. A marker at a workspace folder's top
+level activates the extension at startup without a search. VS Code stops looking
+for a nested marker after seven seconds, so on a slow or very large workspace
+the same command/reload fallback applies to markers below the top level. It
+also applies if a marker is created immediately while root configuration and
+its watchers are being set up. Manual commands refresh marker eligibility before
+acting.
 
 Open or save a marked workspace `.yml` / `.yaml` document in YAML or Ansible language
 mode to check it. Editing keeps the last displayed findings visible, while

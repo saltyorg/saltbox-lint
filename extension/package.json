@@ -21,6 +21,7 @@
     "virtualWorkspaces": false
   },
   "activationEvents": [
+    "workspaceContains:.saltbox-lint",
     "workspaceContains:**/.saltbox-lint"
   ],
   "categories": [
