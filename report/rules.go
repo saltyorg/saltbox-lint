@@ -2,7 +2,6 @@ package report
 
 import (
 	"fmt"
-	"html"
 	"io"
 	"strings"
 
@@ -68,8 +67,12 @@ func (r *humanRenderer) renderMarkdown(markdown string) (string, error) {
 
 func escapeMarkdown(text string) string {
 	text = visibleText(text)
-	text = html.EscapeString(text)
+	// Only &, < and > can start HTML or an entity. Quotes stay literal: the
+	// terminal Markdown renderer does not decode &#34; or &#39;.
 	return strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
 		"\\", "\\\\",
 		"`", "\\`",
 		"*", "\\*",

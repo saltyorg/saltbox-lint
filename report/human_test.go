@@ -367,3 +367,28 @@ func TestHumanReportHonorsNarrowProseWidth(t *testing.T) {
 		}
 	}
 }
+
+// Quotes and Markdown-significant characters reach the terminal literally,
+// and HTML-like text stays text.
+func TestHumanReportMessagesKeepQuotesAndSpecialCharacters(t *testing.T) {
+	source, _ := lint.Parse("a.yml", []byte("a: 1\n"))
+	project := &lint.Project{Sources: map[string]*lint.Source{source.Path: source}}
+	for _, message := range []string{
+		`value "x" and 'y'`,
+		`<b>bold</b> a&b &amp; ~t`,
+		"`code` *star* _under_ [link](url) # 1. - + ! | \\",
+	} {
+		var out bytes.Buffer
+		diagnostic := lint.Diagnostic{Path: source.Path, RuleID: "r", Message: message, Expected: message, Span: lint.Span{End: 1}}
+		if err := Render(&out, project, []lint.Diagnostic{diagnostic}, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		text := charmansi.Strip(out.String())
+		if !strings.Contains(text, message) {
+			t.Errorf("message %q not rendered literally:\n%s", message, text)
+		}
+		if strings.Contains(text, "&#") {
+			t.Errorf("message %q leaked an HTML entity:\n%s", message, text)
+		}
+	}
+}
