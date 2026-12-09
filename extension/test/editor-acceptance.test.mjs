@@ -5,6 +5,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -14,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { editorAcceptance } from "./host/editor-acceptance.ts";
 import { getHostProfile } from "./host/host-profile.ts";
 import { verifyInstalledProduct } from "./host/host-preflight.ts";
@@ -27,7 +28,9 @@ import { withTestResources } from "./support/test-resources.ts";
 import {
   createHostProfile,
   cleanupHostProfile,
+  hostLogManifest,
   populateHostFixture,
+  preserveHostLogs,
 } from "../scripts/host-fixture.mjs";
 import {
   extensionDirectory,
@@ -2178,5 +2181,294 @@ test("editor matrix final publication failure cannot turn a successful profile i
   assert.deepEqual(
     readdirSync(evidence.root).filter((name) => name.endsWith(".tmp")),
     [],
+  );
+});
+
+/** @param {import("node:test").TestContext} t */
+function failureLogsFor(t) {
+  const directory = mkdtempSync(join(workspaceBase, "saltbox-failure-logs-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return join(directory, "editor-logs");
+}
+
+/** @param {string} root @param {Record<string, string>} files */
+function writeEditorLogs(root, files) {
+  for (const [name, contents] of Object.entries(files)) {
+    const filename = join(root, "user-data", "logs", name);
+    mkdirSync(dirname(filename), { recursive: true });
+    writeFileSync(filename, contents);
+  }
+}
+
+/** @param {string} destination */
+function preservedProfiles(destination) {
+  return existsSync(destination) ? readdirSync(destination) : [];
+}
+
+test("preserved host logs are a bounded copy of only the editor log tree", (t) => {
+  const profile = profileFor(t);
+  const destination = failureLogsFor(t);
+  writeEditorLogs(profile.root, {
+    "run/main.log": "main",
+    "run/window1/exthost/exthost.log": "0123456789",
+    "run/window1/renderer.log": "abcdef",
+    "run/window1/zz-late.log": "late",
+  });
+  mkdirSync(join(profile.userData, "User"), { recursive: true });
+  writeFileSync(join(profile.userData, "User", "settings.json"), "{}");
+  writeFileSync(join(profile.userData, "machineid"), "private identity");
+  symlinkSync(
+    join(profile.userData, "User"),
+    join(profile.userData, "logs", "run", "linked"),
+    "junction",
+  );
+  const preserved = preserveHostLogs(profile, {
+    destination,
+    label: "1.137.0-normal",
+    limits: { fileBytes: 6, totalBytes: 14, files: 8 },
+  });
+  assert.equal(
+    preserved,
+    join(destination, "1.137.0-normal-" + basename(profile.root)),
+  );
+  assert.equal(readFileSync(join(preserved, "run/main.log"), "utf8"), "main");
+  assert.equal(
+    readFileSync(join(preserved, "run/window1/exthost/exthost.log"), "utf8"),
+    "456789",
+  );
+  assert.equal(
+    readFileSync(join(preserved, "run/window1/renderer.log"), "utf8"),
+    "cdef",
+  );
+  assert.equal(existsSync(join(preserved, "run/window1/zz-late.log")), false);
+  assert.equal(existsSync(join(preserved, "run/linked")), false);
+  assert.deepEqual(readdirSync(preserved).sort(), ["run", hostLogManifest]);
+  const manifest = JSON.parse(
+    readFileSync(join(preserved, hostLogManifest), "utf8"),
+  );
+  assert.equal(manifest.present, true);
+  assert.equal(manifest.files, 3);
+  assert.equal(manifest.bytes, 14);
+  assert.deepEqual(manifest.truncated, [
+    { path: "run/window1/exthost/exthost.log", bytes: 10, keptBytes: 6 },
+    { path: "run/window1/renderer.log", bytes: 6, keptBytes: 4 },
+  ]);
+  assert.equal(manifest.omittedFiles, 2);
+  assert.deepEqual(manifest.omitted, [
+    { path: "run/linked", reason: "not a regular file" },
+    { path: "run/window1/zz-late.log", reason: "archive limit reached" },
+  ]);
+  assert.equal(
+    readFileSync(
+      join(profile.userData, "logs/run/window1/exthost/exthost.log"),
+      "utf8",
+    ),
+    "0123456789",
+  );
+  assert.throws(
+    () => preserveHostLogs(profile, { destination, label: "1.137.0-normal" }),
+    /EEXIST/,
+  );
+});
+
+test("failure logs survive a failed profile whose cleanup still completes", async (t) => {
+  const destination = failureLogsFor(t);
+  const failure = releasedError("controlled editor assertion");
+  /** @type {string[]} */
+  const events = [];
+  /** @type {string | undefined} */
+  let root;
+  await assert.rejects(
+    runHostProfile(
+      {
+        env: {
+          SALTBOX_TEST_WORKSPACE_BASE: workspaceBase,
+          SALTBOX_TEST_FAILURE_LOGS: destination,
+          SALTBOX_TEST_EXPECTED_VSCODE_VERSION: "1.137.0",
+          SALTBOX_TEST_HOST_MODE: "diagnostics",
+        },
+      },
+      {
+        createSupervisor: async () => undefined,
+        command: async (_name, _args, options) => {
+          root = profileRoot(commandEnvironment(options));
+          writeEditorLogs(root, { "run/window1/exthost/exthost.log": "late" });
+          events.push("owner joined");
+          throw failure;
+        },
+        preserveLogs: (profile, options) => {
+          events.push("logs preserved");
+          return preserveHostLogs(profile, options);
+        },
+        cleanupProfile: (profile, options) => {
+          events.push("directories removed");
+          cleanupHostProfile(profile, options);
+        },
+        report() {},
+      },
+    ),
+    (error) => error === failure,
+  );
+  assert.deepEqual(events, [
+    "owner joined",
+    "logs preserved",
+    "directories removed",
+  ]);
+  assert.ok(root);
+  assert.equal(existsSync(root), false);
+  const [preserved] = preservedProfiles(destination);
+  assert.equal(preserved, "1.137.0-diagnostics-" + basename(root));
+  assert.equal(
+    readFileSync(
+      join(destination, preserved, "run/window1/exthost/exthost.log"),
+      "utf8",
+    ),
+    "late",
+  );
+});
+
+test("a passing profile discards its log copy after cleanup", async (t) => {
+  const destination = failureLogsFor(t);
+  /** @type {string | undefined} */
+  let root;
+  await runHostProfile(
+    {
+      env: {
+        SALTBOX_TEST_WORKSPACE_BASE: workspaceBase,
+        SALTBOX_TEST_FAILURE_LOGS: destination,
+      },
+    },
+    {
+      createSupervisor: async () => undefined,
+      command: async (_name, _args, options) => {
+        root = profileRoot(commandEnvironment(options));
+        writeEditorLogs(root, { "run/main.log": "passed" });
+        return "";
+      },
+      report() {},
+    },
+  );
+  assert.ok(root);
+  assert.equal(existsSync(root), false);
+  assert.deepEqual(preservedProfiles(destination), []);
+});
+
+test("cleanup failure after a passing exercise keeps the preserved logs", async (t) => {
+  const profile = profileFor(t);
+  const destination = failureLogsFor(t);
+  const cleanup = new Error("controlled removal failure");
+  writeEditorLogs(profile.root, { "run/main.log": "before cleanup" });
+  await assert.rejects(
+    runHostProfile(
+      { env: { SALTBOX_TEST_FAILURE_LOGS: destination } },
+      {
+        createProfile: () => profile,
+        createSupervisor: async () => undefined,
+        command: async () => "",
+        cleanupProfile: () => {
+          throw cleanup;
+        },
+        report() {},
+      },
+    ),
+    (error) => error === cleanup,
+  );
+  const [preserved] = preservedProfiles(destination);
+  assert.equal(
+    readFileSync(join(destination, preserved, "run/main.log"), "utf8"),
+    "before cleanup",
+  );
+});
+
+test("uncertain ownership preserves logs and still retains the profile", async (t) => {
+  const profile = profileFor(t);
+  const destination = failureLogsFor(t);
+  const primary = Object.assign(new Error("unproven command release"), {
+    ownershipReleased: false,
+  });
+  writeEditorLogs(profile.root, { "run/main.log": "retained" });
+  await assert.rejects(
+    runHostProfile(
+      { env: { SALTBOX_TEST_FAILURE_LOGS: destination } },
+      {
+        createProfile: () => profile,
+        createSupervisor: async () => undefined,
+        command: async () => {
+          throw primary;
+        },
+        cleanupProfile: () =>
+          assert.fail("uncertain ownership forbids removal"),
+        report() {},
+      },
+    ),
+    (error) =>
+      error === primary &&
+      "retainedProfile" in primary &&
+      primary.retainedProfile === profile.root,
+  );
+  assert.equal(existsSync(join(profile.userData, "logs/run/main.log")), true);
+  const [preserved] = preservedProfiles(destination);
+  assert.equal(
+    readFileSync(join(destination, preserved, "run/main.log"), "utf8"),
+    "retained",
+  );
+});
+
+for (const outcome of ["failed", "passing"]) {
+  test(`log preservation failure for a ${outcome} profile is reported and cleanup completes`, async (t) => {
+    const profile = profileFor(t);
+    const destination = failureLogsFor(t);
+    const primary = releasedError("controlled editor assertion");
+    const preservation = new Error("controlled log copy failure");
+    let cleaned = false;
+    await assert.rejects(
+      runHostProfile(
+        { env: { SALTBOX_TEST_FAILURE_LOGS: destination } },
+        {
+          createProfile: () => profile,
+          createSupervisor: async () => undefined,
+          command: async () => {
+            if (outcome === "failed") throw primary;
+            return "";
+          },
+          preserveLogs: () => {
+            throw preservation;
+          },
+          cleanupProfile: (owned, options) => {
+            cleanupHostProfile(owned, options);
+            cleaned = true;
+          },
+          report() {},
+        },
+      ),
+      (error) =>
+        outcome === "failed"
+          ? error instanceof AggregateError &&
+            error.cause === primary &&
+            error.errors[0] === primary &&
+            error.errors[1] === preservation
+          : error === preservation,
+    );
+    assert.equal(cleaned, true);
+    assert.equal(existsSync(profile.root), false);
+  });
+}
+
+test("failure logs reject trace logging before creating a profile", async () => {
+  await assert.rejects(
+    runHostProfile(
+      {
+        env: {
+          SALTBOX_TEST_FAILURE_LOGS: join(workspaceBase, "unused-failure-logs"),
+          SALTBOX_TEST_LOGS: join(workspaceBase, "unused-trace-logs"),
+        },
+      },
+      {
+        createProfile: () => assert.fail("no profile may be created"),
+        command: () => assert.fail("no editor may launch"),
+        report() {},
+      },
+    ),
+    /cannot be combined with SALTBOX_TEST_LOGS/,
   );
 });

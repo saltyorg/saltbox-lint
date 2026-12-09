@@ -9,9 +9,15 @@ import {
   rmSync,
   cpSync,
   lstatSync,
+  readdirSync,
+  openSync,
+  readSync,
+  closeSync,
+  copyFileSync,
+  constants,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve, join, basename, dirname } from "node:path";
+import { resolve, join, basename, dirname, relative, sep } from "node:path";
 import {
   liveSource,
   liveContext,
@@ -124,6 +130,107 @@ export function cleanupHostProfile(
   }
   if (errors.length)
     throw new AggregateError(errors, "host profile cleanup failed");
+}
+
+/** Bounds for one profile's preserved editor logs. */
+export const hostLogLimits = Object.freeze({
+  fileBytes: 4 * 1024 * 1024,
+  totalBytes: 16 * 1024 * 1024,
+  files: 256,
+});
+export const hostLogManifest = "saltbox-log-archive.json";
+
+/**
+ * Copy a bounded snapshot of the editor's own `user-data/logs` tree to
+ * `<destination>/<label>-<profile>`. Only regular files are read; symbolic
+ * links and every other user-data entry (settings, storage, caches, crash
+ * dumps) stay out. A file over its share keeps its final bytes. The manifest
+ * records truncated and omitted files. The copy never changes the profile.
+ * @param {HostProfile} profile
+ * @param {{destination: string, label?: string, limits?: {fileBytes: number, totalBytes: number, files: number}}} options
+ * @returns {string} the preserved directory
+ */
+export function preserveHostLogs(
+  profile,
+  { destination, label = "profile", limits = hostLogLimits },
+) {
+  const source = join(profile.userData, "logs");
+  const target = join(destination, label + "-" + basename(profile.root));
+  mkdirSync(destination, { recursive: true });
+  mkdirSync(target);
+  /** @type {{path: string, bytes: number, keptBytes: number}[]} */
+  const truncated = [];
+  /** @type {{path: string, reason: string}[]} */
+  const omitted = [];
+  let omittedFiles = 0;
+  let total = 0;
+  let files = 0;
+  /** @param {string} path @param {string} reason */
+  const omit = (path, reason) => {
+    omittedFiles++;
+    if (omitted.length < limits.files) omitted.push({ path, reason });
+  };
+  /** @param {string} directory */
+  const walk = (directory) => {
+    for (const name of readdirSync(directory).sort()) {
+      const from = join(directory, name);
+      const path = relative(source, from).split(sep).join("/");
+      const entry = lstatSync(from);
+      if (entry.isDirectory()) {
+        mkdirSync(join(target, path));
+        walk(from);
+        continue;
+      }
+      if (!entry.isFile()) {
+        omit(path, "not a regular file");
+        continue;
+      }
+      const share = Math.min(limits.fileBytes, limits.totalBytes - total);
+      if (files >= limits.files || share <= 0) {
+        omit(path, "archive limit reached");
+        continue;
+      }
+      const to = join(target, path);
+      if (entry.size <= share) {
+        copyFileSync(from, to, constants.COPYFILE_EXCL);
+        total += entry.size;
+      } else {
+        const bytes = Buffer.alloc(share);
+        const descriptor = openSync(from, "r");
+        let kept = 0;
+        try {
+          kept = readSync(descriptor, bytes, 0, share, entry.size - share);
+        } finally {
+          closeSync(descriptor);
+        }
+        writeFileSync(to, bytes.subarray(0, kept), { flag: "wx" });
+        truncated.push({ path, bytes: entry.size, keptBytes: kept });
+        total += kept;
+      }
+      files++;
+    }
+  };
+  const present = existsSync(source);
+  if (present) walk(source);
+  writeFileSync(
+    join(target, hostLogManifest),
+    JSON.stringify(
+      {
+        source: "user-data/logs",
+        present,
+        limits,
+        files,
+        bytes: total,
+        truncated,
+        omittedFiles,
+        omitted,
+      },
+      null,
+      2,
+    ) + "\n",
+    { flag: "wx" },
+  );
+  return target;
 }
 
 /**

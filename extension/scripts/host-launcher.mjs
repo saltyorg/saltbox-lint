@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { resolve, join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -16,6 +22,7 @@ import {
   hostProfilePaths,
   populateHostFixture,
   cleanupHostProfile,
+  preserveHostLogs,
 } from "./host-fixture.mjs";
 
 export const extensionDirectory = fileURLToPath(
@@ -594,12 +601,22 @@ export async function runHostProfile(
     command = ownedCommand,
     createProfile = createHostProfile,
     cleanupProfile = cleanupHostProfile,
+    preserveLogs = preserveHostLogs,
     createSupervisor = createHostProcessSupervisor,
     clock = () => performance.now(),
     report = reportDefault,
   } = {},
 ) {
   const { expectedVersion, mode } = hostInputs(env);
+  const failureLogs = env.SALTBOX_TEST_FAILURE_LOGS || undefined;
+  // SALTBOX_TEST_LOGS selects trace logging, whose main and shared-process
+  // logs record the complete process environment. Failure logs exist to be
+  // uploaded, so they only accept the editor's default log level.
+  if (failureLogs && env.SALTBOX_TEST_LOGS)
+    throw new Error(
+      "SALTBOX_TEST_FAILURE_LOGS cannot be combined with SALTBOX_TEST_LOGS trace logging",
+    );
+  const label = `${expectedVersion}-${mode}`;
   const {
     phase,
     report: emit,
@@ -671,6 +688,26 @@ export async function runHostProfile(
         : error;
     }
   }
+  /** @type {string | undefined} */
+  let preservedLogs;
+  if (failureLogs) {
+    // Owners have joined, or the profile is about to be retained. This bounded
+    // read of the editor logs never delays or replaces cleanup; a failed copy
+    // joins the profile result. A passing profile discards its copy below.
+    try {
+      preservedLogs = await phase("log preservation", () =>
+        preserveLogs(profile, { destination: failureLogs, label }),
+      );
+    } catch (error) {
+      failure = failure
+        ? new AggregateError(
+            [failure, error],
+            "host profile and log preservation failed",
+            { cause: failure },
+          )
+        : error;
+    }
+  }
   if (!ownershipReleased || !nestedReleased) {
     emit({
       version: expectedVersion,
@@ -694,7 +731,7 @@ export async function runHostProfile(
       const started = observeClock();
       await cleanupProfile(profile, {
         logsPath: env.SALTBOX_TEST_LOGS,
-        label: `${expectedVersion}-${mode}`,
+        label,
       });
       const ended = observeClock();
       // An unavailable clock is an observer failure at the final result. It
@@ -722,5 +759,14 @@ export async function runHostProfile(
     }
   }
   failure = withObserverFailures(failure, observerFailures);
+  if (!failure && preservedLogs !== undefined) {
+    try {
+      rmSync(preservedLogs, { recursive: true, force: true });
+    } catch (error) {
+      failure = new Error("passing profile could not discard its log copy", {
+        cause: error,
+      });
+    }
+  }
   if (failure) throw failure;
 }

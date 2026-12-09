@@ -304,6 +304,9 @@ jobs:
         id: editor_tests
         env:
           SALTBOX_TEST_HOST_RESULTS_FILE: ${{ runner.temp }}/saltbox-editor-results.json
+          # Bounded default-level editor logs of a failed profile. Trace logging
+          # records the process environment and must never be enabled here.
+          SALTBOX_TEST_FAILURE_LOGS: ${{ runner.temp }}/saltbox-editor-logs
         working-directory: extension
         shell: bash
         run: |
@@ -324,6 +327,15 @@ jobs:
             node:24.20.0-alpine3.23@sha256:0388af2af070cd4736a1567cfed02469ba117848845b4165d87a333edb53d2ca \
             node /work/extension/scripts/test-binary.mjs \
             "/work/dist/package-test/$ALPINE_TARGET/saltbox-lint" "$version" "$ALPINE_TARGET"
+      - name: Upload failed editor host logs
+        id: editor_logs
+        if: failure() && steps.editor_tests.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor-host-logs-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/saltbox-editor-logs
+          if-no-files-found: warn
+          retention-days: 7
       - name: Write job summary
         id: summary
         if: always()

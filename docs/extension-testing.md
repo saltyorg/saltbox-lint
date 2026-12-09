@@ -652,6 +652,23 @@ joins its owners before the next starts, records a separate `.cold-N.json`
 checkpoint, and stops immediately on failure. The normal CI matrix remains
 seventeen profiles per editor version on each native target.
 
+`SALTBOX_TEST_FAILURE_LOGS` names a directory for the editor logs of a failed
+profile. After the profile's process owners join, or before an uncertain profile
+is retained, the launcher copies a bounded snapshot of `user-data/logs` to
+`<directory>/<version>-<mode>-<profile>`. It copies regular files only, keeps at
+most the final 4 MiB of a file and 16 MiB or 256 files per profile, and lists
+truncated and omitted files in `saltbox-log-archive.json`. Cleanup then runs
+unchanged. A passing profile discards its copy after cleanup, so a cleanup
+failure still leaves logs. A failed copy joins the profile's errors and never
+skips cleanup. Settings, storage, crash dumps and other user-data entries are
+never copied. Packaged acceptance sets this variable and, only when its editor
+step fails, uploads the directory as `editor-host-logs-<target>-attempt-<n>` for
+seven days. Both editor versions run in that one job, so the version is in each
+profile directory name. These logs use the editor's default level: trace logging
+(`SALTBOX_TEST_LOGS`) writes the complete process environment to `main.log` and
+`network-shared.log`, so the launcher rejects that combination and CI never
+enables trace logging.
+
 Initial code-action fixture setup uses
 [`initial-code-actions.ts`](../extension/test/host/initial-code-actions.ts).
 At both supported editors, a matching provider registration can invalidate an

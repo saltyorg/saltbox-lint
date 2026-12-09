@@ -487,6 +487,79 @@ func TestCISummaryInputsMatchRequiredChecks(t *testing.T) {
 	}
 }
 
+// A failed editor host step uploads the bounded default-level logs that the
+// launcher preserved for its failed profile. Trace logging records the process
+// environment, so no workflow may enable it, and the upload reuses the
+// repository's existing commit-pinned action.
+func TestCIUploadsEditorLogsOnlyAfterEditorFailure(t *testing.T) {
+	type step struct {
+		ID   string
+		Uses string
+		If   string
+		Env  map[string]string
+		With map[string]string
+	}
+	var ci struct {
+		Jobs map[string]struct {
+			Steps []step
+		}
+	}
+	readYAML(t, "../.github/workflows/ci.yml", &ci)
+	pins := map[string]bool{}
+	for _, job := range ci.Jobs {
+		for _, phase := range job.Steps {
+			if strings.HasPrefix(phase.Uses, "actions/upload-artifact@") {
+				pins[phase.Uses] = true
+			}
+		}
+	}
+	if len(pins) != 1 {
+		t.Fatalf("artifact uploads must share one commit pin: %v", pins)
+	}
+	var logs string
+	tests, upload, summary := -1, -1, -1
+	steps := ci.Jobs["acceptance"].Steps
+	for index, phase := range steps {
+		switch phase.ID {
+		case "editor_tests":
+			tests, logs = index, phase.Env["SALTBOX_TEST_FAILURE_LOGS"]
+		case "editor_logs":
+			upload = index
+		case "summary":
+			summary = index
+		}
+	}
+	if tests < 0 || upload <= tests || summary <= upload {
+		t.Fatalf("log upload must follow the editor step and precede the summary: %d %d %d", tests, upload, summary)
+	}
+	if !strings.HasPrefix(logs, "${{ runner.temp }}/") {
+		t.Fatalf("editor step must preserve failure logs in the runner temporary directory: %q", logs)
+	}
+	phase := steps[upload]
+	if phase.If != "failure() && steps.editor_tests.outcome == 'failure'" {
+		t.Errorf("editor logs must upload only after an editor step failure: %q", phase.If)
+	}
+	if !strings.HasPrefix(phase.Uses, "actions/upload-artifact@") || phase.With["path"] != logs {
+		t.Errorf("upload must use the pinned artifact action for the preserved logs: %+v", phase)
+	}
+	if phase.With["retention-days"] != "7" || phase.With["name"] != "editor-host-logs-${{ matrix.target }}-attempt-${{ github.run_attempt }}" {
+		t.Errorf("editor log artifact needs a per-target, per-attempt name and short retention: %v", phase.With)
+	}
+	entries, err := filepath.Glob("../.github/workflows/*.yml")
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("workflow files unavailable: %v", err)
+	}
+	for _, path := range entries {
+		workflow, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(workflow), "SALTBOX_TEST_LOGS") {
+			t.Errorf("%s enables trace editor logs, which record the process environment", path)
+		}
+	}
+}
+
 const npmBootstrap = "node tools/setup-npm.mjs"
 
 // Jobs that package or publish replace the runner's npm. That npm must come

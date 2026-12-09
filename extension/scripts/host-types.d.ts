@@ -71,6 +71,10 @@ export type HostProfileDependencies = {
     profile: HostProfile,
     options: { logsPath?: string; label?: string },
   ) => void | Promise<void>;
+  preserveLogs?: (
+    profile: HostProfile,
+    options: { destination: string; label?: string },
+  ) => string | Promise<string>;
   createSupervisor?: () => Promise<
     | {
         environment: string;

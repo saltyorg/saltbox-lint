@@ -51,7 +51,8 @@ coverage and its exceptions.
 For bounded attribution, `SALTBOX_TEST_PROFILE=1` records direct CLI, protocol,
 production adapter, installed provider and application request phases separately.
 `SALTBOX_TEST_LOGS` optionally preserves native SDK trace logs from the isolated
-profile before cleanup. Application request completion is not a visual paint
+profile before cleanup. Trace logs record the complete process environment, so
+keep them private. Application request completion is not a visual paint
 completion guarantee. Profiling precedes the formal frozen experiment.
 
 RSS interpretation: Linux wait4 includes the child's pre-exec launch image. A
