@@ -1073,12 +1073,14 @@ export class EditorIntegration implements vscode.Disposable {
       live() &&
       admissionRevision === this.dependencies.admissionRevision(folder);
     // An ignore-control event refreshes only sources whose accepted graph
-    // observes it. A clean request rejected by a newer admission decision
-    // still owns its replacement, or a first check would publish nothing.
+    // observes it. A request rejected by a newer admission decision still
+    // owns its replacement, or a first check would publish nothing. Edits
+    // and context requeues abort a typing request's signal and schedule its
+    // successor themselves, so only a still-live request retries.
     const retry = () => {
-      if (typing && current())
+      if (typing && live())
         return () => {
-          if (current()) this.scheduleTyping(document);
+          if (live()) this.scheduleTyping(document);
         };
       if (live() && !document.isDirty)
         return () => {

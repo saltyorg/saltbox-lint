@@ -227,6 +227,13 @@ export async function withNavigationFixture<T>(
     acceptedOperations?: readonly string[];
     waitForReady?: boolean;
     workspaceAlias?: boolean;
+    /** saltboxLint settings the editor reads; unset keys use its defaults. */
+    settings?: ReadonlyMap<string, unknown>;
+    /** Owned timers for the editor's own setTimeout use (typing debounce). */
+    timers?: {
+      setTimeout(callback: () => void, milliseconds: number): unknown;
+      clearTimeout(timer: unknown): void;
+    };
   } = {},
 ): Promise<T> {
   return withTestResources({ cleanupTimeoutMs: 5000 }, async (resources) => {
@@ -338,7 +345,8 @@ export async function withNavigationFixture<T>(
             .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
         },
         getConfiguration: () => ({
-          get: (_key: string, fallback: unknown) => fallback,
+          get: (key: string, fallback: unknown) =>
+            options.settings?.has(key) ? options.settings.get(key) : fallback,
         }),
         createFileSystemWatcher: watcher,
         registerTextDocumentContentProvider: listener,
@@ -420,8 +428,8 @@ export async function withNavigationFixture<T>(
       AbortController,
       Error,
       AggregateError,
-      setTimeout,
-      clearTimeout,
+      setTimeout: options.timers?.setTimeout ?? setTimeout,
+      clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
       vscodeAdapter: api,
     });
     const editor = ownJoinedResource(

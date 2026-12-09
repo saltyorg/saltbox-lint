@@ -13,6 +13,7 @@ import {
   type NavigationFixture,
 } from "../support/navigation-fixture.ts";
 import { fileClock, settleFiles } from "../support/file-clock.ts";
+import { typingDebounceMs } from "../../src/live-checks.ts";
 
 // Context events reach the editor through its public save and watcher entry
 // points. Each instance owns its scripted backend, timers and context reader.
@@ -615,3 +616,195 @@ test(
     );
   },
 );
+
+/** Owned typing debounce timers; each runs only when delivered. */
+function typingClock() {
+  const timers = new Map<number, () => void>();
+  let next = 0;
+  return {
+    setTimeout(callback: () => void, milliseconds: number) {
+      assert.equal(milliseconds, typingDebounceMs);
+      timers.set(++next, callback);
+      return next;
+    },
+    clearTimeout(timer: unknown) {
+      timers.delete(timer as number);
+    },
+    deliver() {
+      const pending = [...timers.values()];
+      timers.clear();
+      for (const callback of pending) callback();
+      return pending.length;
+    },
+    pending: () => timers.size,
+  };
+}
+
+// "recorded" buffers already have an accepted record that observes the
+// ignore file, so the context event itself owns their replacement.
+for (const during of [
+  "first check",
+  "first check, then an edit",
+  "first check, typing disabled",
+  "recorded source",
+] as const)
+  test(
+    `an ignore-control change during a dirty buffer's typing check (${during})`,
+    { timeout: 30000 },
+    async () => {
+      const timer = fileClock();
+      const typing = typingClock();
+      const settings = new Map<string, unknown>([["checkOnType", true]]);
+      const requests: ProcessRequest[] = [];
+      let fixture!: NavigationFixture;
+      const holds: {
+        entered: ReturnType<typeof deferred<void>>;
+        released: ReturnType<typeof deferred<void>>;
+      }[] = [];
+      const hold = () => {
+        const held = { entered: deferred<void>(), released: deferred<void>() };
+        holds.push(held);
+        return held;
+      };
+      // Directory scans omit the source, so its only analysis comes from its
+      // own document checks. Each buffer check reports one finding. A
+      // recorded source's analysis also lists a missing directory, which
+      // observes the root ignore file.
+      const backend = async (request: ProcessRequest) => {
+        const output = await wire(request, fixture);
+        if (request.args[0] !== "check") return output;
+        const report = JSON.parse(output);
+        const sourcePath = relative(fixture.root, fixture.source).replaceAll(
+          "\\",
+          "/",
+        );
+        if (request.input === undefined) {
+          report.analysis.sources = report.analysis.sources.filter(
+            (source: { path: string }) => source.path !== sourcePath,
+          );
+          return JSON.stringify(report);
+        }
+        if (during === "recorded source")
+          report.analysis.sources[0].directories.push({
+            path: "roles/source/vars",
+            state: "missing",
+            members: [],
+          });
+        report.diagnostics.push({
+          path: sourcePath,
+          range: { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } },
+          span: { start: 0, end: 5 },
+          rule_id: "fixture-finding",
+          severity: "error",
+          message: "fixture finding",
+        });
+        const held = holds.shift();
+        if (held) {
+          held.entered.resolve();
+          await held.released.promise;
+        }
+        return JSON.stringify(report);
+      };
+      // Delivers typing debounce timers and file timers until neither
+      // produces more work. A producer that keeps re-queueing fails.
+      const settle = async (f: NavigationFixture) => {
+        await settleFiles(f.editor, timer);
+        for (let round = 0; typing.deliver() > 0; round++) {
+          assert.ok(round < 20, "typing checks kept re-queueing");
+          await settleFiles(f.editor, timer);
+        }
+      };
+      await withNavigationFixture(
+        {
+          schedule: timer.schedule,
+          runProcess: async (request) => {
+            requests.push(request);
+            return backend(request);
+          },
+        },
+        async (f) => {
+          fixture = f;
+          const source = f.document.asDocument();
+          const ignore = join(f.root, ".gitignore");
+          await writeFile(ignore, "ignored.yml\n");
+          await settle(f);
+          // Closing discards the startup result. The reopened file's clean
+          // check is superseded by an edit, so the typing check is the
+          // buffer's first accepted analysis.
+          f.editor.close(source);
+          await settle(f);
+          assert.equal(f.diagnostics.get(source.uri.toString()), undefined);
+          const opened = hold();
+          f.editor.open(source);
+          try {
+            await opened.entered.promise;
+            f.document.edit(`${f.document.getText()}# typed\n`);
+            f.editor.change(source);
+          } finally {
+            opened.released.resolve();
+          }
+          await settleFiles(f.editor, timer);
+          assert.equal(f.editor.status(source).state, "eligible");
+          if (during === "recorded source") {
+            await settle(f);
+            assert.equal(f.editor.status(source).state, "current");
+            f.document.edit(`${f.document.getText()}# again\n`);
+            f.editor.change(source);
+          }
+          const before = checks(requests, f.root, f.source);
+          const held = hold();
+          assert.equal(typing.deliver(), 1, "one typing check is scheduled");
+          try {
+            await held.entered.promise;
+            // The ignore policy changes after the typing request captured its
+            // admission and before its result is accepted.
+            await writeFile(ignore, "");
+            f.editor.removeFile(fixtureUri(ignore));
+            await f.editor.settleContext();
+            assert.equal(
+              typing.pending(),
+              during === "recorded source" ? 1 : 0,
+              "only a recorded source is rescheduled by the context event",
+            );
+            if (during === "first check, then an edit") {
+              f.document.edit(`${f.document.getText()}# more\n`);
+              f.editor.change(source);
+            }
+            if (during === "first check, typing disabled")
+              settings.set("checkOnType", false);
+          } finally {
+            held.released.resolve();
+          }
+          await settle(f);
+          if (during === "first check, typing disabled") {
+            assert.equal(
+              checks(requests, f.root, f.source),
+              before + 1,
+              "an ineligible typing request queues no replacement",
+            );
+            assert.equal(f.editor.status(source).state, "eligible");
+            assert.equal(f.diagnostics.get(source.uri.toString()), undefined);
+            return;
+          }
+          assert.equal(
+            checks(requests, f.root, f.source),
+            before + 2,
+            {
+              "first check": "the rejected typing check queues one replacement",
+              "first check, then an edit":
+                "the edit's own typing check is the only replacement",
+              "recorded source":
+                "the context event's typing check is the only replacement",
+            }[during],
+          );
+          assert.equal(f.editor.status(source).state, "current");
+          assert.equal(
+            f.diagnostics.get(source.uri.toString())?.length,
+            1,
+            "the dirty buffer publishes its replacement check's finding",
+          );
+        },
+        { ...operations, settings, timers: typing },
+      );
+    },
+  );
