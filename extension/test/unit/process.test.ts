@@ -435,6 +435,10 @@ async function darwinFixtureState(
   );
   if (!liveGroupMembers(`${group} ${pid} ${match[4]}\n`, group, "darwin"))
     return "Z";
+  // An exiting process (state E) no longer has readable arguments, so ps
+  // prints "(comm)": KERN_PROCARGS2 fails once the task stops being IPC
+  // active. Its PID, group and UID identity above still holds; keep polling.
+  if (match[4].includes("E") && /^\([^()]*\)$/.test(match[5])) return "exiting";
   assert.ok(
     match[5].includes(filename),
     "Native fixture unique filename identity",
@@ -668,19 +672,37 @@ test(
       original = await readFile(fixture.filename, "utf8");
       for (const mode of [
         "zombie",
+        "exiting",
         "unmarked-live",
+        "unmarked-exiting",
+        "unexiting-comm",
         "foreign-group",
         "foreign-uid",
+        "exiting-foreign-uid",
         "malformed",
       ] as const) {
         let queryClosed = false;
         const state =
-          mode === "unmarked-live"
+          mode === "unmarked-live" || mode === "unexiting-comm"
             ? "S"
             : mode === "malformed"
               ? "unknown"
-              : "Z";
-        const snapshot = `${ids.descendant} ${ids.parent + (mode === "foreign-group" ? 1 : 0)} ${(process.getuid?.() ?? -1) + (mode === "foreign-uid" ? 1 : 0)} ${state} <defunct>\n`;
+              : mode === "exiting" ||
+                  mode === "unmarked-exiting" ||
+                  mode === "exiting-foreign-uid"
+                ? "RE"
+                : "Z";
+        const command =
+          mode === "exiting" ||
+          mode === "unexiting-comm" ||
+          mode === "exiting-foreign-uid"
+            ? "(node)"
+            : mode === "unmarked-exiting"
+              ? "/bin/sleep 60"
+              : "<defunct>";
+        const foreignUid =
+          mode === "foreign-uid" || mode === "exiting-foreign-uid";
+        const snapshot = `${ids.descendant} ${ids.parent + (mode === "foreign-group" ? 1 : 0)} ${(process.getuid?.() ?? -1) + (foreignUid ? 1 : 0)} ${state} ${command}\n`;
         const observation = darwinFixtureState(
           ids.descendant,
           ids.parent,
@@ -700,6 +722,7 @@ test(
           },
         );
         if (mode === "zombie") assert.equal(await observation, "Z");
+        else if (mode === "exiting") assert.equal(await observation, "exiting");
         else await assert.rejects(observation, /identity|snapshot/);
         assert.equal(
           queryClosed,
