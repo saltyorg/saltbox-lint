@@ -154,16 +154,26 @@ export async function runQueue(parentSignal?: AbortSignal): Promise<void> {
           "queue root refresh diagnoses all 40 open documents",
           async (owner) => {
             const { pending } = await hold(owner);
+            // refresh() clears the root's diagnostics and installs its recheck
+            // timer synchronously. join() owns that producer and every check it
+            // admits, which run one at a time through the native lane, so the
+            // assertion follows observed completion rather than a deadline.
             editor!.refresh([roots[0].uri]);
             await release();
             await pending;
-            await waitFor(
-              () =>
-                documents.every((document) =>
-                  findings(document).some(
-                    (finding) => diagnosticCode(finding) === "jinja-layout",
-                  ),
+            await editor!.join();
+            assert.deepEqual(
+              documents
+                .filter(
+                  (document) =>
+                    !findings(document).some(
+                      (finding) => diagnosticCode(finding) === "jinja-layout",
+                    ),
+                )
+                .map((document) =>
+                  vscode.workspace.asRelativePath(document.uri),
                 ),
+              [],
               "root refresh keeps all 40 documents",
             );
           },
