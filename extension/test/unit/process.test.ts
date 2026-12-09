@@ -656,6 +656,66 @@ test(
   },
 );
 test(
+  "darwin fixture observations keep polling an exiting process without weakening identity",
+  { skip: process.platform === "win32" },
+  async () => {
+    // Synthetic identity: the ps rows are injected, so no live fixture (and
+    // none of its process deadline) is involved.
+    const uid = process.getuid?.() ?? 0;
+    const pid = 424242;
+    const group = 424241;
+    const filename = join(tmpdir(), "saltbox-exiting-fixture-ids");
+    for (const [mode, row, expected] of [
+      ["exiting", `${pid} ${group} ${uid} RE (node)`, "exiting"],
+      [
+        "exiting with arguments",
+        `${pid} ${group} ${uid} RE node ${filename}`,
+        "live",
+      ],
+      [
+        "exiting foreign command",
+        `${pid} ${group} ${uid} RE /bin/sleep 60`,
+        undefined,
+      ],
+      ["comm without exit", `${pid} ${group} ${uid} S (node)`, undefined],
+      [
+        "exiting foreign uid",
+        `${pid} ${group} ${uid + 1} RE (node)`,
+        undefined,
+      ],
+      [
+        "exiting foreign group",
+        `${pid} ${group + 1} ${uid} RE (node)`,
+        undefined,
+      ],
+    ] as const) {
+      let queryClosed = false;
+      const observation = darwinFixtureState(
+        pid,
+        group,
+        filename,
+        terminationTimeoutMs,
+        (_file, _args, options, callback) => {
+          const child = execFile(
+            process.execPath,
+            ["-e", `process.stdout.write(${JSON.stringify(row + "\n")})`],
+            options,
+            callback,
+          );
+          child.once("close", () => {
+            queryClosed = true;
+          });
+          return child;
+        },
+      );
+      if (expected === undefined)
+        await assert.rejects(observation, /identity/, mode);
+      else assert.equal(await observation, expected, mode);
+      assert.equal(queryClosed, true, `${mode} observation joins its pipes`);
+    }
+  },
+);
+test(
   "native fixture observations accept defunct zombies and retain independent identity failures",
   { skip: process.platform === "win32" },
   async () => {
@@ -672,37 +732,19 @@ test(
       original = await readFile(fixture.filename, "utf8");
       for (const mode of [
         "zombie",
-        "exiting",
         "unmarked-live",
-        "unmarked-exiting",
-        "unexiting-comm",
         "foreign-group",
         "foreign-uid",
-        "exiting-foreign-uid",
         "malformed",
       ] as const) {
         let queryClosed = false;
         const state =
-          mode === "unmarked-live" || mode === "unexiting-comm"
+          mode === "unmarked-live"
             ? "S"
             : mode === "malformed"
               ? "unknown"
-              : mode === "exiting" ||
-                  mode === "unmarked-exiting" ||
-                  mode === "exiting-foreign-uid"
-                ? "RE"
-                : "Z";
-        const command =
-          mode === "exiting" ||
-          mode === "unexiting-comm" ||
-          mode === "exiting-foreign-uid"
-            ? "(node)"
-            : mode === "unmarked-exiting"
-              ? "/bin/sleep 60"
-              : "<defunct>";
-        const foreignUid =
-          mode === "foreign-uid" || mode === "exiting-foreign-uid";
-        const snapshot = `${ids.descendant} ${ids.parent + (mode === "foreign-group" ? 1 : 0)} ${(process.getuid?.() ?? -1) + (foreignUid ? 1 : 0)} ${state} ${command}\n`;
+              : "Z";
+        const snapshot = `${ids.descendant} ${ids.parent + (mode === "foreign-group" ? 1 : 0)} ${(process.getuid?.() ?? -1) + (mode === "foreign-uid" ? 1 : 0)} ${state} <defunct>\n`;
         const observation = darwinFixtureState(
           ids.descendant,
           ids.parent,
@@ -722,7 +764,6 @@ test(
           },
         );
         if (mode === "zombie") assert.equal(await observation, "Z");
-        else if (mode === "exiting") assert.equal(await observation, "exiting");
         else await assert.rejects(observation, /identity|snapshot/);
         assert.equal(
           queryClosed,
