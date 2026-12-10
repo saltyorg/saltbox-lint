@@ -64,6 +64,10 @@ type RoleReference struct {
 	AliasDeclarations  []RoleDeclaration    `json:"alias_declarations"`
 	SpellingCandidates []RoleDeclaration    `json:"spelling_candidates"`
 	DefaultSupplied    bool                 `json:"default_supplied"`
+	// instance is the call's literal instance argument. instanceArgument
+	// records that the call passes one, literal or not.
+	instance         string
+	instanceArgument bool
 }
 
 type indexedRoleDeclaration struct {
@@ -254,6 +258,9 @@ func sourceRoleReferences(source *Source) []RoleReference {
 				}
 				if plugin != "role_var" && plugin != "role_web" {
 					read.Reasons = append(read.Reasons, "external-plugin-contract")
+				}
+				if read.instanceArgument = hasNamedArgument(call, "instance"); read.instanceArgument {
+					read.instance, _ = lookupNamedLiteral(call, "instance")
 				}
 				role, roleOK := lookupNamedLiteral(call, "role")
 				if !hasNamedArgument(call, "role") {

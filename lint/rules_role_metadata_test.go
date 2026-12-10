@@ -25,10 +25,19 @@ func metadataProject(t *testing.T, files map[string]string) *Project {
 }
 
 const (
-	validImmich   = "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nsidecars:\n  postgres:\n    name: \"{parent.name}-postgres\"\n    folder: \"{parent.name}\"\n    location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\n  redis:\n    data: false\n"
-	validPostgres = "schema: 1\ninstances:\n  multi: [\"postgres\"]\npaths:\n  folder: \"{name}\"\n"
-	validRedis    = "schema: 1\ninstances:\n  single: \"redis\"\n"
+	validImmich   = "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	validPostgres = "schema: 1\ninstances:\n  multi: [\"postgres\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	validPlex     = "schema: 1\ninstances:\n  single: \"plex\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
 	immichPath    = "roles/immich/meta/saltbox_role.yml"
+)
+
+// The complete example files of Saltbox's schema/saltbox_role.v1.md at
+// ad1921cc, byte for byte.
+const (
+	specExample       = "---\nschema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	specLumenLive     = "# Before: roles/lumen/meta/saltbox_role.yml\n---\nschema: 1\ninstances:\n  multi:\n    - \"lumen\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	specLumenRetired  = "# After: roles_retired/lumen.yml, and roles/lumen/ is deleted\n---\nschema: 1\nretired: \"2027-03-01\"\ninstances:\n  multi:\n    - \"lumen\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	specRenamedSuffix = "renamed_from:\n  whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n"
 )
 
 func metadataFindings(t *testing.T, p *Project) []Diagnostic {
@@ -47,20 +56,25 @@ func TestRoleMetadataSchemaValid(t *testing.T) {
 		name  string
 		files map[string]string
 	}{
-		{"sidecars", map[string]string{immichPath: validImmich}},
-		{"shared paths", map[string]string{"roles/plex_extra/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex_extra\"\npaths:\n  shared_with: \"plex\"\n", "roles/plex/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex\"\npaths: {}\n"}},
-		{"standard sidecar", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nsidecars:\n  redis:\n    location: \"{parent.location}/{folder}\"\n"}},
-		{"sidecar of a retired role", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n", "roles_retired/redis.yml": "schema: 1\ninstances:\n  single: \"redis\"\nretired: \"2026-11-30\"\n"}},
-		{"renamed owned and derived keys", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: []\npaths: {}\nrenamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\"}\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\", instance: \"immich\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
+		{"paths", map[string]string{immichPath: validImmich}},
+		{"semantics page example", map[string]string{immichPath: specExample}},
+		{"semantics page live role", map[string]string{"roles/lumen/meta/saltbox_role.yml": specLumenLive}},
+		{"semantics page retired role", map[string]string{"roles_retired/lumen.yml": specLumenRetired}},
+		// The rename example of the semantics page, in the file Saltbox
+		// gives it: whisparr's old folder key renames, though whisparr is
+		// also an instance, because nothing reads it per instance.
+		{"semantics page rename", map[string]string{"roles/whisparr/meta/saltbox_role.yml": strings.Replace(specExample, "immich", "whisparr", 1) + specRenamedSuffix}},
+		{"name and folder in a location", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}-data\"\n  location: \"{appdata}/{name}/{folder}\"\n"}},
+		{"literal location", map[string]string{immichPath: "schema: 1\ninstances:\n  single: \"immich\"\npaths:\n  folder: \"immich\"\n  location: \"{appdata}/media/immich\"\n"}},
+		{"shared paths", map[string]string{"roles/plex_extra/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex_extra\"\npaths:\n  shared_with: \"plex\"\n", "roles/plex/meta/saltbox_role.yml": validPlex}},
+		{"instance name with a dot", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: [\"immich.v2\"]\n"}},
+		{"renamed owned and derived keys", map[string]string{immichPath: validImmich + "renamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location_legacy\"}\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
 		{"retired", map[string]string{"roles_retired/gone.yml": "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres, "roles/redis/meta/saltbox_role.yml": validRedis}
+			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres}
 			for name, data := range tc.files {
 				files[name] = data
-			}
-			if tc.name == "sidecar of a retired role" {
-				delete(files, "roles/redis/meta/saltbox_role.yml")
 			}
 			if ds := metadataFindings(t, metadataProject(t, files)); len(ds) > 0 {
 				t.Fatalf("unexpected %+v", ds)
@@ -71,6 +85,9 @@ func TestRoleMetadataSchemaValid(t *testing.T) {
 
 func TestRoleMetadataSchemaInvalid(t *testing.T) {
 	base := "schema: 1\ninstances:\n  multi: [\"immich\"]\n"
+	paths := func(folder, location string) string {
+		return base + "paths:\n  folder: \"" + folder + "\"\n  location: \"" + location + "\"\n"
+	}
 	for _, tc := range []struct {
 		name, path, data, want, span string
 		extra                        map[string]string
@@ -84,20 +101,19 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"single-quoted string", immichPath, "schema: 1\ninstances:\n  single: 'immich'\n", "double-quoted", "'immich'", nil},
 		{"anchor", immichPath, "schema: 1\ninstances: &i\n  single: \"immich\"\n", "anchors", "", nil},
 		{"tag", immichPath, "schema: 1\ninstances:\n  single: !!str \"immich\"\n", "tags", "", nil},
-		{"absolute folder", immichPath, base + "paths:\n  folder: \"/abs\"\n", "folder must be relative", "\"/abs\"", nil},
-		{"location without root", immichPath, base + "paths:\n  location: \"{name}/x\"\n", "a location must be", "\"{name}/x\"", nil},
-		{"bare appdata location", immichPath, base + "paths:\n  location: \"{appdata}\"\n", "a location must be", "\"{appdata}\"", nil},
-		{"appdata later", immichPath, base + "paths:\n  location: \"{appdata}/{appdata}\"\n", "can only start a location", "", nil},
-		{"parent outside sidecar", immichPath, base + "paths:\n  folder: \"{parent.name}\"\n", "only allowed in sidecars", "\"{parent.name}\"", nil},
-		{"folder placeholder", immichPath, base + "paths:\n  folder: \"{appdata}\"\n", "a folder uses only", "", nil},
-		{"existing sidecar without folder", immichPath, base + "sidecars:\n  postgres:\n    location: \"{appdata}/{folder}\"\n    shape: \"existing\"\n", "{folder} needs a declared folder", "", nil},
-		{"sidecar name placeholder", immichPath, base + "sidecars:\n  postgres:\n    name: \"{name}-x\"\n", "a sidecar name uses only", "\"{name}-x\"", nil},
-		{"empty component", immichPath, base + "paths:\n  folder: \"{name}//x\"\n", "empty, . or ..", "", nil},
-		{"dot-dot component", immichPath, base + "paths:\n  location: \"{appdata}/../x\"\n", "empty, . or ..", "", nil},
+		{"absolute folder", immichPath, paths("/abs", "{appdata}/x"), "folder must be relative", "\"/abs\"", nil},
+		{"location without root", immichPath, paths("{name}", "{name}/x"), "a location must start with {appdata}/", "\"{name}/x\"", nil},
+		{"location under its folder", immichPath, paths("{name}", "{folder}/x"), "a location must start with {appdata}/", "\"{folder}/x\"", nil},
+		{"absolute location", immichPath, paths("{name}", "/opt/{folder}"), "a location must start with {appdata}/", "\"/opt/{folder}\"", nil},
+		{"bare appdata location", immichPath, paths("{name}", "{appdata}"), "a location must start with {appdata}/", "\"{appdata}\"", nil},
+		{"appdata later", immichPath, paths("{name}", "{appdata}/{appdata}"), "can only start a location", "\"{appdata}/{appdata}\"", nil},
+		{"appdata in a folder", immichPath, paths("{appdata}", "{appdata}/x"), "a folder uses only {name}, not {appdata}", "\"{appdata}\"", nil},
+		{"folder in a folder", immichPath, paths("{folder}/x", "{appdata}/x"), "a folder uses only {name}, not {folder}", "\"{folder}/x\"", nil},
+		{"folder placeholder without a folder", immichPath, base + "paths:\n  location: \"{appdata}/{folder}\"\n", "{folder} in a location needs a folder in the same paths", "\"{appdata}/{folder}\"", nil},
+		{"empty component", immichPath, paths("{name}//x", "{appdata}/x"), "empty, . or ..", "\"{name}//x\"", nil},
+		{"dot-dot component", immichPath, paths("{name}", "{appdata}/../x"), "empty, . or ..", "\"{appdata}/../x\"", nil},
 		{"shared with unknown", immichPath, base + "paths:\n  shared_with: \"nope\"\n", "has no metadata", "\"nope\"", nil},
 		{"shared with multi", immichPath, base + "paths:\n  shared_with: \"postgres\"\n", "must be single-instance", "\"postgres\"", nil},
-		{"unknown sidecar role", immichPath, base + "sidecars:\n  db:\n    role: \"nope\"\n", "sidecar role \"nope\" has no metadata", "\"nope\"", nil},
-		{"unknown sidecar id", immichPath, base + "sidecars:\n  nope: {}\n", "sidecar role \"nope\" has no metadata", "nope", nil},
 		{"renamed foreign key", immichPath, base + "renamed_from:\n  other_role_x:\n    - {name: \"other_x\"}\n", "does not start with", "other_role_x", nil},
 		{"renamed unknown key", immichPath, base + "renamed_from:\n  immich_role_x:\n    - {name: \"immich_x\"}\n", "neither owned", "immich_role_x", nil},
 		{"retired without date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\n", "needs retired", "", nil},
@@ -106,9 +122,7 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"renamed bare string", immichPath, base + "renamed_from:\n  immich_role_x:\n    - \"immich_x\"\n", "want object", "\"immich_x\"", nil},
 		{"renamed empty mapping", immichPath, base + "renamed_from:\n  immich_role_x:\n    - {}\n", "missing property 'name'", "{}", nil},
 		{"empty renamed_from", immichPath, base + "renamed_from: {}\n", "minProperties", "{}", nil},
-		{"empty sidecars", immichPath, base + "sidecars: {}\n", "minProperties", "{}", nil},
 		{"repeated multi names", immichPath, "schema: 1\ninstances:\n  multi: [\"a\", \"a\"]\n", "items at 0 and 1 are equal", "", nil},
-		{"data true", immichPath, base + "sidecars:\n  postgres:\n    data: true\n", "value must be false", "true", nil},
 		{"float schema", immichPath, "schema: 1.0\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "1.0", nil},
 		{"boolean schema", immichPath, "schema: true\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "true", nil},
 		{"bad retired date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-13-01\"\n", "does not match pattern", "\"2026-13-01\"", nil},
@@ -132,6 +146,57 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 	}
 }
 
+// Forms schema 1 dropped, and paths without both folder and location, are
+// each reported once, by the schema, with a hint that names the change.
+func TestRoleMetadataSchemaRemovedForms(t *testing.T) {
+	base := "schema: 1\ninstances:\n  multi: [\"immich\"]\n"
+	valid := base + "paths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	type finding struct{ message, span, hint string }
+	for _, tc := range []struct {
+		name, data string
+		want       []finding
+	}{
+		{"sidecars", valid + "sidecars:\n  postgres:\n    name: \"{parent.name}-postgres\"\n    folder: \"{parent.name}\"\n    location: \"{appdata}/{folder}/postgres\"\n", []finding{
+			{"at /: additional properties 'sidecars' not allowed", "sidecars", "Keep an included role's keys"},
+		}},
+		{"parent placeholder in a folder", base + "paths:\n  folder: \"{parent.name}\"\n  location: \"{appdata}/{folder}\"\n", []finding{
+			{"at /paths/folder: '{parent.name}' does not match pattern", "\"{parent.name}\"", "{parent.*} placeholders were removed"},
+		}},
+		{"parent placeholder in a location", base + "paths:\n  folder: \"{name}\"\n  location: \"{parent.location}/x\"\n", []finding{
+			{"at /paths/location: '{parent.location}/x' does not match pattern", "\"{parent.location}/x\"", "{parent.*} placeholders were removed"},
+		}},
+		{"renamed_from instance", valid + "renamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n", []finding{
+			{"at /renamed_from/immich_role_paths_location/0: additional properties 'instance' not allowed", "instance", "instance form was removed"},
+		}},
+		{"paths without location", base + "paths:\n  folder: \"{name}\"\n", []finding{
+			{"at /paths: missing property 'location'", "folder: \"{name}\"", "both folder and location"},
+		}},
+		{"paths without folder", base + "paths:\n  location: \"{appdata}/x\"\n", []finding{
+			{"at /paths: missing property 'folder'", "location: \"{appdata}/x\"", "both folder and location"},
+		}},
+		{"empty paths", base + "paths: {}\n", []finding{
+			{"at /paths: missing properties 'folder', 'location'", "{}", "both folder and location"},
+			{"at /paths: missing property 'shared_with'", "{}", "Follow the role metadata schema"},
+		}},
+		{"shared_with beside a folder", base + "paths:\n  shared_with: \"plex\"\n  folder: \"{name}\"\n", []finding{
+			{"at /paths: additional properties 'folder' not allowed", "folder", "Follow the role metadata schema"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := metadataFindings(t, metadataProject(t, map[string]string{immichPath: tc.data, "roles/plex/meta/saltbox_role.yml": validPlex}))
+			if len(ds) != len(tc.want) {
+				t.Fatalf("want %d findings, got %+v", len(tc.want), ds)
+			}
+			for i, want := range tc.want {
+				d := ds[i]
+				if !strings.Contains(d.Message, want.message) || tc.data[d.Span.Start:d.Span.End] != want.span || !strings.Contains(d.Expected, want.hint) {
+					t.Errorf("finding %d=%+v, want %+v", i, d, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRoleMetadataSchemaSources(t *testing.T) {
 	files := map[string]string{immichPath: "schema: 1\ninstances:\n  single: \"immich\"\n"}
 	p := ansibleProject(t, "saltbox", files)
@@ -144,7 +209,7 @@ func TestRoleMetadataSchemaSources(t *testing.T) {
 	}
 	// Sandbox without a Saltbox checkout skips what needs Saltbox, but
 	// still checks the file's own representation.
-	p = ansibleProject(t, "sandbox", map[string]string{immichPath: "schema: 1\ninstances:\n  single: immich\nsidecars:\n  nope: {}\n"})
+	p = ansibleProject(t, "sandbox", map[string]string{immichPath: "schema: 1\ninstances:\n  single: immich\npaths:\n  shared_with: \"nope\"\n"})
 	if ds := metadataFindings(t, p); len(ds) != 1 || !strings.Contains(ds[0].Message, "double-quoted") {
 		t.Fatalf("Sandbox without Saltbox: %+v", ds)
 	}
@@ -154,7 +219,7 @@ func TestRoleMetadataSchemaSources(t *testing.T) {
 	for _, d := range ds {
 		messages += d.Message + "\n"
 	}
-	if len(ds) != 2 || !strings.Contains(messages, "double-quoted") || !strings.Contains(messages, "sidecar role \"nope\" has no metadata") {
+	if len(ds) != 2 || !strings.Contains(messages, "double-quoted") || !strings.Contains(messages, "shared_with names role \"nope\", which has no metadata") {
 		t.Fatalf("Sandbox with Saltbox: %+v", ds)
 	}
 }
@@ -162,8 +227,9 @@ func TestRoleMetadataSchemaSources(t *testing.T) {
 func TestRoleRenamedReference(t *testing.T) {
 	const id = "role-renamed-reference"
 	metadata := map[string]string{
-		"roles/whisparr/meta/saltbox_role.yml":   "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  whisparr_role_paths_location:\n    - {name: \"whisparr_paths_location\", instance: \"whisparr\"}\n",
+		"roles/whisparr/meta/saltbox_role.yml":   "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nrenamed_from:\n  whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n",
 		"roles/rocketchat/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"rocketchat\"\nrenamed_from:\n  rocketchat_role_mongodb_docker_image:\n    - {name: \"rocketchat_mongodb_role_docker_image\"}\n",
+		"roles/arr/meta/saltbox_role.yml":        "schema: 1\ninstances:\n  multi: [\"arr\", \"arr-4k\"]\nrenamed_from:\n  arr_role_api_key:\n    - {name: \"arr_4k_api_key\"}\n",
 	}
 	project := func(path, data string) *Project {
 		files := map[string]string{path: data}
@@ -172,25 +238,32 @@ func TestRoleRenamedReference(t *testing.T) {
 		}
 		return ansibleProject(t, "saltbox", files)
 	}
-	for _, tc := range []struct{ name, path, data, span, message string }{
-		{"task read", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_paths_location }}\"\n", "whisparr_paths_location", "reads old name"},
-		{"template read", "roles/other/templates/config.j2", "path={{ whisparr_paths_location }}\n", "whisparr_paths_location", "reads old name"},
-		{"defaults read", "roles/other/defaults/main.yml", "other_role_x: \"{{ rocketchat_mongodb_role_docker_image }}\"\n", "rocketchat_mongodb_role_docker_image", "renamed to \"rocketchat_role_mongodb_docker_image\""},
-		{"role-level lookup", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_docker_image', role='rocketchat_mongodb') }}\"\n", "lookup('role_var', '_docker_image', role='rocketchat_mongodb')", "looks up old name"},
-		{"task vars", "roles/other/tasks/main.yml", "- include_role: {name: whisparr}\n  vars:\n    whisparr_paths_location: /x\n", "whisparr_paths_location", "sets old name"},
-		{"set_fact", "roles/other/tasks/main.yml", "- set_fact:\n    whisparr_paths_location: /x\n", "whisparr_paths_location", "sets old name"},
+	for _, tc := range []struct{ name, path, data, span, message, expected string }{
+		{"task read", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_paths_folder }}\"\n", "whisparr_paths_folder", "reads old name", "Use whisparr_role_paths_folder instead."},
+		{"template read", "roles/other/templates/config.j2", "path={{ whisparr_paths_folder }}\n", "whisparr_paths_folder", "reads old name", "Use whisparr_role_paths_folder instead."},
+		{"defaults read", "roles/other/defaults/main.yml", "other_role_x: \"{{ rocketchat_mongodb_role_docker_image }}\"\n", "rocketchat_mongodb_role_docker_image", "renamed to \"rocketchat_role_mongodb_docker_image\"", "Use rocketchat_role_mongodb_docker_image instead."},
+		{"role-level lookup", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_docker_image', role='rocketchat_mongodb') }}\"\n", "lookup('role_var', '_docker_image', role='rocketchat_mongodb')", "looks up old name", "Use rocketchat_role_mongodb_docker_image instead."},
+		{"task vars", "roles/other/tasks/main.yml", "- include_role: {name: whisparr}\n  vars:\n    whisparr_paths_folder: /x\n", "whisparr_paths_folder", "sets old name", "Use whisparr_role_paths_folder instead."},
+		{"set_fact", "roles/other/tasks/main.yml", "- set_fact:\n    whisparr_paths_folder: /x\n", "whisparr_paths_folder", "sets old name", "Use whisparr_role_paths_folder instead."},
+		// An old name that role_var reads per instance is still that
+		// instance's setting, so listing it in renamed_from is the mistake.
+		{"role name as instance", "roles/whisparr/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_paths_folder', role='whisparr') }}\"\n", "lookup('role_var', '_paths_folder', role='whisparr')", "looks up, as instance \"whisparr\"'s per-instance key, old name \"whisparr_paths_folder\"", "remove it from renamed_from in roles/whisparr/meta/saltbox_role.yml"},
+		{"declared instance in its _ form", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_api_key', role='arr') }}\"\n", "lookup('role_var', '_api_key', role='arr')", "as instance \"arr-4k\"'s per-instance key, old name \"arr_4k_api_key\"", "not a rename"},
+		{"instance argument", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_api_key', role='arr', instance='arr_4k') }}\"\n", "lookup('role_var', '_api_key', role='arr', instance='arr_4k')", "as instance \"arr_4k\"'s per-instance key", "not a rename"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ds := Analyze(project(tc.path, tc.data), dockerRules(id))
-			if len(ds) != 1 || ds[0].Path != tc.path || tc.data[ds[0].Span.Start:ds[0].Span.End] != tc.span || !strings.Contains(ds[0].Message, tc.message) || len(ds[0].Related) != 1 {
+			if len(ds) != 1 || ds[0].Path != tc.path || tc.data[ds[0].Span.Start:ds[0].Span.End] != tc.span || !strings.Contains(ds[0].Message, tc.message) || !strings.Contains(ds[0].Expected, tc.expected) || len(ds[0].Related) != 1 {
 				t.Fatalf("diagnostics=%+v", ds)
 			}
 		})
 	}
 	for _, tc := range []struct{ name, path, data string }{
-		{"new name", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_role_paths_location }}\"\n"},
-		{"instance alias lookup", "roles/whisparr/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='whisparr') }}\"\n"},
-		{"literal text", "roles/other/tasks/main.yml", "- debug:\n    msg: whisparr_paths_location\n"},
+		{"new name", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ whisparr_role_paths_folder }}\"\n"},
+		{"lookup of another suffix", "roles/whisparr/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='whisparr') }}\"\n"},
+		{"other instance argument", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_api_key', role='arr', instance='arr-uhd') }}\"\n"},
+		{"dynamic instance argument", "roles/other/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('role_var', '_api_key', role='arr', instance=item) }}\"\n"},
+		{"literal text", "roles/other/tasks/main.yml", "- debug:\n    msg: whisparr_paths_folder\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if ds := Analyze(project(tc.path, tc.data), dockerRules(id)); len(ds) > 0 {

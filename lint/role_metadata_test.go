@@ -56,13 +56,12 @@ func TestRoleMetadataOwnedKeys(t *testing.T) {
 		name, data string
 		want       []string
 	}{
-		{"multi with paths", "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n", []string{"immich_instances", "immich_role_paths_folder", "immich_role_paths_location"}},
+		{"multi with paths", "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n", []string{"immich_instances", "immich_role_paths_folder", "immich_role_paths_location"}},
 		{"single without paths", "schema: 1\ninstances:\n  single: \"immich\"\n", []string{"immich_name"}},
 		{"shared paths", "schema: 1\ninstances:\n  single: \"immich\"\npaths:\n  shared_with: \"other\"\n", []string{"immich_name", "immich_role_paths_folder", "immich_role_paths_location"}},
-		{"standard sidecar", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n", []string{"immich_instances", "immich_role_redis_name", "immich_role_redis_paths_folder", "immich_role_redis_paths_location"}},
-		{"existing sidecar with location only", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  postgres:\n    location: \"{appdata}/x\"\n    shape: \"existing\"\n", []string{"immich_instances", "immich_role_postgres_name", "immich_role_postgres_paths_location"}},
-		{"sidecar without data", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis:\n    data: false\n", []string{"immich_instances", "immich_role_redis_name"}},
-		{"renamed", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_folder\"}\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n", []string{"immich_instances", "immich_paths_folder", "immich_paths_location"}},
+		{"removed sidecars own nothing", "schema: 1\ninstances:\n  multi: []\nsidecars:\n  redis: {}\n  postgres:\n    name: \"{parent.name}-postgres\"\n    location: \"{appdata}/x\"\n", []string{"immich_instances"}},
+		{"renamed", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_folder\"}\n", []string{"immich_instances", "immich_paths_folder"}},
+		{"removed instance form renames nothing", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_folder\"}\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n", []string{"immich_instances", "immich_paths_folder"}},
 		{"unsupported version", "schema: 2\ninstances:\n  multi: []\n", nil},
 		{"quoted version", "schema: \"1\"\ninstances:\n  multi: []\n", nil},
 	} {
@@ -77,8 +76,8 @@ func TestRoleMetadataOwnedKeys(t *testing.T) {
 	if retired.role != "immich" || !retired.retired || len(retired.ownedKeys()) != 0 {
 		t.Errorf("retired metadata=%+v owned=%v", retired, ownedNames(retired))
 	}
-	renamed := parsedMeta(t, "roles/immich/meta/saltbox_role.yml", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n")
-	if len(renamed.renamed) != 1 || renamed.renamed[0].instance != "immich" || renamed.renamed[0].key != "immich_role_paths_folder" {
+	renamed := parsedMeta(t, "roles/immich/meta/saltbox_role.yml", "schema: 1\ninstances:\n  multi: []\nrenamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_location\", instance: \"immich\"}\n    - {name: \"immich_folder\"}\n")
+	if len(renamed.renamed) != 1 || renamed.renamed[0].old != "immich_folder" || renamed.renamed[0].key != "immich_role_paths_folder" {
 		t.Errorf("renamed=%+v", renamed.renamed)
 	}
 }
@@ -117,12 +116,12 @@ func TestRoleCatalogLookupOrder(t *testing.T) {
 
 func TestRoleMetadataOwnedKeysRule(t *testing.T) {
 	const id = "role-metadata-owned-keys"
-	metadata := "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\nsidecars:\n  postgres:\n    location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\nrenamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\"}\n"
+	metadata := "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nrenamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location\"}\n"
 	for _, tc := range []struct{ name, path, data, key, message string }{
 		{"instances in defaults", "roles/immich/defaults/main.yml", "immich_instances: [\"immich\"]\n", "immich_instances", "is defined by roles/immich/meta/saltbox_role.yml"},
 		{"paths in role vars", "roles/immich/vars/main.yml", "immich_role_paths_location: /opt/immich\n", "immich_role_paths_location", "is defined by"},
-		{"sidecar in group_vars", "group_vars/all.yml", "immich_role_postgres_paths_location: x\n", "immich_role_postgres_paths_location", "is defined by"},
-		{"sidecar name in another role", "roles/other/defaults/main.yml", "immich_role_postgres_name: x\n", "immich_role_postgres_name", "is defined by"},
+		{"folder in group_vars", "group_vars/all.yml", "immich_role_paths_folder: x\n", "immich_role_paths_folder", "is defined by"},
+		{"instances in another role", "roles/other/defaults/main.yml", "immich_instances: [x]\n", "immich_instances", "is defined by"},
 		{"old name", "inventories/prod/group_vars/all.yml", "immich_paths_location: x\n", "immich_paths_location", "old name listed in renamed_from"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,7 +136,7 @@ func TestRoleMetadataOwnedKeysRule(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, path, data string }{
 		{"derived key", "roles/immich/defaults/main.yml", "immich_role_paths_folders_list: []\n"},
-		{"existing sidecar folder not owned", "roles/immich/defaults/main.yml", "immich_role_postgres_paths_folder: x\n"},
+		{"included role's keys stay in defaults", "roles/immich/defaults/main.yml", "immich_role_postgres_name: x\nimmich_role_postgres_paths_folder: x\nimmich_role_postgres_paths_location: x\n"},
 		{"user override", "localhost.yml", "immich_role_paths_location: /mnt/immich\n"},
 		{"host override", "host_vars/localhost/main.yml", "immich_instances: [a, b]\n"},
 		{"task vars", "roles/immich/tasks/main.yml", "- debug: {msg: x}\n  vars: {immich_role_paths_location: x}\n"},

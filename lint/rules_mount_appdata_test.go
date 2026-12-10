@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const mountMeta = "schema: 1\ninstances:\n  single: \"app\"\npaths:\n  folder: \"{name}\"\n"
+const mountMeta = "schema: 1\ninstances:\n  single: \"app\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
 
 func mountProject(t *testing.T, files map[string]string) *Project {
 	t.Helper()
@@ -35,7 +35,7 @@ func TestRoleMountAppdata(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, path, data string }{
 		{"paths location", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_paths_location', role='app') }}:/config\"\n"},
-		{"sidecar location", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_postgres_paths_location', role='app') }}:/db\"\n"},
+		{"included role's location", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_postgres_paths_location', role='app') }}:/db\"\n"},
 		{"location variable", defaults, "app_role_docker_volumes_default:\n  - \"{{ app_role_paths_location }}/x:/x\"\n"},
 		{"allowed shared mount", defaults, "app_role_docker_volumes_default:\n  - \"{{server_appdata_path}}/scripts:/scripts\"\n"},
 		{"other role's variable is not judged", defaults, "app_role_docker_volumes_default:\n  - \"{{ lookup('role_var', '_data', role='other') }}:/x\"\n"},

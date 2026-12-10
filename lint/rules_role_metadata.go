@@ -161,14 +161,61 @@ func nodeAt(n *Node, location []string) *Node {
 	return n
 }
 
+// schemaLeaves flattens a validation error into its leaves. When no branch
+// of a oneOf or anyOf matches, only the branches with the fewest failures
+// are followed, so a value is judged against the form it was written in
+// rather than against every alternative.
 func schemaLeaves(e *jsonschema.ValidationError, out []*jsonschema.ValidationError) []*jsonschema.ValidationError {
 	if len(e.Causes) == 0 {
 		return append(out, e)
 	}
-	for _, cause := range e.Causes {
+	causes := e.Causes
+	if oneOf, ok := e.ErrorKind.(*schemakind.OneOf); (ok && oneOf.Subschemas == nil) || isAnyOf(e.ErrorKind) {
+		counts := make([]int, len(causes))
+		for i, cause := range causes {
+			counts[i] = len(schemaLeaves(cause, nil))
+		}
+		fewest := slices.Min(counts)
+		causes = nil
+		for i, cause := range e.Causes {
+			if counts[i] == fewest {
+				causes = append(causes, cause)
+			}
+		}
+	}
+	for _, cause := range causes {
 		out = schemaLeaves(cause, out)
 	}
 	return out
+}
+
+func isAnyOf(k jsonschema.ErrorKind) bool {
+	_, ok := k.(*schemakind.AnyOf)
+	return ok
+}
+
+// schemaHint names the fix for a schema failure. Forms that schema 1 had and
+// then removed get their own hint, since they are the likely cause.
+func schemaHint(leaf *jsonschema.ValidationError) string {
+	at := leaf.InstanceLocation
+	switch k := leaf.ErrorKind.(type) {
+	case *schemakind.AdditionalProperties:
+		switch {
+		case len(at) == 0 && slices.Contains(k.Properties, "sidecars"):
+			return "Remove sidecars: they were removed from schema 1. Keep an included role's keys, such as the name and paths it is given, in this role's defaults/main.yml."
+		case len(at) == 3 && at[0] == "renamed_from" && slices.Contains(k.Properties, "instance"):
+			return "Remove this entry: renamed_from's instance form was removed from schema 1. An old name that is still an instance's per-instance key is not a rename, so renamed_from doesn't list it."
+		}
+	case *schemakind.Pattern:
+		if strings.Contains(k.Got, "{parent.") {
+			return "Use only {appdata}, {name} and {folder}: the {parent.*} placeholders were removed from schema 1 with sidecars."
+		}
+	case *schemakind.Required:
+		if slices.Equal(at, []string{"paths"}) && (slices.Contains(k.Missing, "folder") || slices.Contains(k.Missing, "location")) {
+			return "Give paths both folder and location, which schema 1 no longer defaults, or only shared_with."
+		}
+	}
+	return "Follow the role metadata schema; see Saltbox's schema/saltbox_role.v1.md."
 }
 
 func metadataSpan(m *roleMeta, n *Node) Span {
@@ -229,7 +276,7 @@ func checkRoleMetadataSchema(p *Project, s *Source) []Diagnostic {
 						}
 					}
 				}
-				ds = append(ds, report(node, fmt.Sprintf("%s at %s: %s", origin, where, text), "Follow the role metadata schema; see Saltbox's schema/saltbox_role.v1.md."))
+				ds = append(ds, report(node, fmt.Sprintf("%s at %s: %s", origin, where, text), schemaHint(leaf)))
 			}
 		}
 	}
@@ -279,79 +326,68 @@ func metadataStyle(m *roleMeta, report func(*Node, string, string) Diagnostic) [
 
 var placeholderPattern = regexp.MustCompile(`\{([a-z.]+)\}`)
 
-type templateField struct {
-	node    *Node
-	field   string // folder, location or name
-	sidecar bool
-	folder  bool // a folder is declared or defaulted for {folder}
-}
-
-func (m *roleMeta) templates() []templateField {
-	var fields []templateField
-	if m.paths != nil && m.shared == nil {
-		fields = append(fields, templateField{m.paths.Get("folder"), "folder", false, true}, templateField{m.paths.Get("location"), "location", false, true})
-	}
-	for _, sidecar := range m.sidecars {
-		hasFolder := !sidecar.existing || sidecar.folder != nil
-		fields = append(fields, templateField{sidecar.name, "name", true, false}, templateField{sidecar.folder, "folder", true, false}, templateField{sidecar.location, "location", true, hasFolder})
-	}
-	return fields
-}
+// schemaPlaceholders are the only placeholders schema 1 has. The schema's
+// template pattern rejects any other, such as the removed {parent.*} forms.
+var schemaPlaceholders = []string{"appdata", "name", "folder"}
 
 // metadataTemplates applies the placeholder rules per field, which the
-// schema's shared template pattern cannot express.
+// schema's shared template pattern cannot express. Templates appear only in
+// a role's own folder and location.
 func metadataTemplates(m *roleMeta, report func(*Node, string, string) Diagnostic) []Diagnostic {
+	if m.paths == nil || m.shared != nil {
+		return nil
+	}
+	folder := m.paths.Get("folder")
 	var ds []Diagnostic
-	for _, field := range m.templates() {
+	for _, field := range []struct {
+		name string
+		node *Node
+	}{{"folder", folder}, {"location", m.paths.Get("location")}} {
 		if field.node == nil || field.node.Kind != "string" {
 			continue
 		}
 		text := field.node.Value
+		matches := placeholderPattern.FindAllStringSubmatchIndex(text, -1)
+		// The schema reports a template with a placeholder schema 1 lacks;
+		// judging the rest of it would report the same mistake twice.
+		if slices.ContainsFunc(matches, func(match []int) bool { return !slices.Contains(schemaPlaceholders, text[match[2]:match[3]]) }) {
+			continue
+		}
 		var problems []string
-		for i, match := range placeholderPattern.FindAllStringSubmatchIndex(text, -1) {
+		for i, match := range matches {
 			placeholder := text[match[2]:match[3]]
 			switch {
-			case strings.HasPrefix(placeholder, "parent.") && !field.sidecar:
-				problems = append(problems, fmt.Sprintf("{%s} is only allowed in sidecars", placeholder))
-			case field.field == "folder" && !slices.Contains([]string{"name", "parent.name", "parent.folder"}, placeholder):
-				problems = append(problems, fmt.Sprintf("a folder uses only {name}, {parent.name} and {parent.folder}, not {%s}", placeholder))
-			case field.field == "name" && placeholder != "parent.name":
-				problems = append(problems, fmt.Sprintf("a sidecar name uses only {parent.name}, not {%s}", placeholder))
-			case field.field == "location" && (placeholder == "appdata" || placeholder == "parent.location") && (i > 0 || match[0] != 0):
-				problems = append(problems, fmt.Sprintf("{%s} can only start a location", placeholder))
-			case field.field == "location" && placeholder == "folder" && !field.folder:
-				problems = append(problems, "{folder} needs a declared folder in an existing-shape sidecar")
+			case field.name == "folder" && placeholder != "name":
+				problems = append(problems, fmt.Sprintf("a folder uses only {name}, not {%s}", placeholder))
+			case field.name == "location" && placeholder == "appdata" && (i > 0 || match[0] != 0):
+				problems = append(problems, "{appdata} can only start a location")
+			case field.name == "location" && placeholder == "folder" && folder == nil:
+				problems = append(problems, "{folder} in a location needs a folder in the same paths")
 			}
 		}
-		switch field.field {
+		switch field.name {
 		case "folder":
 			if strings.HasPrefix(text, "/") {
 				problems = append(problems, "a folder must be relative")
 			}
 		case "location":
-			if text != "{parent.location}" && !strings.HasPrefix(text, "{appdata}/") && !strings.HasPrefix(text, "{parent.location}/") {
-				problems = append(problems, "a location must be {parent.location} or start with {appdata}/ or {parent.location}/")
-			}
-		case "name":
-			if strings.Contains(text, "/") {
-				problems = append(problems, "a sidecar name cannot contain /")
+			if !strings.HasPrefix(text, "{appdata}/") {
+				problems = append(problems, "a location must start with {appdata}/")
 			}
 		}
-		if field.field != "name" {
-			components := strings.Split(placeholderPattern.ReplaceAllString(strings.TrimPrefix(text, "/"), "x"), "/")
-			if slices.ContainsFunc(components, func(c string) bool { return c == "" || c == "." || c == ".." }) {
-				problems = append(problems, "a path cannot have empty, . or .. components")
-			}
+		components := strings.Split(placeholderPattern.ReplaceAllString(strings.TrimPrefix(text, "/"), "x"), "/")
+		if slices.ContainsFunc(components, func(c string) bool { return c == "" || c == "." || c == ".." }) {
+			problems = append(problems, "a path cannot have empty, . or .. components")
 		}
 		for _, problem := range problems {
-			ds = append(ds, report(field.node, problem, "Follow the placeholder rules in Saltbox's schema/saltbox_role.v1.md."))
+			ds = append(ds, report(field.node, problem, "Follow the placeholder rules in Saltbox's schema/saltbox_role.v1.md: a folder is relative and uses only {name}; a location starts with {appdata}/ and may use {name} and {folder}."))
 		}
 	}
 	return ds
 }
 
-// metadataTargets checks the rules that need other files: role targets,
-// renamed variables and where retired metadata may live.
+// metadataTargets checks the rules that need other files: the shared_with
+// target, renamed variables and where retired metadata may live.
 func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string) Diagnostic) []Diagnostic {
 	var ds []Diagnostic
 	catalog := projectRoleCatalog(p)
@@ -374,16 +410,6 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 		case target.single == nil || target.paths == nil || target.shared != nil:
 			ds = append(ds, report(m.shared, fmt.Sprintf("shared_with role %q must be single-instance with its own folder and location", m.shared.Value), "Share paths only with a single-instance role that declares its own paths."))
 		}
-	}
-	for _, sidecar := range m.sidecars {
-		if !known || catalog.lookup(sidecar.role) != nil {
-			continue
-		}
-		node := sidecar.key
-		if sidecar.value != nil && sidecar.value.Get("role") != nil {
-			node = sidecar.value.Get("role")
-		}
-		ds = append(ds, report(node, fmt.Sprintf("sidecar role %q has no metadata", sidecar.role), "Name a role with metadata in roles/ or roles_retired/."))
 	}
 	if m.retired {
 		return ds
@@ -417,15 +443,15 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 }
 
 // checkRoleRenamedReference rejects uses of renamed_from old names: reads in
-// Jinja, assignments in task vars and set_fact, and role_var lookups whose
-// role-level name is an old name. A per-instance key that is also an old name
-// still works through role_var, so alias lookups are not reported.
+// Jinja, assignments in task vars and set_fact, and role_var lookups that
+// reach an old name, as the role-level name or as a per-instance key.
 func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 	if p == nil {
 		return nil
 	}
+	catalog := projectRoleCatalog(p)
 	old := map[string]ownedKey{}
-	for name, owners := range projectRoleCatalog(p).owned {
+	for name, owners := range catalog.owned {
 		for _, owner := range owners {
 			if owner.old {
 				old[name] = owner
@@ -436,9 +462,12 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 		return nil
 	}
 	var ds []Diagnostic
-	report := func(span Span, name, use string) {
+	report := func(span Span, name, use, expected string) {
 		owner := old[name]
-		d := Diagnostic{Path: s.Path, RuleID: "role-renamed-reference", Severity: "error", Span: span, Message: fmt.Sprintf("%s old name %q, renamed to %q in %s", use, name, owner.replacement, owner.meta.describe()), Expected: fmt.Sprintf("Use %s instead.", owner.replacement)}
+		if expected == "" {
+			expected = fmt.Sprintf("Use %s instead.", owner.replacement)
+		}
+		d := Diagnostic{Path: s.Path, RuleID: "role-renamed-reference", Severity: "error", Span: span, Message: fmt.Sprintf("%s old name %q, renamed to %q in %s", use, name, owner.replacement, owner.meta.describe()), Expected: expected}
 		if !owner.meta.external {
 			d.Related = []RelatedLocation{{Path: owner.meta.source.Path, Span: owner.node.Span, Message: "renamed_from lists the old name here"}}
 		}
@@ -451,7 +480,7 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 	for _, expression := range expressions {
 		for _, token := range VariableReads(expression) {
 			if _, found := old[token.Text]; found {
-				report(token.Span, token.Text, "reads")
+				report(token.Span, token.Text, "reads", "")
 			}
 		}
 	}
@@ -462,13 +491,24 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 		if read.Target == "" || read.TargetKind == "dynamic" {
 			continue
 		}
+		instances := lookupInstances(catalog, read)
 		for _, suffix := range read.Suffixes {
 			name := read.Target + "_role" + suffix
 			if suffix == "_name" {
 				name = read.Target + suffix
 			}
+			span := Span(read.Location.Span)
 			if _, found := old[name]; found {
-				report(Span(read.Location.Span), name, "looks up")
+				report(span, name, "looks up", "")
+			}
+			seen := map[string]bool{name: true}
+			for _, instance := range instances {
+				for _, key := range []string{instance + suffix, strings.ReplaceAll(instance, "-", "_") + suffix} {
+					if _, found := old[key]; found && !seen[key] {
+						seen[key] = true
+						report(span, key, fmt.Sprintf("looks up, as instance %q's per-instance key,", instance), fmt.Sprintf("role_var still reads %s for instance %s, so it is not a rename: remove it from renamed_from in %s.", key, instance, old[key].meta.describe()))
+					}
+				}
 			}
 		}
 	}
@@ -483,10 +523,37 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 		for _, entry := range entries {
 			if entry.Key != nil && entry.Key.Kind == "string" {
 				if _, found := old[entry.Key.Value]; found {
-					report(entry.Key.Span, entry.Key.Value, "sets")
+					report(entry.Key.Span, entry.Key.Value, "sets", "")
 				}
 			}
 		}
 	}
 	return ds
+}
+
+// lookupInstances lists the instances whose per-instance keys a role_var
+// lookup may read: its literal instance argument, or else the role's own
+// name and the instances its metadata declares. A dynamic instance argument
+// names none that can be known.
+func lookupInstances(catalog *roleCatalog, read RoleReference) []string {
+	if read.instanceArgument {
+		if read.instance == "" {
+			return nil
+		}
+		return []string{read.instance}
+	}
+	instances := []string{read.Target}
+	if m := catalog.lookup(read.Target); m != nil {
+		if m.single != nil && m.single.Kind == "string" {
+			instances = append(instances, m.single.Value)
+		}
+		if m.multi != nil {
+			for _, item := range m.multi.Items {
+				if item.Kind == "string" {
+					instances = append(instances, item.Value)
+				}
+			}
+		}
+	}
+	return instances
 }

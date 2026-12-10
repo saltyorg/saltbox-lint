@@ -37,8 +37,6 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-mount-appdata](#role-mount-appdata)
 - [role-paths-not-in-tasks](#role-paths-not-in-tasks)
 - [role-renamed-reference](#role-renamed-reference)
-- [role-sidecar-include](#role-sidecar-include)
-- [role-sidecar-shape](#role-sidecar-shape)
 - [role-var-empty-default](#role-var-empty-default)
 - [role-variable-prefix](#role-variable-prefix)
 - [role-web-contract](#role-web-contract)
@@ -697,7 +695,7 @@ example_role_value: "{{ lookup('role_var', '_value') }}"
 
 Leave metadata-owned variables to the metadata
 
-A role's meta/saltbox_role.yml defines its instance variable (_instances or _name), its _role_paths_folder and _role_paths_location, and each sidecar's name and path variables; its renamed_from old names are retired. No defaults, vars or inventory file defines any of them. User overrides in localhost.yml and host_vars/localhost are exempt. Derived variables built from them stay in defaults. Removing a definition changes behaviour and has no automatic fix.
+A role's meta/saltbox_role.yml defines its instance variable (_instances or _name), and its _role_paths_folder and _role_paths_location; its renamed_from old names are retired. No defaults, vars or inventory file defines any of them. User overrides in localhost.yml and host_vars/localhost are exempt. Derived variables built from them, and the keys a role passes to the roles it includes, stay in defaults. Removing a definition changes behaviour and has no automatic fix.
 
 Source kinds: defaults, inventory, vars. Scope: project role metadata and variable declarations. Automatic fix: false.
 
@@ -719,7 +717,7 @@ example_role_paths_location: "{{ server_appdata_path }}/example"
 
 Keep role metadata valid
 
-roles/<role>/meta/saltbox_role.yml and roles_retired/<role>.yml declare a supported schema: version and match that version's JSON Schema, read from Saltbox's schema folder (Sandbox reads it from the Saltbox checkout). Strings are double-quoted and schema is a plain integer, without anchors, aliases or tags. Placeholders follow the per-field rules of the semantics page. shared_with names a single-instance role with its own paths, sidecar roles have metadata, renamed_from keys start with the role's prefix and are owned or defined in its defaults, and retired: appears only, and always, in roles_retired.
+roles/<role>/meta/saltbox_role.yml and roles_retired/<role>.yml declare a supported schema: version and match that version's JSON Schema, read from Saltbox's schema folder (Sandbox reads it from the Saltbox checkout). Strings are double-quoted and schema is a plain integer, without anchors, aliases or tags. Placeholders follow the per-field rules of the semantics page. A folder is relative and uses only {name}; a location starts with {appdata}/ and may use {name}, and {folder} when the same paths declares a folder. paths has both folder and location, or only shared_with, which names a single-instance role with its own paths. Removed forms, such as sidecars, {parent.*} placeholders and renamed_from's instance:, are reported with a hint. renamed_from keys start with the role's prefix and are owned or defined in its defaults, and retired: appears only, and always, in roles_retired.
 
 Source kinds: retired-role, role-metadata. Scope: role metadata, its schema and the roles it names. Automatic fix: false.
 
@@ -770,7 +768,7 @@ example_role_docker_volumes_default:
 
 Leave metadata-owned variables to the metadata
 
-A role's tasks and handlers never set, through task vars or set_fact, a variable the role's metadata defines: its name or instances, its paths, or its sidecars' names and paths. Nor does any task set server_appdata_path. The one exception is the instance loop, whose vars set <role>_name to each instance; role-instance-loop checks that loop. Moving a value into metadata is a semantic change with no automatic fix.
+A role's tasks and handlers never set, through task vars or set_fact, a variable the role's metadata defines: its name or instances, or its paths. Keys passed to an included role are that role's own and are not judged here. Nor does any task set server_appdata_path. The one exception is the instance loop, whose vars set <role>_name to each instance; role-instance-loop checks that loop. Moving a value into metadata is a semantic change with no automatic fix.
 
 Source kinds: handlers, tasks. Scope: the owning role's metadata. Automatic fix: false.
 
@@ -796,7 +794,7 @@ Violation example:
 
 Use renamed variables by their new names
 
-Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one as its role-level name. A per-instance key that is also an old name still works through role_var, so lookups that reach it as an instance alias are allowed. Renaming a use is a semantic change with no automatic fix.
+Old names listed in a role's renamed_from are retired. No Jinja expression, template included, reads one; no task vars or set_fact sets one; and no role_var lookup reaches one, either as its role-level name or as the per-instance key of the role's own name or a declared instance. An old name that role_var still reads as a per-instance key is not a rename and does not belong in renamed_from. Renaming a use is a semantic change with no automatic fix.
 
 Source kinds: defaults, generic, handlers, inventory, playbook, tasks, template, vars. Scope: project role metadata and every role-visible source. Automatic fix: false.
 
@@ -811,67 +809,7 @@ Violation example:
 
 ```yaml
 - debug:
-    msg: "{{ example_paths_location }}"
-```
-
-## role-sidecar-include
-
-Include sidecar roles through declared sidecars
-
-When a role with metadata includes another role and passes that role's name or instances, or its paths, its metadata declares a sidecar for the included role, and each passed key is one the sidecar defines. A sidecar with data: false has no paths, and one with shape: "existing" has only the folder and location it declares. Declaring a sidecar is a semantic change with no automatic fix.
-
-Source kinds: tasks. Scope: the owning role's metadata and the included role's metadata. Automatic fix: false.
-
-Expected example:
-
-```yaml
-- ansible.builtin.include_role:
-    name: postgres
-  vars:
-    postgres_instances: ["{{ lookup('role_var', '_postgres_name', role='example') }}"]
-    postgres_role_paths_location: "{{ lookup('role_var', '_postgres_paths_location', role='example') }}"
-```
-
-Violation example:
-
-```yaml
-- ansible.builtin.include_role:
-    name: redis
-  vars:
-    redis_instances: ["example-redis"]
-```
-
-## role-sidecar-shape
-
-Place new sidecars in the standard layout
-
-A sidecar without shape: "existing" uses the standard layout: its folder is {parent.folder}/<id> and its location {parent.location}/<id>. Omit both to get them. Sidecars that kept a layout from before metadata declare shape: "existing" and their own folder or location. A sidecar with data: false has no paths. Moving a sidecar's data is a semantic change with no automatic fix.
-
-Source kinds: role-metadata. Scope: the metadata file. Automatic fix: false.
-
-Expected example:
-
-```yaml
-schema: 1
-instances:
-  single: "example"
-paths:
-  folder: "{name}"
-sidecars:
-  postgres: {}
-```
-
-Violation example:
-
-```yaml
-schema: 1
-instances:
-  single: "example"
-paths:
-  folder: "{name}"
-sidecars:
-  postgres:
-    location: "{appdata}/{folder}/db"
+    msg: "{{ example_path }}"
 ```
 
 ## role-var-empty-default

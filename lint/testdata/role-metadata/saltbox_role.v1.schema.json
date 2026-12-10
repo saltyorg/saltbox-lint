@@ -37,13 +37,14 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["folder", "location"],
           "properties": {
             "folder": {
-              "description": "Default of <role>_role_paths_folder. Default when omitted: \"{name}\".",
+              "description": "Default of <role>_role_paths_folder.",
               "$ref": "#/$defs/template"
             },
             "location": {
-              "description": "Default of <role>_role_paths_location. Default when omitted: \"{appdata}/{folder}\".",
+              "description": "Default of <role>_role_paths_location.",
               "$ref": "#/$defs/template"
             }
           }
@@ -60,13 +61,6 @@
           }
         }
       ]
-    },
-    "sidecars": {
-      "description": "Other roles this role includes as part of itself, keyed by this role's id for each.",
-      "type": "object",
-      "propertyNames": { "$ref": "#/$defs/role_name" },
-      "minProperties": 1,
-      "additionalProperties": { "$ref": "#/$defs/sidecar" }
     },
     "renamed_from": {
       "description": "Variables of this role that replaced older names, each with its exact old names.",
@@ -85,10 +79,6 @@
             "name": {
               "description": "The exact old name.",
               "$ref": "#/$defs/variable_name"
-            },
-            "instance": {
-              "description": "The old name is also the per-instance key of this instance, which still works for it alone.",
-              "$ref": "#/$defs/instance_name"
             }
           }
         }
@@ -114,46 +104,10 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
     },
     "template": {
-      "description": "Literal text and the placeholders {appdata}, {name}, {folder}, {parent.name}, {parent.folder} and {parent.location}. No Jinja delimiters and no other braces.",
+      "description": "Literal text and the placeholders {appdata}, {name} and {folder}. No Jinja delimiters and no other braces.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?:[A-Za-z0-9_./-]|\\{(?:appdata|name|folder|parent\\.name|parent\\.folder|parent\\.location)\\})+$"
-    },
-    "sidecar": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "role": {
-          "description": "The role included. Default: the sidecar's id.",
-          "$ref": "#/$defs/role_name"
-        },
-        "name": {
-          "description": "Default of <role>_role_<id>_name. Default when omitted: \"{parent.name}-<id>\".",
-          "$ref": "#/$defs/template"
-        },
-        "folder": {
-          "description": "Default of <role>_role_<id>_paths_folder.",
-          "$ref": "#/$defs/template"
-        },
-        "location": {
-          "description": "Default of <role>_role_<id>_paths_location.",
-          "$ref": "#/$defs/template"
-        },
-        "shape": {
-          "description": "existing: a sidecar declared as it was before metadata, keeping its folder layout. New sidecars omit it and use the standard layout.",
-          "const": "existing"
-        },
-        "data": {
-          "description": "false: the sidecar has no appdata folder, so it has no paths keys.",
-          "const": false
-        }
-      },
-      "allOf": [
-        {
-          "if": { "required": ["data"] },
-          "then": { "not": { "anyOf": [ { "required": ["folder"] }, { "required": ["location"] } ] } }
-        }
-      ]
+      "pattern": "^(?:[A-Za-z0-9_./-]|\\{(?:appdata|name|folder)\\})+$"
     }
   }
 }

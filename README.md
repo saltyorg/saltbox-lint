@@ -131,7 +131,7 @@ checked without `--include-analysis`, as CI does.
 
 ```yaml
 nonstandard_roles:
-  koito_migrate: "one-off migration whose sidecar defaults predate schema 1"
+  koito_migrate: "one-off migration role whose defaults predate schema 1"
 ```
 
 This release validates its shape only. A later release uses it to exempt those

@@ -656,15 +656,15 @@ func queryReferenceBoundaryFixture(t *testing.T, input string) ReferenceReport {
 func TestReferencesResolveMetadataOwnedVariables(t *testing.T) {
 	root := t.TempDir()
 	primary := filepath.Join(root, "roles/a/tasks/main.yml")
-	writeTestSource(t, primary, "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='b') }} {{ lookup('role_var', '_postgres_name', role='b') }}\"\n")
+	writeTestSource(t, primary, "- debug:\n    msg: \"{{ lookup('role_var', '_paths_location', role='b') }} {{ lookup('role_var', '_name', role='b') }}\"\n")
 	writeTestSource(t, filepath.Join(root, "roles/b/defaults/main.yml"), "b_role_paths_folders_list: []\n")
-	metadata := "schema: 1\ninstances:\n  single: \"b\"\npaths:\n  location: \"{appdata}/b\"\nsidecars:\n  postgres: {}\n"
+	metadata := "schema: 1\ninstances:\n  single: \"b\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/b\"\n"
 	writeTestSource(t, filepath.Join(root, "roles/b/meta/saltbox_role.yml"), metadata)
 	report, err := References(t.Context(), Options{Root: root, Paths: []string{primary}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"b_role_paths_location": "\"{appdata}/b\"", "b_role_postgres_name": "postgres"}
+	want := map[string]string{"b_role_paths_location": "\"{appdata}/b\"", "b_name": "\"b\""}
 	for _, read := range report.References {
 		if read.State != "resolved" || len(read.Candidates) != 1 {
 			t.Fatalf("metadata read: %#v", read)

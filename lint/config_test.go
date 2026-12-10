@@ -94,7 +94,7 @@ func TestProjectConfigurationValidation(t *testing.T) {
 		{"invalid mount role", "mount_appdata: [{source: x, reason: y, roles: [A-b]}]\n", false},
 		{"repeated mount entry", "mount_appdata: [{source: '{{ a }}', reason: y}, {source: '{{a}}', reason: z}]\n", false},
 		{"mount allowances not a list", "mount_appdata: {source: x}\n", false},
-		{"nonstandard roles", "nonstandard_roles:\n  koito_migrate: \"one-off migration with legacy sidecar defaults\"\n", true},
+		{"nonstandard roles", "nonstandard_roles:\n  koito_migrate: \"one-off migration role without standard metadata\"\n", true},
 		{"nonstandard role without reason", "nonstandard_roles: {koito_migrate: ''}\n", false},
 		{"nonstandard role list", "nonstandard_roles: [koito_migrate]\n", false},
 		{"invalid nonstandard role", "nonstandard_roles: {Koito: x}\n", false},

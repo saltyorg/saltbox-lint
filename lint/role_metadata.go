@@ -37,24 +37,14 @@ type roleMeta struct {
 	multi    *Node
 	paths    *Node
 	shared   *Node
-	sidecars []roleSidecar
 	renamed  []renamedName
 }
 
-type roleSidecar struct {
-	id                     string
-	key, value             *Node
-	role                   string
-	name, folder, location *Node
-	existing, noData       bool
-}
-
 type renamedName struct {
-	key      string
-	keyNode  *Node
-	old      string
-	node     *Node
-	instance string
+	key     string
+	keyNode *Node
+	old     string
+	node    *Node
 }
 
 // ownedKey is a variable the metadata defines. Old names from renamed_from
@@ -95,52 +85,25 @@ func parseRoleMeta(s *Source) *roleMeta {
 		m.paths = paths
 		m.shared = paths.Get("shared_with")
 	}
-	if sidecars := doc.Get("sidecars"); sidecars != nil && sidecars.Kind == "mapping" {
-		for _, entry := range sidecars.Entries {
-			if entry.Key == nil || entry.Key.Kind != "string" {
-				continue
-			}
-			sidecar := roleSidecar{id: entry.Key.Value, key: entry.Key, value: entry.Value, role: entry.Key.Value}
-			if entry.Value != nil && entry.Value.Kind == "mapping" {
-				if role := entry.Value.Get("role"); role != nil && role.Kind == "string" {
-					sidecar.role = role.Value
-				}
-				sidecar.name, sidecar.folder, sidecar.location = entry.Value.Get("name"), entry.Value.Get("folder"), entry.Value.Get("location")
-				sidecar.existing = scalarIs(entry.Value.Get("shape"), "string", "existing")
-				sidecar.noData = scalarIs(entry.Value.Get("data"), "bool", "false")
-			}
-			m.sidecars = append(m.sidecars, sidecar)
-		}
-	}
 	if renamed := doc.Get("renamed_from"); renamed != nil && renamed.Kind == "mapping" {
 		for _, entry := range renamed.Entries {
 			if entry.Key == nil || entry.Key.Kind != "string" || entry.Value == nil || entry.Value.Kind != "sequence" {
 				continue
 			}
 			for _, item := range entry.Value.Items {
-				// Schema 1 lists each old name as {name, instance?}; other
-				// forms are left to role-metadata-schema.
-				name := renamedName{key: entry.Key.Value, keyNode: entry.Key, node: item}
-				if item.Kind == "mapping" {
-					if old := item.Get("name"); old != nil && old.Kind == "string" {
-						name.old, name.node = old.Value, old
-					}
-					if instance := item.Get("instance"); instance != nil && instance.Kind == "string" {
-						name.instance = instance.Value
-					}
+				// Schema 1 lists each old name as {name}. Other forms, such as
+				// the removed {name, instance}, rename nothing; they are left
+				// to role-metadata-schema.
+				if item.Kind != "mapping" || len(item.Entries) != 1 {
+					continue
 				}
-				if name.old != "" {
-					m.renamed = append(m.renamed, name)
+				if old := item.Get("name"); old != nil && old.Kind == "string" {
+					m.renamed = append(m.renamed, renamedName{key: entry.Key.Value, keyNode: entry.Key, old: old.Value, node: old})
 				}
 			}
 		}
 	}
 	return m
-}
-
-func scalarIs(n *Node, kind, value string) bool {
-	k, v := EffectiveScalar(n)
-	return k == kind && v == value
 }
 
 // ownedKeys lists the variables this metadata defines. Unsupported schema
@@ -159,8 +122,8 @@ func (m *roleMeta) ownedKeys() []ownedKey {
 	} else if m.single != nil {
 		add(r+"_name", m.single, false)
 	}
-	// Each key points at the value that sets it, or at the mapping that
-	// gives it a default.
+	// Each key points at the value that sets it, or at the paths mapping
+	// when the value is missing, which role-metadata-schema reports.
 	at := func(declared, fallback *Node) *Node {
 		if declared != nil {
 			return declared
@@ -170,19 +133,6 @@ func (m *roleMeta) ownedKeys() []ownedKey {
 	if m.paths != nil {
 		add(r+"_role_paths_folder", at(at(m.shared, m.paths.Get("folder")), m.paths), false)
 		add(r+"_role_paths_location", at(at(m.shared, m.paths.Get("location")), m.paths), false)
-	}
-	for _, sidecar := range m.sidecars {
-		prefix := r + "_role_" + sidecar.id
-		add(prefix+"_name", at(sidecar.name, sidecar.key), false)
-		if sidecar.noData {
-			continue
-		}
-		if !sidecar.existing || sidecar.folder != nil {
-			add(prefix+"_paths_folder", at(sidecar.folder, sidecar.key), false)
-		}
-		if !sidecar.existing || sidecar.location != nil {
-			add(prefix+"_paths_location", at(sidecar.location, sidecar.key), false)
-		}
 	}
 	for _, name := range m.renamed {
 		add(name.old, name.node, true)

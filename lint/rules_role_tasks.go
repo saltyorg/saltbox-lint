@@ -3,7 +3,6 @@ package lint
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -158,103 +157,6 @@ func checkRoleInstanceLoop(p *Project, s *Source) []Diagnostic {
 		}
 		if !set {
 			report(task.ModuleSpan, fmt.Sprintf("instance loop over %s does not set %s", instances, name), expected)
-		}
-	}
-	return ds
-}
-
-// sidecarSuffixes maps an included role's own keys to the sidecar key that
-// supplies each.
-func sidecarSuffixes(target *roleMeta) map[string]string {
-	suffixes := map[string]string{target.role + "_role_paths_folder": "_paths_folder", target.role + "_role_paths_location": "_paths_location"}
-	if target.multi != nil {
-		suffixes[target.role+"_instances"] = "_name"
-	} else {
-		suffixes[target.role+"_name"] = "_name"
-	}
-	return suffixes
-}
-
-func checkRoleSidecarInclude(p *Project, s *Source) []Diagnostic {
-	m := ownRoleMeta(p, s)
-	if m == nil {
-		return nil
-	}
-	catalog := projectRoleCatalog(p)
-	owned := liveOwnedKeys(m)
-	var ds []Diagnostic
-	for _, task := range TasksIn(s) {
-		if task.Module != "include_role" && task.Module != "import_role" {
-			continue
-		}
-		nameNode := task.argument("name")
-		kind, target := EffectiveScalar(nameNode)
-		if kind != "string" || target == "" || target == m.role {
-			continue
-		}
-		targetMeta := catalog.lookup(target)
-		if targetMeta == nil || targetMeta.retired {
-			continue
-		}
-		targetOwned := liveOwnedKeys(targetMeta)
-		suffixes := sidecarSuffixes(targetMeta)
-		vars, _ := taskSetEntries(task)
-		var passed []Entry
-		for _, entry := range vars {
-			if entry.Key == nil {
-				continue
-			}
-			if _, found := targetOwned[entry.Key.Value]; found && suffixes[entry.Key.Value] != "" {
-				passed = append(passed, entry)
-			}
-		}
-		if len(passed) == 0 {
-			continue
-		}
-		index := slices.IndexFunc(m.sidecars, func(sidecar roleSidecar) bool {
-			return sidecar.role == target || (sidecar.role == "" && sidecar.id == target)
-		})
-		if index < 0 {
-			names := make([]string, len(passed))
-			for i, entry := range passed {
-				names[i] = entry.Key.Value
-			}
-			ds = append(ds, Diagnostic{Path: s.Path, RuleID: "role-sidecar-include", Severity: "error", Span: nameNode.Span, Message: fmt.Sprintf("%s passes %s's %s, but %s declares no sidecar for %s", task.Module, target, strings.Join(names, ", "), m.describe(), target), Expected: fmt.Sprintf("Declare the %s sidecar under sidecars: in the role's metadata, and pass its keys through lookup('role_var', '_<id>_name', role='%s') and the matching paths lookups.", target, m.role), Related: []RelatedLocation{{Path: m.source.Path, Span: m.document.Span, Message: "the role's metadata"}}})
-			continue
-		}
-		sidecar := m.sidecars[index]
-		for _, entry := range passed {
-			if _, found := owned[m.role+"_role_"+sidecar.id+suffixes[entry.Key.Value]]; found {
-				continue
-			}
-			ds = append(ds, Diagnostic{Path: s.Path, RuleID: "role-sidecar-include", Severity: "error", Span: entry.Key.Span, Message: fmt.Sprintf("%s passes %s, but the %s sidecar in %s has no %s", task.Module, entry.Key.Value, sidecar.id, m.describe(), strings.TrimPrefix(suffixes[entry.Key.Value], "_")), Expected: "Pass only the keys the sidecar defines: a sidecar with data: false has no paths, and one with shape: \"existing\" has only the folder and location it declares.", Related: []RelatedLocation{{Path: m.source.Path, Span: sidecar.key.Span, Message: "the sidecar is declared here"}}})
-		}
-	}
-	return ds
-}
-
-func checkRoleSidecarShape(_ *Project, s *Source) []Diagnostic {
-	m := parseRoleMeta(s)
-	if m == nil || m.retired || m.version != 1 {
-		return nil
-	}
-	var ds []Diagnostic
-	for _, sidecar := range m.sidecars {
-		if sidecar.existing || sidecar.noData {
-			continue
-		}
-		for _, field := range []struct {
-			name string
-			node *Node
-			want string
-		}{{"folder", sidecar.folder, "{parent.folder}/" + sidecar.id}, {"location", sidecar.location, "{parent.location}/" + sidecar.id}} {
-			if field.node == nil {
-				continue
-			}
-			if kind, text := EffectiveScalar(field.node); kind == "string" && text == field.want {
-				continue
-			}
-			ds = append(ds, ansibleDiagnostic(s, "role-sidecar-shape", field.node.Span, fmt.Sprintf("new sidecar %s sets %s outside the standard layout %q", sidecar.id, field.name, field.want), fmt.Sprintf("Omit %s to use %q. A sidecar that kept its layout from before metadata takes shape: \"existing\" instead.", field.name, field.want)))
 		}
 	}
 	return ds

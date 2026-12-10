@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Follow Saltbox's role metadata schema 1 without sidecars:
+  - Remove `role-sidecar-include` and `role-sidecar-shape`. An included role's
+    keys stay in the including role's defaults, and passing them to the
+    include is no longer reported.
+  - `role-metadata-schema` reports `sidecars`, `{parent.*}` placeholders and
+    `renamed_from` entries with `instance:` through the schema, with a hint
+    for each removed form. `paths` needs both `folder` and `location` unless
+    it has `shared_with`, and a location starts with `{appdata}/`.
+  - `role-renamed-reference` also reports `role_var` lookups that read an old
+    name as a per-instance key: such a name is not a rename.
+
 ## 0.3.0 (2026-12-09)
 
 - Read Saltbox role metadata (`roles/<role>/meta/saltbox_role.yml` and
