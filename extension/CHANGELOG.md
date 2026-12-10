@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-10)
 
 - Follow Saltbox's role metadata schema 1 without sidecars:
   - Remove `role-sidecar-include` and `role-sidecar-shape`. An included role's
@@ -12,6 +12,7 @@
     it has `shared_with`, and a location starts with `{appdata}/`.
   - `role-renamed-reference` also reports `role_var` lookups that read an old
     name as a per-instance key: such a name is not a rename.
+- Update golang.org/x/sys to v0.51.0.
 
 ## 0.3.0 (2026-12-09)
 
