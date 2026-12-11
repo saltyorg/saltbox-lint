@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Check `announcements.yml` at the root of Saltbox and Sandbox against
+  Saltbox's announcements contract version 1 (`schema/announcements.v1.md`):
+  - `announcements-file` reports what Ansible's YAML loader refuses
+    (impossible dates, `0b_`, unknown tags, plain `<<` and `=` values,
+    duplicate keys), a root that is not a mapping, fields of the wrong type,
+    files that are not UTF-8 or exceed 1 MiB, and a `schema:` other than 1.
+  - Each message ends with the contract's problem code, such as
+    `[ANN-F010]`; SARIF results also carry it as the `code` property.
+
 ## 0.3.1 (2026-12-10)
 
 - Follow Saltbox's role metadata schema 1 without sidecars:

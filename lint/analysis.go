@@ -12,6 +12,7 @@ type analysis struct {
 	namespaceReads       map[*Source][]RoleReference
 	variableDeclarations map[string][]RelatedLocation
 	roleCatalog          *roleCatalog
+	announcements        map[*Source]*announcementsFile
 	// mountAllowUsed records the mount_appdata entries a mount matched.
 	mountAllowUsed map[int]bool
 }

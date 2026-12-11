@@ -4,6 +4,7 @@ Generated from the rule registry. Run `make rules-update` to refresh it.
 
 This reference describes the current rule registry. Registry JSON and source explanations require v0.2.0 or newer.
 
+- [announcements-file](#announcements-file)
 - [ansible-source-header](#ansible-source-header)
 - [ansible-static-import](#ansible-static-import)
 - [ansible-tag-name](#ansible-tag-name)
@@ -48,6 +49,31 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [traefik-api-contract](#traefik-api-contract)
 - [traefik-renderer-contract](#traefik-renderer-contract)
 - [variable-duplicate](#variable-duplicate)
+
+## announcements-file
+
+Keep announcements.yml readable by Ansible's loader
+
+announcements.yml at the root of Saltbox and Sandbox follows Saltbox's announcements contract version 1 (schema/announcements.v1.md). It is one YAML document Ansible's loader accepts: UTF-8 text of at most 1 MiB, no duplicate keys anywhere, only the YAML types' tags, !unsafe and !vault, and plain values YAML 1.1 can construct, so impossible dates, 0b_, << and = are quoted. Its root is a mapping, announcements: a list of mappings, each text field a scalar, migration a mapping and migration.required a bool. schema: is absent, null or the plain integer 1. Each message ends with the contract's code, ANN-F001 to ANN-F005, ANN-F010 or ANN-F011, which SARIF also gives as the result property code. A file the loader refuses gets no entry or condition checks; an unsupported schema: stops only the condition checks.
+
+Source kinds: announcements. Scope: file. Automatic fix: false.
+
+Expected example:
+
+```yaml
+schema: 1
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+```
+
+Violation example:
+
+```yaml
+schema: 2
+announcements: []
+```
 
 ## ansible-source-header
 
@@ -510,7 +536,7 @@ Keep lint allowances exact and local
 
 Use # saltbox-lint allow cmd-shell on a Docker healthcheck test key that needs shell execution, or # saltbox-lint ignore RULE_ID after YAML code on the primary finding line. An inline ignore suppresses only the named rule on that physical line, or on every line of a multi-line flow scalar or flow collection it directly follows, never YAML syntax or lint-directive validation. Unknown, malformed and misplaced directives fail, as do ignores that suppress no finding; unnecessary cmd-shell allowances fail. Quoted and block scalar contents are not comments.
 
-Source kinds: defaults, generic, handlers, inventory, playbook, retired-role, role-metadata, tasks, vars. Scope: file. Automatic fix: false.
+Source kinds: announcements, defaults, generic, handlers, inventory, playbook, retired-role, role-metadata, tasks, vars. Scope: file. Automatic fix: false.
 
 Expected example:
 

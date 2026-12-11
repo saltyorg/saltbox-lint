@@ -39,6 +39,11 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 	if s.Kind == Template {
 		return s, nil
 	}
+	announcements := s.Kind == Announcements
+	if announcements && len(data) > announcementsMaxBytes {
+		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementUnreadable, "the file is larger than 1 MiB", sourceFirstSpan(s))}
+		return s, slices.Clone(s.parseDiagnostics)
+	}
 	// The lexer can accept forbidden bytes in comments. Reject literal encoding
 	// errors before lexing so malformed YAML can never authorize source edits.
 	// Escaped control characters remain ordinary valid scalar syntax.
@@ -52,6 +57,13 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		}
 		if message != "" {
 			s.parseDiagnostics = []Diagnostic{{Path: s.Path, RuleID: "yaml-syntax", Severity: "error", Message: message, Span: Span{offset, offset + size}}}
+			if announcements {
+				code := announcementYAMLSyntax
+				if size == 1 && r == utf8.RuneError {
+					code = announcementUnreadable
+				}
+				s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, code, message, Span{offset, offset + size})}
+			}
 			return s, slices.Clone(s.parseDiagnostics)
 		}
 		offset += size
@@ -77,7 +89,13 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 	}
 	var file *ast.File
 	if err == nil {
-		file, err = parser.Parse(tokens, parser.ParseComments)
+		options := []parser.Option{}
+		if announcements {
+			// Duplicate keys are the announcements contract's own problem,
+			// reported with their YAML paths after the file parses.
+			options = append(options, parser.AllowDuplicateMapKey())
+		}
+		file, err = parser.Parse(tokens, parser.ParseComments, options...)
 	}
 	if err == nil {
 		for _, doc := range file.Docs {
@@ -106,6 +124,18 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		}
 		s.Documents = nil
 		s.parseDiagnostics = []Diagnostic{{Path: s.Path, RuleID: "yaml-syntax", Severity: "error", Message: err.Error(), Span: span}}
+		if announcements {
+			message := err.Error()
+			var described interface{ GetMessage() string }
+			if errors.As(err, &described) {
+				message = described.GetMessage()
+			}
+			s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: "+message, span)}
+		}
+	} else if announcements && len(s.Documents) > 1 {
+		// Ansible's loader reads one document per file.
+		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: a second document (Ansible reads one document per file)", s.Documents[1].Span)}
+		s.Documents = nil
 	}
 	if s.Kind == Generic && !strings.Contains(s.Path, "/") && rootPlaybook(s.Documents) {
 		s.Kind = Playbook
@@ -190,6 +220,8 @@ func classify(filename string) (Kind, string, string) {
 		}
 	}
 	switch filename {
+	case announcementsPath:
+		return Announcements, "", ""
 	case "inventory.yml", "inventory.yaml":
 		return Inventory, "", ""
 	case "saltbox.yml", "saltbox.yaml", "sandbox.yml", "sandbox.yaml":

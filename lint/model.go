@@ -57,6 +57,9 @@ const (
 	// roles_retired/<role>.yml, the metadata of a removed role.
 	RoleMetadata Kind = "role-metadata"
 	RetiredRole  Kind = "retired-role"
+	// Announcements is announcements.yml at the root of a Saltbox or Sandbox
+	// checkout, read as Saltbox's announcements contract describes it.
+	Announcements Kind = "announcements"
 )
 
 type Source struct {
@@ -123,10 +126,14 @@ type Preview struct {
 type Diagnostic struct {
 	fixDecision                               *FixDecision
 	Path, RuleID, Severity, Message, Expected string
-	Span                                      Span
-	Related                                   []RelatedLocation
-	Preview                                   *Preview
-	Fix                                       *Fix
+	// Code is a contract's stable problem code, such as ANN-C040, for rules
+	// that check a contract with codes of its own. It is left out of the
+	// diagnostic's JSON when empty, which keeps every other rule's unchanged.
+	Code    string `json:",omitempty"`
+	Span    Span
+	Related []RelatedLocation
+	Preview *Preview
+	Fix     *Fix
 }
 type Rule struct {
 	structural                                        *structuralFixProvider

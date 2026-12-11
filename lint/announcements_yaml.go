@@ -1,0 +1,518 @@
+package lint
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Announcement files are read as Ansible's YAML loader reads them: PyYAML's
+// SafeLoader with YAML 1.1 implicit types, plus Ansible's !unsafe and !vault
+// (Saltbox's schema/announcements.v1.md, "Reading the file"). The source
+// parser supplies the syntax tree; this file decides what the loader would
+// construct from it. The rules follow PyYAML's resolver.py and
+// constructor.py and ansible-core's constructor, as sb's port of them
+// (sb-rust crates/cli-core/src/config/yaml/construct.rs) reads them.
+
+const yamlCoreTag = "tag:yaml.org,2002:"
+
+// yaml11Implicit are PyYAML's implicit resolvers in resolver.py's order; the
+// first that matches gives a plain scalar its type.
+var yaml11Implicit = []struct {
+	name    string
+	pattern *regexp.Regexp
+}{
+	{"bool", regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$`)},
+	{"float", regexp.MustCompile(`^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$`)},
+	{"int", regexp.MustCompile(`^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$`)},
+	{"merge", regexp.MustCompile(`^(?:<<)$`)},
+	{"null", regexp.MustCompile(`^(?:~|null|Null|NULL|)$`)},
+	{"timestamp", regexp.MustCompile(`^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$`)},
+	{"value", regexp.MustCompile(`^(?:=)$`)},
+}
+
+// yaml11ImplicitType is the core type YAML 1.1 gives a plain scalar, or "str".
+// Python's $ also matches before a final line break, so a text ending in one
+// resolves as without it, unless nothing is left: PyYAML picks resolvers by
+// the first character, and a lone line break has none.
+func yaml11ImplicitType(text string) string {
+	line, trimmed := strings.CutSuffix(text, "\n")
+	for _, resolver := range yaml11Implicit {
+		if resolver.pattern.MatchString(text) || trimmed && line != "" && resolver.pattern.MatchString(line) {
+			return resolver.name
+		}
+	}
+	return "str"
+}
+
+// yamlTag is a node's tag as the loader resolves it: the core prefix for !!
+// and verbatim core tags, other tags as written. Tags with other handles are
+// kept as written, which no constructor matches.
+func yamlTag(n *Node) string {
+	tag := n.Tag
+	switch {
+	case strings.HasPrefix(tag, "!!"):
+		return yamlCoreTag + tag[2:]
+	case strings.HasPrefix(tag, "!<") && strings.HasSuffix(tag, ">"):
+		return tag[2 : len(tag)-1]
+	}
+	return tag
+}
+
+// yamlConstructed are the tags Ansible's loader constructs (PyYAML's
+// SafeConstructor and ansible-core's constructor). A non-specific ! resolves
+// as if untagged.
+var yamlConstructed = map[string]string{
+	yamlCoreTag + "binary":         "scalar",
+	yamlCoreTag + "bool":           "scalar",
+	yamlCoreTag + "float":          "scalar",
+	yamlCoreTag + "int":            "scalar",
+	yamlCoreTag + "null":           "scalar",
+	yamlCoreTag + "python/unicode": "scalar",
+	yamlCoreTag + "str":            "scalar",
+	yamlCoreTag + "timestamp":      "scalar",
+	yamlCoreTag + "omap":           "sequence",
+	yamlCoreTag + "pairs":          "sequence",
+	yamlCoreTag + "seq":            "sequence",
+	yamlCoreTag + "map":            "mapping",
+	yamlCoreTag + "python/dict":    "mapping",
+	yamlCoreTag + "set":            "mapping",
+	"!unsafe":                      "",
+	"!vault":                       "",
+	"!vault-encrypted":             "",
+}
+
+// yamlNodeKind is a node's YAML kind: scalar, sequence, mapping or alias.
+func yamlNodeKind(n *Node) string {
+	switch n.Kind {
+	case "mapping", "sequence", "alias":
+		return n.Kind
+	}
+	return "scalar"
+}
+
+// yamlRefusal is why the loader would not construct a node: a syntax-like
+// refusal (ANN-F001: no constructor) or a value that doesn't fit its type
+// (ANN-F004).
+type yamlRefusal struct {
+	code, message string
+	node          *Node
+}
+
+// yamlScalarOutcome is what the loader makes of a scalar.
+type yamlScalarOutcome int
+
+const (
+	yamlTaken yamlScalarOutcome = iota
+	yamlMergeKey
+	yamlRefused
+)
+
+// yamlScalar decides a scalar's construction. A plain untagged scalar, and one
+// tagged !, !unsafe or !vault in any style, is resolved as YAML 1.1 resolves
+// it; !vault then needs a string. A core tag's constructor must take the
+// text. flattenedKey is a key of a mapping construct_mapping builds, whose
+// flatten_mapping reads a << key as a merge key and a = key as text.
+func yamlScalar(tag string, plain bool, text string, flattenedKey bool) (yamlScalarOutcome, string, string) {
+	keysRead, vault := false, ""
+	switch {
+	case tag == "" && plain:
+		keysRead = true
+	case tag == "":
+		return yamlTaken, "", ""
+	case tag == "!":
+		keysRead = true
+	case tag == "!unsafe":
+	case tag == "!vault" || tag == "!vault-encrypted":
+		vault = tag
+	default:
+		name, core := strings.CutPrefix(tag, yamlCoreTag)
+		if !core {
+			return yamlTaken, "", ""
+		}
+		switch want := yamlConstructed[tag]; {
+		case want == "scalar" && !yamlScalarFits(name, text):
+			return yamlRefused, announcementFieldType, "a value that doesn't fit its tag `!!" + name + "` (Ansible's YAML loader refuses it)"
+		case want != "" && want != "scalar":
+			return yamlRefused, announcementFieldType, "a scalar tagged `!!" + name + "`, which Ansible's YAML loader reads only on a " + want
+		}
+		return yamlTaken, "", ""
+	}
+	implicit := yaml11ImplicitType(text)
+	switch {
+	case implicit == "merge" && keysRead && flattenedKey:
+		return yamlMergeKey, "", ""
+	case implicit == "value" && keysRead && flattenedKey:
+		return yamlTaken, "", ""
+	case implicit == "merge" || implicit == "value":
+		written := map[string]string{"merge": "<<", "value": "="}[implicit]
+		return yamlRefused, announcementYAMLSyntax, "a `" + written + "` value is YAML 1.1's " + implicit + " tag, which Ansible's YAML loader has no constructor for (quote it, untagged or tagged `!!str`)"
+	case implicit != "str" && !yamlScalarFits(implicit, text):
+		return yamlRefused, announcementFieldType, "a value YAML 1.1 reads as `!!" + implicit + "` that doesn't fit it (Ansible's YAML loader refuses it; quote it, untagged or tagged `!!str`, to keep it text)"
+	case implicit != "str" && vault != "":
+		return yamlRefused, announcementFieldType, "a `" + vault + "` value YAML 1.1 reads as `!!" + implicit + "`, not a string (Ansible's YAML loader refuses it)"
+	}
+	return yamlTaken, "", ""
+}
+
+// yamlScalarFits reports whether the constructor of a core scalar type takes
+// text: construct_yaml_bool, _int, _float, _timestamp and _binary; str, null
+// and python/unicode take any text.
+func yamlScalarFits(name, text string) bool {
+	switch name {
+	case "bool":
+		switch strings.ToLower(text) {
+		case "yes", "no", "true", "false", "on", "off":
+			return true
+		}
+		return false
+	case "int":
+		return pythonYAMLInt(text)
+	case "float":
+		return pythonYAMLFloat(text)
+	case "timestamp":
+		return pythonYAMLTimestamp(text)
+	case "binary":
+		return pythonBase64(text)
+	}
+	return true
+}
+
+func withoutSign(text string) string {
+	if strings.HasPrefix(text, "-") || strings.HasPrefix(text, "+") {
+		return text[1:]
+	}
+	return text
+}
+
+// pythonYAMLInt is construct_yaml_int: underscores dropped, one sign, then 0,
+// 0b, 0x, a leading 0 (octal), sexagesimal parts, or decimal, each read by
+// Python's int().
+func pythonYAMLInt(text string) bool {
+	value := withoutSign(strings.ReplaceAll(text, "_", ""))
+	switch {
+	case value == "0":
+		return true
+	case strings.HasPrefix(value, "0b"):
+		return pythonInt(value[2:], 2)
+	case strings.HasPrefix(value, "0x"):
+		return pythonInt(value[2:], 16)
+	case strings.HasPrefix(value, "0"):
+		return pythonInt(value, 8)
+	case strings.Contains(value, ":"):
+		for part := range strings.SplitSeq(value, ":") {
+			if !pythonInt(part, 10) {
+				return false
+			}
+		}
+		return true
+	}
+	return pythonInt(value, 10)
+}
+
+// pythonInt is Python's int(text, base) on ASCII digits: white space around,
+// a sign, the base's own prefix for 2, 8 and 16, then at least one digit.
+func pythonInt(text string, base int) bool {
+	text = withoutSign(strings.TrimSpace(text))
+	prefixes := map[int]string{2: "0b", 8: "0o", 16: "0x"}
+	if prefix, ok := prefixes[base]; ok && len(text) >= 2 && strings.EqualFold(text[:2], prefix) {
+		text = text[2:]
+	}
+	if text == "" {
+		return false
+	}
+	for _, c := range text {
+		if c > 0x7f {
+			return false
+		}
+		digit, err := strconv.ParseInt(string(c), 36, 8)
+		if err != nil || int(digit) >= base {
+			return false
+		}
+	}
+	return true
+}
+
+var pythonFloatText = regexp.MustCompile(`^[-+]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[-+]?[0-9]+)?|inf|infinity|nan)$`)
+
+// pythonYAMLFloat is construct_yaml_float: underscores dropped, lower case, one
+// sign, then .inf, .nan, sexagesimal parts, or what Python's float() reads.
+func pythonYAMLFloat(text string) bool {
+	value := withoutSign(strings.ToLower(strings.ReplaceAll(text, "_", "")))
+	if value == ".inf" || value == ".nan" {
+		return true
+	}
+	for part := range strings.SplitSeq(value, ":") {
+		if !pythonFloatText.MatchString(strings.TrimSpace(part)) {
+			return false
+		}
+	}
+	return true
+}
+
+var pythonTimestamp = regexp.MustCompile(`^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:(?:[Tt]|[ \t]+)([0-9]{1,2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+]([0-9]{1,2})(?::([0-9]{2}))?))?)?$`)
+
+// pythonYAMLTimestamp is construct_yaml_timestamp: PyYAML's pattern matches
+// and Python's date, time and timezone take the parts: a real date from year
+// 1, a time within the day, an offset under 24 hours.
+func pythonYAMLTimestamp(text string) bool {
+	text = strings.TrimSuffix(text, "\n")
+	parts := pythonTimestamp.FindStringSubmatch(text)
+	if parts == nil {
+		return false
+	}
+	number := func(i int) int {
+		value, _ := strconv.Atoi(parts[i])
+		return value
+	}
+	year, month, day := number(1), number(2), number(3)
+	if year == 0 || !realDate(year, month, day) {
+		return false
+	}
+	if parts[4] != "" && (number(4) > 23 || number(5) > 59 || number(6) > 59) {
+		return false
+	}
+	return parts[7] == "" || number(7)*60+number(8) < 24*60
+}
+
+// realDate reports whether a year, month and day name a calendar date.
+func realDate(year, month, day int) bool {
+	if month < 1 || month > 12 || day < 1 {
+		return false
+	}
+	date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	return date.Year() == year && int(date.Month()) == month && date.Day() == day
+}
+
+// pythonBase64 is construct_yaml_binary's base64.decodebytes: ASCII text whose
+// data characters, others skipped, leave no single one over a group of four,
+// and two or three only with enough = after the last of them.
+func pythonBase64(text string) bool {
+	data := func(c byte) bool {
+		return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/'
+	}
+	count, padding := 0, 0
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c > 0x7f {
+			return false
+		}
+		if data(c) {
+			count++
+			padding = 0
+		} else if c == '=' {
+			padding++
+		}
+	}
+	switch left := count % 4; left {
+	case 0:
+		return true
+	case 1:
+		return false
+	default:
+		return left+padding >= 4
+	}
+}
+
+// yamlWants is what a node's place asks of it: a merge key's value is a
+// mapping or a list of mappings, each item of that list a mapping, and each
+// item of an !!omap or !!pairs a mapping of one key.
+type yamlWants int
+
+const (
+	yamlAnything yamlWants = iota
+	yamlMergeValue
+	yamlMergeItem
+	yamlOneKey
+)
+
+// yamlConstruction walks a document in order and keeps the first node the
+// loader would refuse, as PyYAML stops at the first error.
+type yamlConstruction struct {
+	anchors map[*Node]*Node
+	refused *yamlRefusal
+}
+
+// yamlAnchors maps each alias node to the node its anchor names, in document
+// order. PyYAML's composer refuses an anchor defined twice and an alias to an
+// anchor not yet defined.
+func yamlAnchors(root *Node) (map[*Node]*Node, *yamlRefusal) {
+	defined := map[string]*Node{}
+	aliases := map[*Node]*Node{}
+	var refusal *yamlRefusal
+	var walk func(*Node)
+	walk = func(n *Node) {
+		if n == nil || refusal != nil {
+			return
+		}
+		if n.Anchor != "" {
+			if _, twice := defined[n.Anchor]; twice {
+				refusal = &yamlRefusal{announcementYAMLSyntax, "the anchor `&" + n.Anchor + "` is defined twice (Ansible's YAML loader refuses it)", n}
+				return
+			}
+			// The composer registers an anchor before composing what it holds.
+			defined[n.Anchor] = n
+		}
+		if n.Kind == "alias" {
+			target := defined[n.Value]
+			if target == nil {
+				refusal = &yamlRefusal{announcementYAMLSyntax, "the alias `*" + n.Value + "` names no anchor before it", n}
+				return
+			}
+			aliases[n] = target
+			return
+		}
+		for _, entry := range n.Entries {
+			walk(entry.Key)
+			walk(entry.Value)
+		}
+		for _, item := range n.Items {
+			walk(item)
+		}
+	}
+	walk(root)
+	return aliases, refusal
+}
+
+// deref follows an alias to its anchored node.
+func (c *yamlConstruction) deref(n *Node) *Node {
+	if n != nil && n.Kind == "alias" {
+		return c.anchors[n]
+	}
+	return n
+}
+
+func (c *yamlConstruction) refuse(code, message string, n *Node) {
+	if c.refused == nil {
+		c.refused = &yamlRefusal{code, message, n}
+	}
+}
+
+// wanted checks a node against what its place asks of it.
+func (c *yamlConstruction) wanted(n *Node, wants yamlWants, tag string) {
+	target := c.deref(n)
+	if target == nil {
+		return
+	}
+	shape := "a scalar"
+	switch target.Kind {
+	case "mapping":
+		shape = "a mapping of " + strconv.Itoa(len(target.Entries)) + " keys"
+	case "sequence":
+		shape = "a sequence"
+	}
+	switch wants {
+	case yamlMergeValue:
+		switch target.Kind {
+		case "mapping":
+		case "sequence":
+			// PyYAML's flatten_mapping refuses the list's first item that
+			// isn't a mapping, at that item, whether written here or aliased.
+			for _, item := range target.Items {
+				c.wanted(item, yamlMergeItem, tag)
+			}
+		default:
+			c.refuse(announcementFieldType, "a merge key (`<<`) takes a mapping or a list of mappings, not "+shape+" (Ansible's YAML loader refuses it)", n)
+		}
+	case yamlMergeItem:
+		if target.Kind != "mapping" {
+			c.refuse(announcementFieldType, "a merge key's (`<<`) list holds only mappings (Ansible's YAML loader refuses it)", n)
+		}
+	case yamlOneKey:
+		if target.Kind != "mapping" || len(target.Entries) != 1 {
+			c.refuse(announcementFieldType, "an item of `"+tag+"` is a mapping of one key, not "+shape+" (Ansible's YAML loader refuses it)", n)
+		}
+	}
+}
+
+// node checks n and what it holds. asKey and flattened describe its place: a
+// key of a mapping construct_mapping builds. It reports whether n is a merge
+// key, whose value is then a merge value.
+func (c *yamlConstruction) node(n *Node, wants yamlWants, oneKeyTag string, asKey, flattened bool) bool {
+	if n == nil || c.refused != nil {
+		return false
+	}
+	c.wanted(n, wants, oneKeyTag)
+	if c.refused != nil || n.Kind == "alias" {
+		return false
+	}
+	merge := false
+	// A merge key's value, an item of its list and an !!omap or !!pairs item
+	// are never constructed by their own tag.
+	if wants == yamlAnything {
+		tag := yamlTag(n)
+		kind := yamlNodeKind(n)
+		want, known := yamlConstructed[tag]
+		switch {
+		case tag != "" && tag != "!" && !known:
+			c.refuse(announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for (it takes the YAML types' tags, !unsafe and !vault)", n)
+		case kind != "scalar" && (tag == "!vault" || tag == "!vault-encrypted"):
+			c.refuse(announcementFieldType, "a "+kind+" tagged `"+tag+"`, which Ansible's YAML loader reads only on a scalar", n)
+		case kind != "scalar" && want != "" && want != kind:
+			c.refuse(announcementFieldType, "a "+kind+" tagged `!!"+strings.TrimPrefix(tag, yamlCoreTag)+"`, which Ansible's YAML loader reads only on a "+want, n)
+		case kind == "scalar":
+			outcome, code, message := yamlScalar(tag, n.Style == "plain", n.Value, asKey && flattened)
+			switch outcome {
+			case yamlRefused:
+				c.refuse(code, message, n)
+			case yamlMergeKey:
+				merge = true
+			}
+		}
+	}
+	switch n.Kind {
+	case "mapping":
+		own := wants != yamlOneKey
+		for _, entry := range n.Entries {
+			isMerge := c.node(entry.Key, yamlAnything, "", true, own)
+			valueWants := yamlAnything
+			if isMerge {
+				valueWants = yamlMergeValue
+			}
+			c.node(entry.Value, valueWants, "", false, false)
+		}
+	case "sequence":
+		items, itemTag := yamlAnything, ""
+		switch tag := yamlTag(n); {
+		case wants == yamlMergeValue:
+			items = yamlMergeItem
+		case tag == yamlCoreTag+"omap" || tag == yamlCoreTag+"pairs":
+			items, itemTag = yamlOneKey, "!!"+strings.TrimPrefix(tag, yamlCoreTag)
+		}
+		for _, item := range n.Items {
+			c.node(item, items, itemTag, false, false)
+		}
+	}
+	return merge
+}
+
+// yamlConstructRefusal is the first node of a document the loader would
+// refuse, or nil.
+func yamlConstructRefusal(root *Node) (map[*Node]*Node, *yamlRefusal) {
+	anchors, refusal := yamlAnchors(root)
+	if refusal != nil {
+		return anchors, refusal
+	}
+	c := &yamlConstruction{anchors: anchors}
+	c.node(root, yamlAnything, "", false, false)
+	return anchors, c.refused
+}
+
+// yaml11Value is a scalar's type and text as the loader reads it: str, bool,
+// int, float, null, timestamp or binary. Quoted and block scalars are strings
+// unless tagged; ! resolves in any style; !unsafe and !vault are text.
+func yaml11Value(n *Node) (string, string) {
+	tag := yamlTag(n)
+	switch {
+	case tag == "" && n.Style == "plain", tag == "!":
+		return yaml11ImplicitType(n.Value), n.Value
+	case tag == "", tag == "!unsafe", tag == "!vault", tag == "!vault-encrypted":
+		return "str", n.Value
+	}
+	name := strings.TrimPrefix(tag, yamlCoreTag)
+	if name == "python/unicode" {
+		name = "str"
+	}
+	return name, n.Value
+}

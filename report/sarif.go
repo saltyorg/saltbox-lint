@@ -62,6 +62,7 @@ type sarifResult struct {
 	Locations           []sarifLocation   `json:"locations"`
 	RelatedLocations    []sarifLocation   `json:"relatedLocations,omitempty"`
 	PartialFingerprints map[string]string `json:"partialFingerprints"`
+	Properties          map[string]string `json:"properties,omitempty"`
 }
 type sarifRun struct {
 	Tool struct {
@@ -108,6 +109,10 @@ func sarifReport(w io.Writer, p *lint.Project, ds []Diagnostic, version string) 
 			message += "\n" + d.Expected
 		}
 		result := sarifResult{RuleID: d.RuleID, RuleIndex: indices[d.RuleID], Level: d.Severity, Message: sarifMessage{message}, Locations: []sarifLocation{sarifSourceLocation(p, d.Location)}, PartialFingerprints: map[string]string{sarifFingerprintVersion: sarifFingerprint(p, d)}}
+		if d.code != "" {
+			// A contract's stable problem code, such as ANN-C040.
+			result.Properties = map[string]string{"code": d.code}
+		}
 		for i, related := range d.Related {
 			loc := sarifSourceLocation(p, related.Location)
 			loc.ID = i + 1

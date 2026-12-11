@@ -87,10 +87,17 @@ func sarifGoldenCases(t *testing.T) map[string]struct {
 	unicode, _ := lint.Parse(unusual, []byte("v: '😀x'\r\nnext: true\r\n"))
 	unicodeProject := &lint.Project{Root: p.Root, Sources: map[string]*lint.Source{unusual: unicode, "broken.yml": source}}
 	unicodeDiagnostics := []lint.Diagnostic{{Path: unusual, RuleID: "jinja-layout", Severity: "warning", Message: "multiline finding", Expected: "Use the expected layout.", Span: lint.Span{Start: 8, End: 16}, Related: []lint.RelatedLocation{{Path: "broken.yml", Span: lint.Span{Start: 0, End: 1}, Message: "related source"}}}, {Path: unusual, RuleID: "yaml-syntax", Severity: "error", Message: "second rule", Span: lint.Span{Start: 8, End: 8}}}
+	// A contract's problem code is the result's code property.
+	announcements, _ := lint.Parse("announcements.yml", []byte("schema: 2\nannouncements: []\n"))
+	announcementsProject := &lint.Project{Root: p.Root, Sources: map[string]*lint.Source{announcements.Path: announcements}, Selected: map[string]bool{announcements.Path: true}}
+	announcementsDiagnostics := lint.Analyze(announcementsProject, lint.Rules())
+	if len(announcementsDiagnostics) != 1 || announcementsDiagnostics[0].Code != "ANN-F010" {
+		t.Fatalf("announcements golden needs one ANN-F010: %+v", announcementsDiagnostics)
+	}
 	return map[string]struct {
 		p  *lint.Project
 		ds []lint.Diagnostic
-	}{"clean": {p, nil}, "primary-related": {p, ds}, "parse": {parseProject, parse}, "shared-fix-preview": {shared, sharedDiagnostics}, "unicode-crlf-paths": {unicodeProject, unicodeDiagnostics}}
+	}{"announcements-code": {announcementsProject, announcementsDiagnostics}, "clean": {p, nil}, "primary-related": {p, ds}, "parse": {parseProject, parse}, "shared-fix-preview": {shared, sharedDiagnostics}, "unicode-crlf-paths": {unicodeProject, unicodeDiagnostics}}
 }
 
 func TestSARIFGoldensAndSchema(t *testing.T) {

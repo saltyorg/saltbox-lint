@@ -10,6 +10,19 @@
           "informationUri": "https://github.com/saltyorg/saltbox-lint",
           "rules": [
             {
+              "id": "announcements-file",
+              "shortDescription": {
+                "text": "Keep announcements.yml readable by Ansible's loader"
+              },
+              "fullDescription": {
+                "text": "announcements.yml at the root of Saltbox and Sandbox follows Saltbox's announcements contract version 1 (schema/announcements.v1.md). It is one YAML document Ansible's loader accepts: UTF-8 text of at most 1 MiB, no duplicate keys anywhere, only the YAML types' tags, !unsafe and !vault, and plain values YAML 1.1 can construct, so impossible dates, 0b_, \u003c\u003c and = are quoted. Its root is a mapping, announcements: a list of mappings, each text field a scalar, migration a mapping and migration.required a bool. schema: is absent, null or the plain integer 1. Each message ends with the contract's code, ANN-F001 to ANN-F005, ANN-F010 or ANN-F011, which SARIF also gives as the result property code. A file the loader refuses gets no entry or condition checks; an unsupported schema: stops only the condition checks."
+              },
+              "help": {
+                "text": "announcements.yml at the root of Saltbox and Sandbox follows Saltbox's announcements contract version 1 (schema/announcements.v1.md). It is one YAML document Ansible's loader accepts: UTF-8 text of at most 1 MiB, no duplicate keys anywhere, only the YAML types' tags, !unsafe and !vault, and plain values YAML 1.1 can construct, so impossible dates, 0b_, \u003c\u003c and = are quoted. Its root is a mapping, announcements: a list of mappings, each text field a scalar, migration a mapping and migration.required a bool. schema: is absent, null or the plain integer 1. Each message ends with the contract's code, ANN-F001 to ANN-F005, ANN-F010 or ANN-F011, which SARIF also gives as the result property code. A file the loader refuses gets no entry or condition checks; an unsupported schema: stops only the condition checks.\n\nValid example:\nschema: 1\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: \"Text.\"\n\n\nInvalid example:\nschema: 2\nannouncements: []\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#announcements-file"
+            },
+            {
               "id": "ansible-source-header",
               "shortDescription": {
                 "text": "Keep ordered role source headers"
@@ -614,7 +627,7 @@
       "results": [
         {
           "ruleId": "jinja-layout",
-          "ruleIndex": 18,
+          "ruleIndex": 19,
           "level": "warning",
           "message": {
             "text": "multiline finding\nUse the expected layout."
@@ -661,7 +674,7 @@
         },
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 44,
+          "ruleIndex": 45,
           "level": "error",
           "message": {
             "text": "second rule"

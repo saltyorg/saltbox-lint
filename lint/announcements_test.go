@@ -1,0 +1,262 @@
+package lint
+
+import (
+	"strings"
+	"testing"
+)
+
+// The YAML 1.1 tables below are PyYAML 6.0's and ansible-core's answers, as
+// sb's port of them records them (sb-rust construct.rs tests).
+
+func TestYAML11ImplicitTypes(t *testing.T) {
+	for text, want := range map[string]string{
+		"yes": "bool", "OFF": "bool", "1.5": "float", "1:30.5": "float", ".inf": "float", "1._": "float",
+		"0755": "int", "0b_": "int", "0x_": "int", "1:30": "int", "<<": "merge", "~": "null", "": "null",
+		"2027-02-30": "timestamp", "2027-1-1 1:02:03": "timestamp", "=": "value", "=\n": "value", "5\n": "int",
+		"y": "str", "1e3": "str", "0o17": "str", "08": "str", "2027-1-1": "str", "1:60": "str", "==": "str",
+		"<<<": "str", "=\n\n": "str", "\n": "str", "\n\n": "str", " \n": "str", "x": "str",
+	} {
+		if got := yaml11ImplicitType(text); got != want {
+			t.Errorf("%q resolves to %s, want %s", text, got, want)
+		}
+	}
+}
+
+func TestYAMLScalarConstruction(t *testing.T) {
+	core := func(name string) string { return yamlCoreTag + name }
+	for _, refused := range [][2]string{
+		{"int", "abc"}, {"int", "08"}, {"int", ""}, {"int", "0x"}, {"int", "-"}, {"int", "1:x"}, {"int", "\u0663"},
+		{"float", "x"}, {"float", ""}, {"float", "1:x"}, {"float", "\u0663"},
+		{"bool", "maybe"}, {"bool", ""}, {"bool", "y"},
+		{"timestamp", "x"}, {"timestamp", "2027-02-30"}, {"timestamp", "2027-04-31"}, {"timestamp", "2027-02-29"},
+		{"timestamp", "1900-02-29"}, {"timestamp", "2027-13-01"}, {"timestamp", "0000-01-01"},
+		{"timestamp", "2027-01-01 24:00:00"}, {"timestamp", "2027-01-01 23:60:00"}, {"timestamp", "2027-01-01 23:00:60"},
+		{"timestamp", "2027-01-01 23:00"}, {"timestamp", "2027-01-01T01:02:03+24"}, {"timestamp", "2027-01-01T01:02:03+23:60"},
+		{"binary", "a"}, {"binary", "aGk"}, {"binary", "aG=k"}, {"binary", "=aGk"}, {"binary", "aG="}, {"binary", "aG\u00e9="},
+	} {
+		if outcome, code, _ := yamlScalar(core(refused[0]), false, refused[1], false); outcome != yamlRefused || code != announcementFieldType {
+			t.Errorf("!!%s %q is constructed", refused[0], refused[1])
+		}
+	}
+	for _, taken := range [][2]string{
+		{"int", "0"}, {"int", "-0"}, {"int", "0o17"}, {"int", " 5 "}, {"int", "1:30"}, {"int", "-0b101"}, {"int", "0b0b1"},
+		{"int", "--5"}, {"int", "1_000"}, {"int", "0x_1F"}, {"int", "0x0X1f"}, {"int", "017"},
+		{"float", "1e3"}, {"float", "inf"}, {"float", "-.INF"}, {"float", ".NaN"}, {"float", "1_0.5"}, {"float", "1:30.5"}, {"float", " 2 "},
+		{"bool", "YeS"}, {"bool", "off"}, {"null", "x"}, {"str", "5"}, {"str", ""}, {"python/unicode", "x"},
+		{"timestamp", "2028-02-29"}, {"timestamp", "2027-02-28"}, {"timestamp", "2000-02-29"}, {"timestamp", "2027-1-2 3:04:05"},
+		{"timestamp", "2027-01-01 23:59:59.5 -05:30"}, {"timestamp", "2027-01-01T01:02:03Z"}, {"timestamp", "2027-01-01T01:02:03+23:59"},
+		{"timestamp", "2027-01-01\n"},
+		{"binary", "aGk="}, {"binary", "ab+/"}, {"binary", "aGk=x"}, {"binary", "@@@"}, {"binary", ""}, {"binary", "aG=k="},
+		{"binary", "aG=\n="}, {"binary", "aG==aG=="},
+	} {
+		if outcome, _, message := yamlScalar(core(taken[0]), false, taken[1], false); outcome != yamlTaken {
+			t.Errorf("!!%s %q is refused: %s", taken[0], taken[1], message)
+		}
+	}
+	// A plain value is constructed as its YAML 1.1 type: an impossible date
+	// or 0b_ don't fit it; = and << have no constructor, but a key of a
+	// mapping construct_mapping builds reads them as text and a merge key.
+	for _, text := range []string{"2027-02-30", "2027-02-29", "2027-04-31", "2027-13-01", "0000-01-01", "2027-01-01 24:00:00", "2027-01-01T01:02:03+24", "2027-2-30 1:02:03", "0b_", "0x_", "-0b_", "+0x__"} {
+		if outcome, code, _ := yamlScalar("", true, text, false); outcome != yamlRefused || code != announcementFieldType {
+			t.Errorf("plain %q is constructed", text)
+		}
+	}
+	for _, text := range []string{"2028-02-29", "2027-01-01", "2027-01-01T01:02:03+23:59", "2027-01-01 01:02:03.5 Z", "2027-1-1", "0_", "0b1_", "1._", "1_.e+5", "0:0.", "08", "yes", "", "=x"} {
+		if outcome, _, message := yamlScalar("", true, text, false); outcome != yamlTaken {
+			t.Errorf("plain %q is refused: %s", text, message)
+		}
+	}
+	for _, text := range []string{"=", "<<"} {
+		if outcome, code, _ := yamlScalar("", true, text, false); outcome != yamlRefused || code != announcementYAMLSyntax {
+			t.Errorf("plain %q value is not refused as syntax", text)
+		}
+		for _, tag := range []string{"!", "!unsafe", "!vault", "!vault-encrypted"} {
+			if outcome, code, _ := yamlScalar(tag, false, text, false); outcome != yamlRefused || code != announcementYAMLSyntax {
+				t.Errorf("%s %q is not refused as syntax", tag, text)
+			}
+		}
+	}
+	if outcome, _, _ := yamlScalar("", true, "<<", true); outcome != yamlMergeKey {
+		t.Error("a plain << key is not a merge key")
+	}
+	if outcome, _, _ := yamlScalar("!", false, "<<", true); outcome != yamlMergeKey {
+		t.Error("a ! tagged << key is not a merge key")
+	}
+	if outcome, _, _ := yamlScalar("!unsafe", false, "<<", true); outcome != yamlRefused {
+		t.Error("an !unsafe << key is taken")
+	}
+	for _, text := range []string{"=", "<<", "2027-02-30", "0b_"} {
+		if outcome, _, _ := yamlScalar("", false, text, false); outcome != yamlTaken {
+			t.Errorf("quoted %q is refused", text)
+		}
+	}
+	for _, text := range []string{"5", "yes", "2027-01-01", "", "~", "1.5", "5\n"} {
+		for _, tag := range []string{"!unsafe", "!"} {
+			if outcome, _, _ := yamlScalar(tag, false, text, false); outcome != yamlTaken {
+				t.Errorf("%s %q is refused", tag, text)
+			}
+		}
+		if outcome, code, _ := yamlScalar("!vault", false, text, false); outcome != yamlRefused || code != announcementFieldType {
+			t.Errorf("!vault %q is taken", text)
+		}
+	}
+	for _, text := range []string{"x", "x\n", "=x", "$ANSIBLE_VAULT;1.1;AES256\n6162\n", "\n", "\n\n", " \n"} {
+		if outcome, _, _ := yamlScalar("!vault", false, text, false); outcome != yamlTaken {
+			t.Errorf("!vault %q is refused", text)
+		}
+	}
+}
+
+func announcementFindings(t *testing.T, text string) []Diagnostic {
+	t.Helper()
+	s, ds := Parse(announcementsPath, []byte(text))
+	p := &Project{Name: "saltbox", Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+	ds = append(ds[:0:0], Analyze(p, Rules())...)
+	for _, d := range ds {
+		if d.Code == "" || d.Expected == "" || !strings.HasSuffix(d.Message, " ["+d.Code+"]") {
+			t.Errorf("an announcements problem without its code or a hint: %+v", d)
+		}
+	}
+	return ds
+}
+
+// assertAnnouncement checks that a file has exactly one problem, its code,
+// the text it starts with and the source it points at.
+func assertAnnouncement(t *testing.T, text, code, message, span string) Diagnostic {
+	t.Helper()
+	ds := announcementFindings(t, text)
+	if len(ds) != 1 {
+		t.Fatalf("%q: %d problems, want one %s: %+v", text, len(ds), code, ds)
+	}
+	d := ds[0]
+	if d.Code != code || !strings.Contains(d.Message, message) {
+		t.Errorf("%q: %s %q, want %s with %q", text, d.Code, d.Message, code, message)
+	}
+	if got := text[d.Span.Start:d.Span.End]; got != span {
+		t.Errorf("%q: span %q, want %q", text, got, span)
+	}
+	return d
+}
+
+const validAnnouncement = "  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: \"Text.\"\n"
+
+func TestAnnouncementsFileValid(t *testing.T) {
+	for name, text := range map[string]string{
+		"empty":                   "",
+		"comments only":           "# No announcements yet.\n",
+		"null root":               "~\n",
+		"explicit document":       "---\nannouncements:\n" + validAnnouncement + "...\n",
+		"no announcements":        "schema: 1\n",
+		"null announcements":      "announcements:\n",
+		"version one":             "schema: 1\nannouncements:\n" + validAnnouncement,
+		"octal one":               "schema: 01\nannouncements: []\n",
+		"tagged one":              "schema: !!int \"1\"\nannouncements: []\n",
+		"anchors and aliases":     "shared: &text \"Text.\"\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: *text\n",
+		"merge outside an entry":  "base: &base {a: 1}\nother:\n  <<: [*base, {b: 2}]\nannouncements: []\n",
+		"ordered map":             "extra: !!omap\n  - a: 1\n  - b: 2\nannouncements: []\n",
+		"unsafe and vault text":   "extra: !unsafe \"{{ x }}\"\nsecret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\nannouncements: []\n",
+		"required words":          "announcements:\n" + validAnnouncement + "    migration:\n      required: yes\n      tag: \"x\"\n",
+		"required null":           "announcements:\n" + validAnnouncement + "    migration:\n      required:\n",
+		"quoted timestamp":        "announcements:\n" + strings.Replace(validAnnouncement, "\"2027-01-10\"", "2027-01-10", 1),
+		"merge item own tag":      "base: &base {a: 1}\nother:\n  <<: !custom {b: 2}\nannouncements: []\n",
+		"crlf":                    strings.ReplaceAll("announcements:\n"+validAnnouncement, "\n", "\r\n"),
+		"unknown top-level keys":  "generator: \"example\"\nannouncements: []\n",
+		"null schema":             "schema: ~\nannouncements: []\n",
+		"null announcement entry": "announcements:\n  - ~\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, d := range announcementFindings(t, text) {
+				if d.RuleID == announcementsFileRule {
+					t.Errorf("unexpected %s", d.Message)
+				}
+			}
+		})
+	}
+}
+
+func TestAnnouncementsFileInvalid(t *testing.T) {
+	for _, tc := range []struct{ name, text, code, message, span string }{
+		{"syntax", "announcements: [\n", announcementYAMLSyntax, "syntax error: ", "["},
+		{"second document", "announcements: []\n---\nx: 1\n", announcementYAMLSyntax, "a second document", "x: 1"},
+		{"forbidden character", "announcements: []\n# \x01\n", announcementYAMLSyntax, "forbidden literal YAML character U+0001", "\x01"},
+		{"invalid UTF-8", "announcements: []\n# \xff\n", announcementUnreadable, "not valid UTF-8", "\xff"},
+		{"unknown tag", "x: !example \"a\"\n", announcementYAMLSyntax, "has no constructor", "!example \"a\""},
+		{"plain merge value", "x: <<\n", announcementYAMLSyntax, "merge tag", "<<"},
+		{"unsafe equals", "x: !unsafe '='\n", announcementYAMLSyntax, "value tag", "!unsafe '='"},
+		{"merge in an omap item", "x: !!omap\n  - <<: {a: 1}\n", announcementYAMLSyntax, "merge tag", "<<"},
+		{"anchor twice", "a: &x 1\nb: &x 2\n", announcementYAMLSyntax, "defined twice", "&x 2"},
+		{"tag mismatch", "x: !!int abc\n", announcementFieldType, "doesn't fit its tag `!!int`", "!!int abc"},
+		{"impossible date", "x: 2027-02-30\n", announcementFieldType, "`!!timestamp`", "2027-02-30"},
+		{"vault number", "x: !vault 5\n", announcementFieldType, "not a string", "!vault 5"},
+		{"vault mapping", "x: !vault {a: 1}\n", announcementFieldType, "a mapping tagged `!vault`", "!vault {a: 1}"},
+		// The source parser refuses a collection with a scalar's YAML type tag,
+		// or a scalar with a collection's, as syntax: sb names it ANN-F004.
+		// Either stops the file.
+		{"sequence tagged str", "x: !!str [a]\n", announcementYAMLSyntax, "syntax error: ", "["},
+		{"unsafe sequence", "x: !unsafe [a]\ny: !vault [a]\n", announcementFieldType, "a sequence tagged `!vault`", "!vault [a]"},
+		{"merge scalar", "x:\n  <<: \"shared\"\n", announcementFieldType, "takes a mapping or a list of mappings, not a scalar", "\"shared\""},
+		{"merge list of scalars", "x:\n  <<: [a]\n", announcementFieldType, "holds only mappings", "a"},
+		{"merge alias to a scalar", "s: &s a\nx:\n  <<: *s\n", announcementFieldType, "not a scalar", "*s"},
+		{"omap item of two keys", "x: !!omap\n  - {a: 1, b: 2}\n", announcementFieldType, "a mapping of one key, not a mapping of 2 keys", "{a: 1, b: 2}"},
+		{"pairs scalar item", "x: !!pairs\n  - a\n", announcementFieldType, "an item of `!!pairs`", "a"},
+		{"root list", "- a\n", announcementRootNotMapping, "not a sequence", "- a"},
+		{"root scalar", "text\n", announcementRootNotMapping, "not a scalar", "text"},
+		{"announcements mapping", "announcements: {a: 1}\n", announcementFieldType, "announcements: must be a sequence, not a mapping", "{a: 1}"},
+		{"entry scalar", "announcements:\n  - text\n", announcementFieldType, "announcements[0]: must be a mapping, not a scalar", "text"},
+		{"title list", "announcements:\n  - title: [a]\n", announcementFieldType, "announcements[0].title: must be a string, not a sequence", "[a]"},
+		{"migration text", "announcements:\n  - migration: \"x\"\n", announcementFieldType, "announcements[0].migration: must be a mapping", "\"x\""},
+		{"required text", "announcements:\n  - migration: {required: \"sometimes\"}\n", announcementFieldType, "announcements[0].migration.required: `sometimes` must be a bool", "\"sometimes\""},
+		{"required quoted true", "announcements:\n  - migration: {required: \"true\"}\n", announcementFieldType, "`true` must be a bool", "\"true\""},
+		{"tag list", "announcements:\n  - migration: {tag: [a]}\n", announcementFieldType, "announcements[0].migration.tag: must be a string", "[a]"},
+		{"unsupported version", "schema: 2\n", announcementSchemaUnsupported, "the file's `schema: 2` isn't a version", "2"},
+		{"float version", "schema: 1.0\n", announcementSchemaNotANumber, "'1.0' isn't a version number", "1.0"},
+		{"quoted version", "schema: \"1\"\n", announcementSchemaNotANumber, "'1' isn't a version number", "\"1\""},
+		{"version list", "schema: [1]\n", announcementSchemaNotANumber, "is a sequence, not a version number", "[1]"},
+		{"yaml 1.2 octal version", "schema: 0o1\n", announcementSchemaNotANumber, "'0o1' isn't a version number", "0o1"},
+		{"sexagesimal version", "schema: 1:00\n", announcementSchemaUnsupported, "`schema: 1:00`", "1:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAnnouncement(t, tc.text, tc.code, tc.message, tc.span)
+		})
+	}
+}
+
+func TestAnnouncementsFileTooLarge(t *testing.T) {
+	text := "announcements: []\n#" + strings.Repeat("x", announcementsMaxBytes) + "\n"
+	ds := announcementFindings(t, text)
+	if len(ds) != 1 || ds[0].Code != announcementUnreadable || !strings.Contains(ds[0].Message, "larger than 1 MiB") {
+		t.Fatalf("problems %+v, want one ANN-F005", ds)
+	}
+}
+
+func TestAnnouncementsDuplicateKeys(t *testing.T) {
+	text := "announcements:\n  - date: \"2027-01-10\"\n    \"date\": \"2027-01-11\"\n    title: \"x\"\n    message: \"x\"\n    date: \"2027-01-12\"\n  - {conditions: [{folder: \"/a\", folder: \"/b\"}]}\nannouncements: []\n\"\": 1\n'': 2\n"
+	ds := announcementFindings(t, text)
+	var got []string
+	for _, d := range ds {
+		if d.Code != announcementDuplicateKey || len(d.Related) != 1 || d.Related[0].Message == "" {
+			t.Errorf("not a duplicate key with its first key: %+v", d)
+		}
+		got = append(got, d.Message+" @ "+text[d.Span.Start:d.Span.End]+" first "+text[d.Related[0].Span.Start:d.Related[0].Span.End])
+	}
+	want := []string{
+		"announcements[0].date: duplicate key [ANN-F002] @ \"date\" first date",
+		"announcements[0].date: duplicate key [ANN-F002] @ date first date",
+		"announcements[1].conditions[0].folder: duplicate key [ANN-F002] @ folder first folder",
+		"announcements: duplicate key [ANN-F002] @ announcements first announcements",
+		"\"\": duplicate key [ANN-F002] @ '' first \"\"",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A refusal of the loader stops the file there: duplicate keys, the root and
+// the fields are not read, and the version is not reported.
+func TestAnnouncementsLoaderStopsAtTheFirstRefusal(t *testing.T) {
+	assertAnnouncement(t, "schema: 2\na: 1\na: 2\nx: !!int abc\ny: !!int def\n", announcementFieldType, "`!!int`", "!!int abc")
+	ds := announcementFindings(t, "schema: 2\nannouncements:\n  - title: [a]\n  - date: {}\n")
+	if len(ds) != 2 || ds[0].Code != announcementFieldType || ds[1].Code != announcementFieldType {
+		t.Fatalf("problems %+v, want both field types and no version", ds)
+	}
+}
