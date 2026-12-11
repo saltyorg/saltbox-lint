@@ -130,6 +130,7 @@ into the ordinary tests.
 | An empty value with a core scalar tag followed by a sibling (`x: !!str` then `y: 1`; `- !!str` then another item) | no problem | ANN-F001: the parser's syntax error |
 | A byte order mark, then `---` | no problem | ANN-F001: the parser's "unexpected key name" |
 | A byte order mark, then `...` | ANN-F001: a `...` with no document before it | ANN-F003: the mark and `...` are read as a scalar |
+| An alias as a block mapping's first key with a key after it (`x:` then `  *s : 1` and `  b: 2`) | no problem | ANN-F001: the parser's "mapping value is not allowed in this context" |
 
 One difference is in the order, not the parser. sb refuses a mapping key
 that is an alias to a list or a mapping (ANN-F001, "a mapping key must be a

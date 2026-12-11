@@ -438,6 +438,8 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 		// A byte order mark is read as text before a document marker.
 		{"byte order mark before ---", "\ufeff---\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected key name"},
 		{"byte order mark before ...", "\ufeff...\n", announcementYAMLSyntax, announcementRootNotMapping, "not a scalar"},
+		// An alias as a block mapping's first key, with a key after it.
+		{"alias as the first block key", "y: &s v\nx:\n  *s : 1\n  b: 2\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: mapping value is not allowed in this context"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ds := announcementFindings(t, tc.text)
