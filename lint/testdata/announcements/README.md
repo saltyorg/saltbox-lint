@@ -60,6 +60,13 @@ these but one used as a mapping key, which it can't hash; sb accepts that
 too, and so does the linter. Each such file was compared with sb, and
 following aliases never meets the same node again inside itself.
 
+An alias has no tag or anchor of its own. `message: !!str *a`, `!foo *a`,
+`&b *a`, and a property on the line before the alias, in block or flow
+style, are ANN-F001 at the alias in sb, as in Ansible's loader; the linter
+reports them there too, with its own words. A property on an empty value
+before an alias that is the next key (`x: &b` then `*a : 1`) belongs to
+that value and is fine.
+
 ## Nesting
 
 sb refuses two depths, which the contract states as ANN-F001:
@@ -131,6 +138,7 @@ into the ordinary tests.
 | A byte order mark, then `---` | no problem | ANN-F001: the parser's "unexpected key name" |
 | A byte order mark, then `...` | ANN-F001: a `...` with no document before it | ANN-F003: the mark and `...` are read as a scalar |
 | An alias as a block mapping's first key with a key after it (`x:` then `  *s : 1` and `  b: 2`) | no problem | ANN-F001: the parser's "mapping value is not allowed in this context" |
+| A verbatim tag with a comma, such as `!<tag:yaml.org,2002:str>`, in flow style (`x: [!<tag:yaml.org,2002:str> a]`) | no problem | ANN-F001: the parser's "unexpected scalar value type", at the comma |
 
 One difference is in the order, not the parser. sb refuses a mapping key
 that is an alias to a list or a mapping (ANN-F001, "a mapping key must be a

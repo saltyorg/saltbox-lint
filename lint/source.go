@@ -142,7 +142,11 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 	if err != nil {
 		span := Span{}
 		var located interface{ GetToken() *token.Token }
-		if errors.As(err, &located) {
+		var property aliasPropertyError
+		switch {
+		case errors.As(err, &property):
+			span = Span{property.alias.Start, property.alias.Start + 1}
+		case errors.As(err, &located):
 			span = a.tokenSpan(located.GetToken())
 		}
 		s.Documents = nil
@@ -460,6 +464,9 @@ func (s *sourceAdapter) adapt(input ast.Node) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
+		if child.Kind == "alias" {
+			return nil, aliasPropertyError{child.Span}
+		}
 		child.Anchor, child.Span.Start = a.Name.GetToken().Value, n.Span.Start
 		return child, nil
 	case *ast.AliasNode:
@@ -470,6 +477,9 @@ func (s *sourceAdapter) adapt(input ast.Node) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
+		if child.Kind == "alias" {
+			return nil, aliasPropertyError{child.Span}
+		}
 		child.Tag, child.Span.Start = a.Start.Value, n.Span.Start
 		return child, nil
 	default:
@@ -477,6 +487,19 @@ func (s *sourceAdapter) adapt(input ast.Node) (*Node, error) {
 	}
 	return n, nil
 }
+
+// aliasPropertyError is a tag or an anchor on an alias, which YAML doesn't
+// allow: an alias has no properties of its own. The parser takes it, but
+// Ansible's loader and sb refuse it as a syntax error at the alias.
+type aliasPropertyError struct{ alias Span }
+
+func (aliasPropertyError) Error() string { return aliasPropertyMessage }
+
+// GetMessage is the message without a position, as the parser's errors
+// give it.
+func (aliasPropertyError) GetMessage() string { return aliasPropertyMessage }
+
+const aliasPropertyMessage = "an alias can't have a tag or an anchor (YAML gives an alias no properties of its own)"
 
 // Template location is independent of the chosen source root. An absolute or
 // narrowed-root path can prove read-only eligibility without proving a role

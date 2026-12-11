@@ -440,6 +440,9 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 		{"byte order mark before ...", "\ufeff...\n", announcementYAMLSyntax, announcementRootNotMapping, "not a scalar"},
 		// An alias as a block mapping's first key, with a key after it.
 		{"alias as the first block key", "y: &s v\nx:\n  *s : 1\n  b: 2\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: mapping value is not allowed in this context"},
+		// A verbatim tag holding a comma, in flow style.
+		{"verbatim tag in a flow list", "x: [!<tag:yaml.org,2002:str> a]\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
+		{"verbatim tag in a flow mapping", "x: {k: !<tag:yaml.org,2002:str> a}\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ds := announcementFindings(t, tc.text)
