@@ -3,6 +3,8 @@ package lint
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // Saltbox and Sandbox keep their announcements in announcements.yml at the
@@ -133,7 +135,7 @@ func loadAnnouncements(s *Source) *announcementsFile {
 		f.fileProblem(refusal.code, refusal.message, refusal.node)
 		return f
 	}
-	f.duplicateKeys(root, "", true)
+	f.duplicateKeys(root)
 	if len(f.problems) > 0 {
 		return f
 	}
@@ -206,43 +208,51 @@ func (f *announcementsFile) kindName(n *Node) string {
 }
 
 // duplicateKeys reports every key repeated in a mapping, by its text whatever
-// its quoting, an alias by its anchor, with the first one as related.
-func (f *announcementsFile) duplicateKeys(n *Node, path string, top bool) {
-	if n == nil {
-		return
-	}
-	segment := func(key string) string {
-		if key == "" {
-			key = `""`
+// its quoting, an alias by its anchor, with the first one as related. The
+// path to each key is kept as a stack of segments and joined only for a
+// duplicate, so a deep file costs its depth, not its depth squared.
+func (f *announcementsFile) duplicateKeys(root *Node) {
+	var segments []string
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil {
+			return
 		}
-		if top {
-			return key
-		}
-		return path + "." + key
-	}
-	switch n.Kind {
-	case "mapping":
-		seen := map[string]*Node{}
-		for _, entry := range n.Entries {
-			label, identity := "<key>", "collection:"+entry.Key.Kind
-			switch {
-			case entry.Key.Kind == "alias":
-				label, identity = "<alias>", "alias:"+entry.Key.Value
-			case yamlNodeKind(entry.Key) == "scalar":
-				label, identity = entry.Key.Value, "text:"+entry.Key.Value
+		switch n.Kind {
+		case "mapping":
+			seen := map[string]*Node{}
+			for _, entry := range n.Entries {
+				label, identity := "<key>", "collection:"+entry.Key.Kind
+				switch {
+				case entry.Key.Kind == "alias":
+					label, identity = "<alias>", "alias:"+entry.Key.Value
+				case yamlNodeKind(entry.Key) == "scalar":
+					label, identity = entry.Key.Value, "text:"+entry.Key.Value
+				}
+				if label == "" {
+					label = `""`
+				}
+				if len(segments) > 0 {
+					label = "." + label
+				}
+				segments = append(segments, label)
+				if first, repeated := seen[identity]; repeated {
+					f.fileProblem(announcementDuplicateKey, strings.Join(segments, "")+": duplicate key", entry.Key, RelatedLocation{Path: f.source.Path, Span: first.Span, Message: "the key is first here"})
+				} else {
+					seen[identity] = entry.Key
+				}
+				walk(entry.Value)
+				segments = segments[:len(segments)-1]
 			}
-			if first, repeated := seen[identity]; repeated {
-				f.fileProblem(announcementDuplicateKey, segment(label)+": duplicate key", entry.Key, RelatedLocation{Path: f.source.Path, Span: first.Span, Message: "the key is first here"})
-			} else {
-				seen[identity] = entry.Key
+		case "sequence":
+			for i, item := range n.Items {
+				segments = append(segments, "["+strconv.Itoa(i)+"]")
+				walk(item)
+				segments = segments[:len(segments)-1]
 			}
-			f.duplicateKeys(entry.Value, segment(label), false)
-		}
-	case "sequence":
-		for i, item := range n.Items {
-			f.duplicateKeys(item, fmt.Sprintf("%s[%d]", path, i), false)
 		}
 	}
+	walk(root)
 }
 
 // schemaVersion checks schema:, typed as sb types it: as yaml.v3 does, not as

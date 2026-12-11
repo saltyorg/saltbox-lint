@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -420,6 +421,29 @@ func TestAnnouncementsDuplicateKeys(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// A duplicate's path is joined only when it is found: a deep file costs its
+// depth, not its depth squared (20,000 levels once built 400 MB of paths).
+func TestAnnouncementsDuplicateKeysDeep(t *testing.T) {
+	const depth = 20_000
+	text := "y: " + strings.Repeat("{a: ", depth) + "{k: 1, k: 2}" + strings.Repeat("}", depth) + "\n"
+	s, parse := Parse(announcementsPath, []byte(text))
+	if len(parse) != 0 {
+		t.Fatal(parse)
+	}
+	f := &announcementsFile{source: s}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f.duplicateKeys(s.Documents[0])
+	runtime.ReadMemStats(&after)
+	if len(f.problems) != 1 || f.problems[0].text != "y"+strings.Repeat(".a", depth)+".k: duplicate key" {
+		t.Fatalf("got %d problems, want the deep duplicate", len(f.problems))
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32<<20 {
+		t.Errorf("checking duplicate keys allocated %d bytes, want at most 32 MiB", allocated)
+	}
+	assertAnnouncement(t, "- {a: 1, a: 2}\n", announcementDuplicateKey, "[0].a: duplicate key [ANN-F002]", "a")
 }
 
 // A refusal of the loader stops the file there: duplicate keys, the root and
