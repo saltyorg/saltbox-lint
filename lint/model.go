@@ -75,7 +75,12 @@ type Source struct {
 	lineStarts             []int
 	yamlComments           []Span
 	yamlDocumentBoundaries []Span
-	sourceIndex            *yamlindex.Index
+	// documentProblem is where role metadata, which sb reads as one YAML
+	// document, has another document or content past its end marker
+	// (yamlDocumentProblem); it is empty for a single document.
+	documentProblem   string
+	documentProblemAt Span
+	sourceIndex       *yamlindex.Index
 	// Disk write authority comes only from the file opened by the loader.
 	// Parsed values and editor overlays have no physical write authority.
 	diskIdentity *sourceDiskIdentity

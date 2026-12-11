@@ -229,6 +229,11 @@ func metadataSpan(m *roleMeta, n *Node) Span {
 }
 
 func checkRoleMetadataSchema(p *Project, s *Source) []Diagnostic {
+	if s.documentProblem != "" && s.ExclusionReason == "" && len(s.parseDiagnostics) == 0 {
+		// sb reads the file as one YAML document and refuses the rest, as
+		// announcements-role's ANN-C050 says for a role this file is.
+		return []Diagnostic{{Path: s.Path, RuleID: "role-metadata-schema", Severity: "error", Span: s.documentProblemAt, Message: "role metadata must be one YAML document; sb refuses " + strings.TrimPrefix(s.documentProblem, "syntax error: "), Expected: "Keep one document: remove the extra `---` or `...` marker and anything after the metadata."}}
+	}
 	m := parseRoleMeta(s)
 	if m == nil {
 		return nil

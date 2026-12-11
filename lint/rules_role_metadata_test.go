@@ -70,6 +70,9 @@ func TestRoleMetadataSchemaValid(t *testing.T) {
 		{"instance name with a dot", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: [\"immich.v2\"]\n"}},
 		{"renamed owned and derived keys", map[string]string{immichPath: validImmich + "renamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location_legacy\"}\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
 		{"retired", map[string]string{"roles_retired/gone.yml": "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n"}},
+		// One document, with an end marker, comments after it and a second
+		// end marker, which sb passes over.
+		{"end markers", map[string]string{immichPath: specExample + "...\n# done\n...\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres}
@@ -126,6 +129,11 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"float schema", immichPath, "schema: 1.0\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "1.0", nil},
 		{"boolean schema", immichPath, "schema: true\ninstances:\n  single: \"immich\"\n", "unsupported role metadata schema", "true", nil},
 		{"bad retired date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-13-01\"\n", "does not match pattern", "\"2026-13-01\"", nil},
+		// sb reads the file as one document (announcements-role's ANN-C050).
+		{"an empty second document", immichPath, validImmich + "---\n", "must be one YAML document; sb refuses a second document", "---", nil},
+		{"a second document", immichPath, validImmich + "---\n" + validImmich, "must be one YAML document; sb refuses a second document", "---", nil},
+		{"a document after the end marker", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n...\n---\n", "must be one YAML document; sb refuses a second document", "---", nil},
+		{"an end marker before the document", immichPath, "...\n" + validImmich, "must be one YAML document; sb refuses a document end marker (`...`) with no document before it", "...", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"roles/postgres/meta/saltbox_role.yml": validPostgres, tc.path: tc.data}

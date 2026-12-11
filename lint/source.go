@@ -98,10 +98,17 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		}
 	}
 	documentAt, documentProblem := Span{}, ""
-	if announcements && err == nil {
+	metadata := s.Kind == RoleMetadata || s.Kind == RetiredRole
+	if (announcements || metadata) && err == nil {
 		if at, problem := yamlDocumentProblem(tokens); at != nil {
 			documentAt, documentProblem = a.tokenSpan(at), problem
 		}
+	}
+	if metadata {
+		// sb reads role metadata as one document too; role-metadata-schema
+		// reports the marker or content past it.
+		s.documentProblem, s.documentProblemAt = documentProblem, documentAt
+		documentProblem = ""
 	}
 	var file *ast.File
 	if err == nil {
