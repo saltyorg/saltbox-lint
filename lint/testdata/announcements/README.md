@@ -45,6 +45,28 @@ value, no key, and a collection tagged outside the core schema as one node.
 The contract doesn't state this limit; Ansible's loader, which shares what
 an alias names, has none.
 
+## Nesting
+
+sb refuses two depths, neither of which the contract states:
+
+- more than 23,000 levels of collections, an alias counting as the
+  collections it copies (sb-rust's `crates/cli-core/src/config/yaml.rs`,
+  `MAX_DEPTH`): "syntax error: nested deeper than 23000 levels", at the
+  collection or alias that goes past, before anything its constructor
+  refuses;
+- more than 255 levels of `[` and `{` brackets (saphyr-parser 0.3.3,
+  `src/scanner.rs`, whose `flow_level` is a `u8`): "syntax error: recursion
+  limit exceeded", at the 256th bracket. A flow sequence's `k: v` pair has
+  no bracket.
+
+Both are ANN-F001. The linter finds them with a scan of the text before the
+parser reads it (`yamlTooDeepOffset`), so a deep file costs no parse, and
+counts the parsed tree again (`yamlTreeTooDeep`). The scan's depth matched
+the parsed tree's on 7,508 YAML files, except two where the parser itself
+nests an empty tagged value's siblings under it (the parser difference
+below). A syntax error before the point where the file goes too deep is
+reported by sb, and the depth by the linter.
+
 ## Known differences from sb
 
 The linter reads the file with the vendored go-yaml parser

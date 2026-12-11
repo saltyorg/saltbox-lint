@@ -424,10 +424,11 @@ func TestAnnouncementsDuplicateKeys(t *testing.T) {
 }
 
 // A duplicate's path is joined only when it is found: a deep file costs its
-// depth, not its depth squared (20,000 levels once built 400 MB of paths).
+// depth, not its depth squared (20,000 levels once built 600 MB of paths).
 func TestAnnouncementsDuplicateKeysDeep(t *testing.T) {
 	const depth = 20_000
-	text := "y: " + strings.Repeat("{a: ", depth) + "{k: 1, k: 2}" + strings.Repeat("}", depth) + "\n"
+	// Block sequences: sb takes at most 255 levels of brackets.
+	text := "y:\n " + strings.Repeat("- ", depth) + "{k: 1, k: 2}\n"
 	s, parse := Parse(announcementsPath, []byte(text))
 	if len(parse) != 0 {
 		t.Fatal(parse)
@@ -437,7 +438,7 @@ func TestAnnouncementsDuplicateKeysDeep(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	f.duplicateKeys(s.Documents[0])
 	runtime.ReadMemStats(&after)
-	if len(f.problems) != 1 || f.problems[0].text != "y"+strings.Repeat(".a", depth)+".k: duplicate key" {
+	if len(f.problems) != 1 || f.problems[0].text != "y"+strings.Repeat("[0]", depth)+".k: duplicate key" {
 		t.Fatalf("got %d problems, want the deep duplicate", len(f.problems))
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32<<20 {

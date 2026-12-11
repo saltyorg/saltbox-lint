@@ -68,6 +68,16 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		}
 		offset += size
 	}
+	if announcements {
+		// sb refuses a file nested past its limits before reading it; the
+		// parser, whose cost grows with depth, never sees one.
+		if at, message := yamlTooDeepOffset(s.Data, yamlMaxDepth, yamlMaxFlowLevel); at >= 0 {
+			d := announcementParseDiagnostic(s, announcementYAMLSyntax, message, Span{at, at + 1})
+			d.Expected = yamlTooDeepHint
+			s.parseDiagnostics = []Diagnostic{d}
+			return s, slices.Clone(s.parseDiagnostics)
+		}
+	}
 	text := string(s.Data)
 	tokens := lexer.Tokenize(text)
 	if retainIndex {
