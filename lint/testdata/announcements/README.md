@@ -2,7 +2,7 @@
 
 Byte-exact copies of Saltbox's announcements contract version 1 (GPL-3.0,
 saltyorg/Saltbox branch `feat/role-metadata` at
-b2c70e47278bf14fb526f28bcacf93cdccd3b3af):
+110709331304dd7da3d72e05d568a19898f530a2):
 
 - `announcements.v1.schema.json` is `schema/announcements.v1.schema.json`;
 - `cases/*.yml` are the conformance corpus,
@@ -10,7 +10,7 @@ b2c70e47278bf14fb526f28bcacf93cdccd3b3af):
 
 `SHA256SUMS` records their sha256, and a test checks it. The semantics page
 the corpus belongs to, `schema/announcements.v1.md`, had sha256
-d99c5c560ccf3b7925e5a1a1858f547c6755fa9b337798a3eae4da79e173dcd0 at that
+25061322d3c020adff087ddcca7c5f22d4172203724f36c03c8718785560967a at that
 commit; it is not copied. A published contract version is frozen: a change
 upstream is a new version with its own files, which get their own copy here.
 
@@ -42,12 +42,15 @@ the maximum node budget (possible billion-laughs attack)", after the
 duplicate keys. The linter counts as saphyr does: in document order, a copy
 costing its node, each sequence item, each mapping pair as one plus its
 value, no key, and a collection tagged outside the core schema as one node.
-The contract doesn't state this limit; Ansible's loader, which shares what
-an alias names, has none.
+The contract states this limit as ANN-F001, counting 1 for each scalar, list
+and mapping an alias copies and 1 for each mapping key, which comes to the
+same; Ansible's loader, which shares what an alias names, has none. The
+cases valid-limit-aliases and invalid-limit-aliases hold 1,000 and 1,001
+aliases of a 100-node list.
 
 ## Nesting
 
-sb refuses two depths, neither of which the contract states:
+sb refuses two depths, which the contract states as ANN-F001:
 
 - more than 23,000 levels of collections, an alias counting as the
   collections it copies (sb-rust's `crates/cli-core/src/config/yaml.rs`,
@@ -57,7 +60,9 @@ sb refuses two depths, neither of which the contract states:
 - more than 255 levels of `[` and `{` brackets (saphyr-parser 0.3.3,
   `src/scanner.rs`, whose `flow_level` is a `u8`): "syntax error: recursion
   limit exceeded", at the 256th bracket. A flow sequence's `k: v` pair has
-  no bracket.
+  no bracket. The cases valid-limit-flow and invalid-limit-flow nest 255
+  and 256; no case nests 23,000 deep, and the linter's tests check that
+  limit at its edge.
 
 Both are ANN-F001. The linter finds them with a scan of the text before the
 parser reads it (`yamlTooDeepOffset`), so a deep file costs no parse, and
