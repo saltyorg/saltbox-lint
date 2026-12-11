@@ -236,13 +236,39 @@ func checkRoleMetadataSchema(p *Project, s *Source) []Diagnostic {
 	report := func(n *Node, message, expected string) Diagnostic {
 		return Diagnostic{Path: s.Path, RuleID: "role-metadata-schema", Severity: "error", Span: metadataSpan(m, n), Message: message, Expected: expected}
 	}
+	ds, complete := roleMetadataFileProblems(p, m, report, true)
+	if complete {
+		ds = append(ds, metadataTargets(p, m, report)...)
+	}
+	return ds
+}
+
+// roleMetadataReadable reports whether a metadata file is valid role
+// metadata schema 1 on its own, as a reader of the one file sees it: the
+// schema and the rules of the file itself, without this linter's quoting
+// convention or the rules that need other files.
+func roleMetadataReadable(p *Project, m *roleMeta) bool {
+	if m == nil {
+		return false
+	}
+	report := func(_ *Node, message, expected string) Diagnostic {
+		return Diagnostic{Path: m.source.Path, Message: message, Expected: expected}
+	}
+	ds, complete := roleMetadataFileProblems(p, m, report, false)
+	return complete && len(ds) == 0
+}
+
+// roleMetadataFileProblems are a metadata file's problems that the file shows
+// on its own; complete is false when it isn't schema 1 metadata to check
+// further. quoting adds the double-quoted strings convention.
+func roleMetadataFileProblems(p *Project, m *roleMeta, report func(*Node, string, string) Diagnostic, quoting bool) ([]Diagnostic, bool) {
 	if m.document == nil || m.document.Kind != "mapping" {
-		return []Diagnostic{report(nil, "role metadata must be one YAML mapping", "Write the metadata as one mapping that starts with schema: 1.")}
+		return []Diagnostic{report(nil, "role metadata must be one YAML mapping", "Write the metadata as one mapping that starts with schema: 1.")}, false
 	}
 	kind, value := EffectiveScalar(m.schema)
 	version, err := strconv.Atoi(value)
 	if m.schema == nil || kind != "number" || err != nil || !slices.Contains(supportedRoleSchemas, version) {
-		return []Diagnostic{report(m.schema, fmt.Sprintf("unsupported role metadata schema %q", value), "Use a schema version this linter supports: schema: 1.")}
+		return []Diagnostic{report(m.schema, fmt.Sprintf("unsupported role metadata schema %q", value), "Use a schema version this linter supports: schema: 1.")}, false
 	}
 	var ds []Diagnostic
 	data, origin, available, found := p.roleSchema(version)
@@ -280,15 +306,21 @@ func checkRoleMetadataSchema(p *Project, s *Source) []Diagnostic {
 			}
 		}
 	}
-	ds = append(ds, metadataStyle(m, report)...)
+	ds = append(ds, metadataStyle(m, report, quoting)...)
 	ds = append(ds, metadataTemplates(m, report)...)
-	ds = append(ds, metadataTargets(p, m, report)...)
-	return ds
+	retired := m.document.Get("retired")
+	switch {
+	case m.retired && retired == nil:
+		ds = append(ds, report(nil, "retired role metadata needs retired: \"YYYY-MM-DD\"", "Add the date the role was removed."))
+	case !m.retired && retired != nil:
+		ds = append(ds, report(retired, "retired: is only allowed in roles_retired/<role>.yml", "Remove retired: from a live role's metadata."))
+	}
+	return ds, true
 }
 
 // metadataStyle checks the representation rules: double-quoted strings, a
 // plain integer version, and no anchors, aliases or tags.
-func metadataStyle(m *roleMeta, report func(*Node, string, string) Diagnostic) []Diagnostic {
+func metadataStyle(m *roleMeta, report func(*Node, string, string) Diagnostic, quoting bool) []Diagnostic {
 	var ds []Diagnostic
 	var walk func(*Node, bool)
 	walk = func(n *Node, key bool) {
@@ -316,7 +348,7 @@ func metadataStyle(m *roleMeta, report func(*Node, string, string) Diagnostic) [
 		for _, item := range n.Items {
 			walk(item, false)
 		}
-		if !key && n.Kind == "string" && n.Style != "double-quoted" {
+		if quoting && !key && n.Kind == "string" && n.Style != "double-quoted" {
 			ds = append(ds, report(n, "role metadata strings must be double-quoted", "Quote the value with double quotes, so YAML 1.1 and 1.2 readers read it alike."))
 		}
 	}
@@ -392,13 +424,6 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 	var ds []Diagnostic
 	catalog := projectRoleCatalog(p)
 	known := p.Name != "sandbox" || p.saltbox != nil
-	retired := m.document.Get("retired")
-	switch {
-	case m.retired && retired == nil:
-		ds = append(ds, report(nil, "retired role metadata needs retired: \"YYYY-MM-DD\"", "Add the date the role was removed."))
-	case !m.retired && retired != nil:
-		ds = append(ds, report(retired, "retired: is only allowed in roles_retired/<role>.yml", "Remove retired: from a live role's metadata."))
-	}
 	if m.retired && catalog.local[m.role] != nil {
 		ds = append(ds, report(nil, fmt.Sprintf("role %q is both live and retired in this repository", m.role), "Remove the live role or its roles_retired file."))
 	}

@@ -7,6 +7,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [announcements-conditions](#announcements-conditions)
 - [announcements-entry](#announcements-entry)
 - [announcements-file](#announcements-file)
+- [announcements-role](#announcements-role)
 - [ansible-source-header](#ansible-source-header)
 - [ansible-static-import](#ansible-static-import)
 - [ansible-tag-name](#ansible-tag-name)
@@ -138,6 +139,36 @@ Violation example:
 ```yaml
 schema: 2
 announcements: []
+```
+
+## announcements-role
+
+Name only roles with readable metadata in announcement conditions
+
+Each role a valid condition of Saltbox's or Sandbox's own announcements.yml names, by role or by a {role:<name>} path or pattern, has role metadata that is valid schema 1 on its own: roles/<role>/meta/saltbox_role.yml or roles_retired/<role>.yml. The first file found counts, a role folder without one passed over: for Saltbox, its roles/ and resources/roles/, then roles_retired/; for Sandbox, its roles/, then Saltbox's roles/ and resources/roles/, then Sandbox's and Saltbox's roles_retired/. sb shows an entry whose role it can't read to everyone, so the entry is reported (ANN-C050), not hidden. Sandbox reads Saltbox's roles through --saltbox-root or SALTBOX_LINT_SALTBOX_ROOT; without them, a note says so and a role Sandbox lacks is not reported. The linter's double-quoting convention for metadata, and its checks that read other files, don't count here.
+
+Source kinds: announcements. Scope: the repository's own announcements.yml and the role metadata it names. Automatic fix: false.
+
+Expected example:
+
+```yaml
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+    conditions:
+      - role: "example"
+```
+
+Violation example:
+
+```yaml
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+    conditions:
+      - folder: "{role:missing}/config"
 ```
 
 ## ansible-source-header

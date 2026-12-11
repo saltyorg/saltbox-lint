@@ -18,6 +18,11 @@
     paths, placeholders and role names. A `folder_match` or `file_match`
     without metacharacters is reported and `check --fix` renames it to
     `folder` or `file`, once the regex classifier is in place.
+  - `announcements-role` reports a role named by a condition of Saltbox's or
+    Sandbox's own file that has no valid schema 1 metadata, looked up as that
+    repository's Ansible finds roles (Sandbox through `--saltbox-root` or
+    `SALTBOX_LINT_SALTBOX_ROOT`). Saving role metadata checks
+    `announcements.yml` again.
   - Whether `migration.tag` is one of the repository's tags (`ANN-E031`) is
     left to `sb announcements check`, which reads Saltbox's tags cache.
   - Each message ends with the contract's problem code, such as

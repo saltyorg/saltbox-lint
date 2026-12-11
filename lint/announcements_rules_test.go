@@ -261,7 +261,9 @@ func TestAnnouncementLiteralPatternFix(t *testing.T) {
 	if len(parse) != 0 {
 		t.Fatal(parse)
 	}
-	p := &Project{Name: "saltbox", Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+	// Not a checkout: announcements-role, which reads role metadata, has its
+	// own tests.
+	p := &Project{Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
 	ds := Analyze(p, Rules())
 	fixable := 0
 	for _, d := range ds {
@@ -283,7 +285,7 @@ func TestAnnouncementLiteralPatternFix(t *testing.T) {
 		t.Fatalf("fixed\n%s\nwant\n%s", got, after)
 	}
 	fixed, _ := Parse(announcementsPath, changes[0].After)
-	again := &Project{Name: "saltbox", Sources: map[string]*Source{announcementsPath: fixed}, Selected: map[string]bool{announcementsPath: true}}
+	again := &Project{Sources: map[string]*Source{announcementsPath: fixed}, Selected: map[string]bool{announcementsPath: true}}
 	rest := Analyze(again, Rules())
 	if len(rest) != 1 || rest[0].Fix != nil {
 		t.Fatalf("after the fix: %+v, want only the tagged key, without a fix", rest)

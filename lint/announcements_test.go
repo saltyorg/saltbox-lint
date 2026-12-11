@@ -110,7 +110,9 @@ func TestYAMLScalarConstruction(t *testing.T) {
 func announcementFindings(t *testing.T, text string) []Diagnostic {
 	t.Helper()
 	s, ds := Parse(announcementsPath, []byte(text))
-	p := &Project{Name: "saltbox", Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+	// Not a checkout: announcements-role, which reads role metadata, has its
+	// own tests.
+	p := &Project{Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
 	ds = append(ds[:0:0], Analyze(p, Rules())...)
 	for _, d := range ds {
 		if d.Code == "" || d.Expected == "" || !strings.HasSuffix(d.Message, " ["+d.Code+"]") {

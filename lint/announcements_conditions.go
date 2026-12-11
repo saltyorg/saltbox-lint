@@ -151,13 +151,9 @@ func (d *conditionsDecoder) condition(n *Node, place string, depth int) (*announ
 		}
 	}
 	switch kind {
-	case "folder", "file":
-		text, _, ok := d.pathSpec(value, here, false)
-		c.text = text
-		return c, ok
-	case "folder_match", "file_match":
-		text, literal, ok := d.pathSpec(value, here, true)
-		c.text, c.literal = text, literal
+	case "folder", "file", "folder_match", "file_match":
+		spec, ok := d.pathSpec(value, here, kind == "folder_match" || kind == "file_match")
+		c.text, c.role, c.literal = spec.text, spec.role, spec.literal
 		return c, ok
 	case "role":
 		text, ok := d.string(value, here)
@@ -267,16 +263,24 @@ func holdsPlaceholder(component string) bool {
 	return false
 }
 
-// pathSpec checks a path or pattern in the spec's order, and for a pattern
-// whether its components are all plain.
-func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (string, bool, bool) {
+// announcementPathSpec is a path or pattern as written, the role its
+// {role:<name>} placeholder names, and for a pattern whether its components
+// are all plain.
+type announcementPathSpec struct {
+	text, role string
+	literal    bool
+}
+
+// pathSpec checks a path or pattern in the spec's order.
+func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (announcementPathSpec, bool) {
 	text, ok := d.string(n, place)
+	spec := announcementPathSpec{text: text}
 	if !ok {
-		return text, false, false
+		return spec, false
 	}
-	fail := func(code, message string) (string, bool, bool) {
+	fail := func(code, message string) (announcementPathSpec, bool) {
 		d.problem(code, place, message, n)
-		return text, false, false
+		return spec, false
 	}
 	if len(text) > announcementMaxPath {
 		return fail(announcementValueTooLong, fmt.Sprintf("the value is longer than %d bytes", announcementMaxPath))
@@ -298,6 +302,8 @@ func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (strin
 			return fail(announcementRoleName, "`"+announcementShown(name)+"` isn't a role name (a lower-case letter, then lower-case letters, digits and _)")
 		case !role:
 			return fail(announcementUnknownPlaceholder, "`"+announcementShown(first)+"` isn't a placeholder; they are {appdata} and {role:<name>}")
+		default:
+			spec.role = name
 		}
 	}
 	var components []string
@@ -317,7 +323,7 @@ func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (strin
 		}
 	}
 	if !pattern || d.classify == nil {
-		return text, false, true
+		return spec, true
 	}
 	literal := true
 	for _, component := range components {
@@ -327,7 +333,8 @@ func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (strin
 		}
 		literal = literal && !kind.regex
 	}
-	return text, literal, true
+	spec.literal = literal
+	return spec, true
 }
 
 // projectConditions returns each loaded entry's conditions, derived once

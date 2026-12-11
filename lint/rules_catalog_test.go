@@ -10,8 +10,8 @@ import (
 // Executable metadata makes every advertised policy earn a pass and a failure.
 func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 	rules := Rules()
-	if len(rules) != 47 {
-		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables, six role metadata policies and three announcements policies", len(rules))
+	if len(rules) != 48 {
+		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables, six role metadata policies and four announcements policies", len(rules))
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -62,8 +62,12 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 					files = map[string]string{traefikDefaultsPath: defaults, traefikTasksPath: tasks}
 				}
 				p := traefikProject(files)
-				if r.ID == "role-metadata-schema" {
+				if r.ID == "role-metadata-schema" || r.ID == announcementsRoleRule {
 					p.roleSchemas = map[string][]byte{metadataSchemaPath: metadataSchemaFixture(t)}
+				}
+				if r.ID == announcementsRoleRule {
+					// The role rule checks a Saltbox checkout's own file.
+					p.Name = "saltbox"
 				}
 				if len(r.Kinds) == 1 && r.Kinds[0] == Template {
 					p.Selected[path] = true
@@ -101,7 +105,7 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 const exampleMetadataPath = "roles/example/meta/saltbox_role.yml"
 const exampleMetadata = "schema: 1\ninstances:\n  multi: [\"example\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nrenamed_from:\n  example_role_paths_location:\n    - {name: \"example_path\"}\n"
 
-var roleMetadataExampleRules = map[string]bool{"role-metadata-owned-keys": true, "role-renamed-reference": true, "role-paths-not-in-tasks": true, "role-instance-loop": true, "role-mount-appdata": true}
+var roleMetadataExampleRules = map[string]bool{announcementsRoleRule: true, "role-metadata-owned-keys": true, "role-renamed-reference": true, "role-paths-not-in-tasks": true, "role-instance-loop": true, "role-mount-appdata": true}
 
 func TestEngineAcceptsAdditionalPoliciesWithoutCatalogCeiling(t *testing.T) {
 	p := traefikProject(map[string]string{"example.yml": "{}\n"})

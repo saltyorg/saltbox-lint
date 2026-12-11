@@ -53,11 +53,10 @@ func (f announcementFound) String() string {
 // implement yet. Their expectations are left out of the comparison; nothing
 // else is. The message's Markdown (ANN-E020, ANN-E021) is not checked yet;
 // pattern components are not read until the regex classifier is in place
-// (ANN-C030 to ANN-C032, ANN-C040); role targets are not checked yet
-// (ANN-C050).
+// (ANN-C030 to ANN-C032, ANN-C040).
 func announcementCodesPending(code string) bool {
 	switch code {
-	case "ANN-E020", "ANN-E021", "ANN-C030", "ANN-C031", "ANN-C032", "ANN-C040", "ANN-C050":
+	case "ANN-E020", "ANN-E021", "ANN-C030", "ANN-C031", "ANN-C032", "ANN-C040":
 		return true
 	}
 	return false
