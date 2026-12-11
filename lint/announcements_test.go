@@ -191,10 +191,6 @@ func TestAnnouncementsFileInvalid(t *testing.T) {
 		{"impossible date", "x: 2027-02-30\n", announcementFieldType, "`!!timestamp`", "2027-02-30"},
 		{"vault number", "x: !vault 5\n", announcementFieldType, "not a string", "!vault 5"},
 		{"vault mapping", "x: !vault {a: 1}\n", announcementFieldType, "a mapping tagged `!vault`", "!vault {a: 1}"},
-		// The source parser refuses a collection with a scalar's YAML type tag,
-		// or a scalar with a collection's, as syntax: sb names it ANN-F004.
-		// Either stops the file.
-		{"sequence tagged str", "x: !!str [a]\n", announcementYAMLSyntax, "syntax error: ", "["},
 		{"unsafe sequence", "x: !unsafe [a]\ny: !vault [a]\n", announcementFieldType, "a sequence tagged `!vault`", "!vault [a]"},
 		{"merge scalar", "x:\n  <<: \"shared\"\n", announcementFieldType, "takes a mapping or a list of mappings, not a scalar", "\"shared\""},
 		{"merge list of scalars", "x:\n  <<: [a]\n", announcementFieldType, "holds only mappings", "a"},
@@ -276,6 +272,123 @@ func TestAnnouncementsSchemaTypedAsYAMLv3(t *testing.T) {
 			message = "isn't a version number"
 		}
 		assertAnnouncement(t, tc.text+"announcements: []\n", tc.code, message, tc.span)
+	}
+}
+
+// The loader takes exactly the tags sb takes (sb-rust's
+// cli-core/src/config/yaml.rs CONSTRUCTED and yaml/construct.rs): untagged
+// and !, read as if plain; !unsafe; !vault and !vault-encrypted on a scalar
+// YAML 1.1 reads as a string; the core scalar tags on a value that fits
+// them; the core sequence and mapping tags on their own kind. A value that
+// doesn't fit its tag, and a tag on the wrong kind of node, is ANN-F004; any
+// other tag, !!merge and !!value included, is ANN-F001. The wrong-kind tags
+// the source parser refuses itself are in
+// TestAnnouncementsKnownParserDifferences.
+func TestAnnouncementsLoaderTagSet(t *testing.T) {
+	for _, value := range []string{
+		"5", "! 5", "! \"5\"", "!unsafe 5", "!unsafe \"{{ x }}\"", "!unsafe [a]", "!unsafe {a: 1}",
+		"!vault x", "!vault \"x\"", "!vault-encrypted x", "!vault-encrypted 'x'",
+		"!!binary aGk=", "!!bool yes", "!!float 1.5", "!!int 0x1f", "!!null abc", "!!null",
+		"!!str 5", "!!timestamp 2027-01-10", "!!python/unicode 5", "!<tag:yaml.org,2002:str> a",
+		"!!omap [{a: 1}]", "!!pairs [{a: 1}]", "!!seq [a]", "!!seq\n  - a",
+		"!!map {a: 1}", "!!map\n  a: 1", "!!python/dict {a: 1}", "!!set {a: ~}",
+	} {
+		text := "x: " + value + "\n"
+		if ds := announcementFindings(t, text); len(ds) != 0 {
+			t.Errorf("%q: %+v, want no problem", text, ds)
+		}
+	}
+	for _, tc := range []struct{ value, code, message string }{
+		{"!vault 5", announcementFieldType, "a `!vault` value YAML 1.1 reads as `!!int`, not a string"},
+		// !vault and !unsafe resolve a quoted value too.
+		{"!vault \"5\"", announcementFieldType, "a `!vault` value YAML 1.1 reads as `!!int`, not a string"},
+		{"!vault-encrypted yes", announcementFieldType, "a `!vault-encrypted` value YAML 1.1 reads as `!!bool`, not a string"},
+		{"!vault [a]", announcementFieldType, "a sequence tagged `!vault`, which Ansible's YAML loader reads only on a scalar"},
+		{"!vault-encrypted {a: 1}", announcementFieldType, "a mapping tagged `!vault-encrypted`, which"},
+		{"!!binary a", announcementFieldType, "doesn't fit its tag `!!binary`"},
+		{"!!bool 1", announcementFieldType, "doesn't fit its tag `!!bool`"},
+		{"!!float abc", announcementFieldType, "doesn't fit its tag `!!float`"},
+		{"!!int abc", announcementFieldType, "doesn't fit its tag `!!int`"},
+		{"!!timestamp 2027-02-30", announcementFieldType, "doesn't fit its tag `!!timestamp`"},
+		{"!!python/unicode [a]", announcementFieldType, "a sequence tagged `!!python/unicode`, which Ansible's YAML loader reads only on a scalar"},
+		{"!!pairs {a: 1}", announcementFieldType, "a mapping tagged `!!pairs`, which Ansible's YAML loader reads only on a sequence"},
+		{"!!pairs abc", announcementFieldType, "a scalar tagged `!!pairs`"},
+		{"!!python/dict [a]", announcementFieldType, "a sequence tagged `!!python/dict`, which Ansible's YAML loader reads only on a mapping"},
+		{"!!python/dict abc", announcementFieldType, "a scalar tagged `!!python/dict`"},
+		{"!!value a", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+		{"!<tag:yaml.org,2002:merge> a", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+		{"!<tag:yaml.org,2002:value> a", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+		{"!!python/str a", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+		{"!!python/none ''", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+		{"!custom [a]", announcementYAMLSyntax, "a tag Ansible's YAML loader has no constructor for"},
+	} {
+		assertAnnouncement(t, "x: "+tc.value+"\n", tc.code, tc.message, tc.value)
+	}
+}
+
+// TestAnnouncementsKnownParserDifferences documents, without endorsing it,
+// where the source parser (third_party/go-yaml) makes the linter answer
+// differently from sb. They are known differences (the fixtures' README),
+// not the contract: each case gives what sb reports and what the linter
+// reports today. A parser fix that brings a case in line with sb should move
+// it to the tests above.
+func TestAnnouncementsKnownParserDifferences(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		sb         string // sb's code, "" for no problem
+		code       string // the linter's code today, "" for no problem
+		message    string
+	}{
+		// A plain key starting << is read as a merge key.
+		{"plain <<< key", "<<<: x\n", "", announcementFieldType, "a merge key (`<<`) takes a mapping"},
+		{"nested plain <<< key", "k:\n  <<<: x\n", "", announcementFieldType, "a merge key (`<<`) takes a mapping"},
+		// A tag before an implicit block key is put on the mapping.
+		{"python/unicode key", "!!python/unicode x: x\n", "", announcementFieldType, "a mapping tagged `!!python/unicode`"},
+		{"nested python/unicode key", "k:\n  !!python/unicode x: x\n", "", announcementFieldType, "a mapping tagged `!!python/unicode`"},
+		{"map key", "!!map abc: x\n", announcementFieldType, "", ""},
+		{"nested map key", "k:\n  !!map abc: x\n", announcementFieldType, "", ""},
+		// A tag the parser itself resolves, on the wrong kind of node, is
+		// a syntax error.
+		{"seq on a mapping", "x: !!seq {a: 1}\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"seq on a block mapping", "x: !!seq\n  a: 1\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"seq on a scalar", "x: !!seq abc\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"omap on a mapping", "x: !!omap {a: 1}\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"omap on a block mapping", "x: !!omap\n  a: 1\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"omap on a scalar", "x: !!omap abc\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"map on a sequence", "x: !!map [a]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"map on a block sequence", "x: !!map\n  - a\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"map on a scalar", "x: !!map abc\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"set on a sequence", "x: !!set [a]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"set on a block sequence", "x: !!set\n  - a\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"set on a scalar", "x: !!set abc\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"str on a sequence", "x: !!str [a]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"str on a block sequence", "x: !!str\n  - a\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"int on a sequence", "x: !!int [1]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"float on a sequence", "x: !!float [a]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"bool on a mapping", "x: !!bool {a: 1}\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"bool on a block mapping", "x: !!bool\n  a: 1\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"binary on a sequence", "x: !!binary [a]\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"null on a mapping", "x: !!null {}\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		{"timestamp on a mapping", "x: !!timestamp {}\n", announcementFieldType, announcementYAMLSyntax, "syntax error: "},
+		// !!merge is refused either way, but as the parser's syntax error.
+		{"merge tag", "x: !!merge a\n", announcementYAMLSyntax, announcementYAMLSyntax, "syntax error: could not find merge key"},
+		// An empty scalar with a core scalar tag, followed by a sibling.
+		{"empty str before a key", "x: !!str\ny: 1\n", "", announcementYAMLSyntax, "syntax error: "},
+		{"empty null before a key", "schema: !!null\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: "},
+		{"empty str before an item", "x:\n  - !!str\n  - a\n", "", announcementYAMLSyntax, "syntax error: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := announcementFindings(t, tc.text)
+			if tc.code == "" {
+				if len(ds) != 0 {
+					t.Fatalf("%q: %+v, want no problem today (sb: %s)", tc.text, ds, tc.sb)
+				}
+				return
+			}
+			if len(ds) != 1 || ds[0].Code != tc.code || !strings.Contains(ds[0].Message, tc.message) {
+				t.Fatalf("%q: %+v, want %s with %q today (sb: %q)", tc.text, ds, tc.code, tc.message, tc.sb)
+			}
+		})
 	}
 }
 

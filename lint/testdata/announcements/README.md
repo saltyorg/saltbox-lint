@@ -19,3 +19,30 @@ Tests run every case through the linter as Saltbox's runner
 the JSON Schema rejects a case's file exactly when an expected problem is one
 whose rule the schema states. The linter itself has no copy of the contract:
 its rules implement it.
+
+## Known differences from sb
+
+The linter reads the file with the vendored go-yaml parser
+(`third_party/go-yaml`), not with sb's saphyr-parser, and the parser reads a
+few forms differently. None of them occurs in Saltbox's or Sandbox's file, nor
+in the corpus. `TestAnnouncementsKnownParserDifferences` pins each one as the
+linter reports it today, so a parser fix shows up as a failing case to move
+into the ordinary tests.
+
+| Form | sb | Linter |
+| --- | --- | --- |
+| A plain key starting `<<`, such as `<<<: x`, top-level or nested | no problem | ANN-F004: read as a merge key with a scalar value |
+| `!!python/unicode x: x`, top-level or nested | no problem | ANN-F004: the tag is put on the mapping |
+| `!!map abc: x`, top-level or nested | ANN-F004 | no problem: the tag is put on the mapping |
+| `!!seq` or `!!omap` on a mapping or a scalar, `!!map` or `!!set` on a sequence or a scalar, in flow or block style | ANN-F004 | ANN-F001: the parser's syntax error |
+| `!!str`, `!!int`, `!!float`, `!!bool`, `!!binary`, `!!null` or `!!timestamp` on a sequence or a mapping, in flow or block style | ANN-F004 | ANN-F001: the parser's syntax error |
+| `x: !!merge a` | ANN-F001, no constructor | ANN-F001, the parser's "could not find merge key" |
+| An empty value with a core scalar tag followed by a sibling (`x: !!str` then `y: 1`; `- !!str` then another item) | no problem | ANN-F001: the parser's syntax error |
+
+The wrong-kind tags the parser doesn't resolve itself (`!!pairs`,
+`!!python/dict`, `!!python/unicode`, `!vault`, `!vault-encrypted`) are
+ANN-F004 as in sb. A refusal stops the file either way, so only the code and
+message differ for the syntax-error rows.
+
+Against Ansible itself (not sb), `!vault "x": x` and `!vault-encrypted x: x`
+keys load only with a vault secrets context; sb and the linter take them.
