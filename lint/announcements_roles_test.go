@@ -166,3 +166,24 @@ func TestAnnouncementRolesSandbox(t *testing.T) {
 		t.Fatalf("without Saltbox: unknown roles %v, want %v", got, want)
 	}
 }
+
+// A role named in a condition that aliases copy is reported once, at its
+// first place; the same role named again elsewhere is reported there too.
+func TestAnnouncementRolesAliasedOnce(t *testing.T) {
+	root := saltboxCheckoutFixture(t)
+	putFile(t, root, announcementsPath, "x: &r {role: \"missing\"}\n"+
+		"announcements:\n"+
+		"  - date: \"2027-01-10\"\n    title: \"One\"\n    message: \"Text.\"\n    conditions: [*r, {not: *r}, {any: [*r]}]\n"+
+		"  - date: \"2027-01-11\"\n    title: \"Two\"\n    message: \"Text.\"\n    conditions: [*r, {role: \"missing\"}]\n")
+	p := loadAnnouncementsOnly(t, root, Options{})
+	var places []string
+	for _, d := range Analyze(p, Rules()) {
+		if d.RuleID == announcementsRoleRule {
+			places = append(places, strings.Split(d.Message, ": `role`")[0])
+		}
+	}
+	want := []string{`entry 1 (2027-01-10, "One"): conditions[0].role`, `entry 2 (2027-01-11, "Two"): conditions[1].role`}
+	if !slices.Equal(places, want) {
+		t.Fatalf("role problems at %q, want %q", places, want)
+	}
+}

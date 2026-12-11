@@ -24,6 +24,15 @@ message Markdown (ANN-E020, ANN-E021) are read by sb's own code, compiled to
 WebAssembly in `internal/annregex`. Whether `migration.tag` names a release
 (ANN-E031) needs sb's tags cache, and no case expects it.
 
+## Aliases
+
+The linter reads a subtree that aliases copy once, so its work grows with the
+file, not with what the aliases expand to; a count of conditions (ANN-C007) is
+computed from the copies. A problem in such a subtree, or in an entry or a
+message that an alias copies, is reported once, at its first place, where sb,
+which copies the subtree, reports it in each entry that holds it. An entry
+copied whole still repeats the first's date and title (ANN-E003).
+
 ## Known differences from sb
 
 The linter reads the file with the vendored go-yaml parser

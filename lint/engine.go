@@ -52,7 +52,7 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 		}
 		diagnostics = append(diagnostics[:first], suppressLineFindings(source, diagnostics[first:], evaluated)...)
 		if project.Selected[name] && source.Kind != Template {
-			attachStructuralFixes(source, diagnostics[first:])
+			attachStructuralFixes(project, source, diagnostics[first:])
 		}
 	}
 	if err := project.analysis.failure(); err != nil {

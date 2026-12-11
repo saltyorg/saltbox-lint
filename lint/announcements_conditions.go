@@ -41,17 +41,8 @@ type announcementCondition struct {
 	members []*announcementCondition
 }
 
-// count is the condition and every one inside it.
-func (c *announcementCondition) count() int {
-	n := 1
-	for _, member := range c.members {
-		n += member.count()
-	}
-	return n
-}
-
 // announcementConditions are an entry's conditions as read: every problem,
-// the first of each value, and the conditions when there is none.
+// the first of each value, and the conditions when they are valid.
 type announcementConditions struct {
 	present  bool
 	node     *Node
@@ -59,13 +50,67 @@ type announcementConditions struct {
 	problems []announcementProblem
 }
 
+// conditionsCountCap is where a count of conditions stops: far past the
+// limit, and far from overflowing.
+const conditionsCountCap = 1 << 62
+
+// addCount adds two counts of conditions, saturating at conditionsCountCap.
+func addCount(a, b int) int {
+	if a > conditionsCountCap-b {
+		return conditionsCountCap
+	}
+	return a + b
+}
+
+// decodedKey is a node decoded at a depth: what a condition or list decodes
+// to depends on nothing else.
+type decodedKey struct {
+	node  *Node
+	depth int
+}
+
+// decoded is what a node decoded to: the condition (or list), whether it is
+// valid, and how many conditions it holds, counted as sb counts its decoded
+// tree, where an alias is a copy.
+type decoded struct {
+	condition *announcementCondition
+	list      []*announcementCondition
+	ok        bool
+	count     int
+}
+
+// problemKey is a problem by its code and the node it is at, so a problem in
+// an aliased subtree is reported once, at its first place.
+type problemKey struct {
+	code  string
+	node  *Node
+	place string
+}
+
+// conditionsDecoder decodes a file's conditions. Each node is decoded once
+// per depth, whatever aliases copy it, so the work is linear in the file.
 type conditionsDecoder struct {
-	f        *announcementsFile
-	classify patternClassifier
-	problems []announcementProblem
+	f          *announcementsFile
+	classify   patternClassifier
+	problems   []announcementProblem
+	conditions map[decodedKey]decoded
+	lists      map[decodedKey]decoded
+	reported   map[problemKey]bool
+}
+
+func newConditionsDecoder(f *announcementsFile, classify patternClassifier) *conditionsDecoder {
+	return &conditionsDecoder{f: f, classify: classify, conditions: map[decodedKey]decoded{}, lists: map[decodedKey]decoded{}, reported: map[problemKey]bool{}}
 }
 
 func (d *conditionsDecoder) problem(code, place, text string, n *Node) {
+	key := problemKey{code: code, node: d.f.deref(n)}
+	if key.node == nil {
+		key.place = place
+	}
+	if d.reported[key] {
+		return
+	}
+	d.reported[key] = true
 	span := Span{}
 	if n != nil {
 		span = n.Span
@@ -73,60 +118,84 @@ func (d *conditionsDecoder) problem(code, place, text string, n *Node) {
 	d.problems = append(d.problems, announcementProblem{code: code, text: place + ": " + text, expected: announcementEntryHints[code], span: span})
 }
 
-// decodeConditions reads an entry's conditions as sb does, but past a
-// problem: each value's first problem is reported, and a condition with
-// one is not looked into further.
-func decodeConditions(f *announcementsFile, e *announcementEntry, classify patternClassifier) announcementConditions {
+// decode reads an entry's conditions as sb does, but past a problem: each
+// value's first problem is reported, and a condition with one is not looked
+// into further. A problem of a node an earlier entry shares, through an
+// alias, was reported there.
+func (d *conditionsDecoder) decode(e *announcementEntry) announcementConditions {
 	result := announcementConditions{node: e.conditions}
-	if e.conditions == nil || f.null(e.conditions) {
+	if e.conditions == nil || d.f.null(e.conditions) {
 		return result
 	}
 	result.present = true
-	d := &conditionsDecoder{f: f, classify: classify}
-	list, ok := d.list(e.conditions, "conditions", 0)
-	if ok {
-		count := 0
-		for _, c := range list {
-			count += c.count()
+	d.problems = nil
+	found := d.list(e.conditions, "conditions", 0)
+	valid := found.ok
+	if found.ok && found.count > announcementMaxConditions {
+		valid = false
+		count := fmt.Sprintf("has %d conditions", found.count)
+		if found.count == conditionsCountCap {
+			count = fmt.Sprintf("has more than %d conditions", conditionsCountCap-1)
 		}
-		if count > announcementMaxConditions {
-			d.problem(announcementTooMany, "conditions", fmt.Sprintf("has %d conditions; at most %d", count, announcementMaxConditions), e.conditions)
-		}
+		d.problem(announcementTooMany, "conditions", fmt.Sprintf("%s; at most %d", count, announcementMaxConditions), e.conditions)
 	}
 	result.problems = d.problems
-	if len(d.problems) == 0 {
-		result.list = list
+	if valid {
+		result.list = found.list
 	}
 	return result
 }
 
 // list is a list of conditions at place, whose members are at depth+1.
-func (d *conditionsDecoder) list(n *Node, place string, depth int) ([]*announcementCondition, bool) {
+func (d *conditionsDecoder) list(n *Node, place string, depth int) decoded {
 	node := d.f.deref(n)
+	key := decodedKey{node, depth}
+	if found, ok := d.lists[key]; ok {
+		return found
+	}
+	found := d.decodeList(n, node, place, depth)
+	d.lists[key] = found
+	return found
+}
+
+func (d *conditionsDecoder) decodeList(n, node *Node, place string, depth int) decoded {
 	if node.Kind != "sequence" {
 		d.problem(announcementNotAList, place, "must be a list, not "+d.f.kindName(n), n)
-		return nil, false
+		return decoded{}
 	}
-	var list []*announcementCondition
-	ok := true
+	found := decoded{ok: true}
 	for i, item := range node.Items {
-		c, fine := d.condition(item, fmt.Sprintf("%s[%d]", place, i), depth+1)
-		ok = ok && fine
-		list = append(list, c)
+		member := d.condition(item, fmt.Sprintf("%s[%d]", place, i), depth+1)
+		found.ok = found.ok && member.ok
+		found.list = append(found.list, member.condition)
+		found.count = addCount(found.count, member.count)
 	}
-	return list, ok
+	return found
 }
 
 // condition is one condition at place and depth: a mapping with one kind.
-func (d *conditionsDecoder) condition(n *Node, place string, depth int) (*announcementCondition, bool) {
+func (d *conditionsDecoder) condition(n *Node, place string, depth int) decoded {
 	if depth > announcementMaxDepth {
 		d.problem(announcementTooDeep, place, fmt.Sprintf("nested deeper than %d", announcementMaxDepth), n)
-		return nil, false
+		return decoded{}
 	}
 	node := d.f.deref(n)
+	key := decodedKey{node, depth}
+	if found, ok := d.conditions[key]; ok {
+		return found
+	}
+	c, ok, count := d.decodeCondition(n, node, place, depth)
+	found := decoded{condition: c, ok: ok, count: addCount(1, count)}
+	d.conditions[key] = found
+	return found
+}
+
+// decodeCondition decodes a condition: what it holds, whether it is valid,
+// and how many conditions are inside it.
+func (d *conditionsDecoder) decodeCondition(n, node *Node, place string, depth int) (*announcementCondition, bool, int) {
 	if node.Kind != "mapping" {
 		d.problem(announcementNotAMapping, place, "must be a mapping with one kind, not "+d.f.kindName(n), n)
-		return nil, false
+		return nil, false, 0
 	}
 	if len(node.Entries) != 1 {
 		text := "has no kind; a condition has exactly one"
@@ -138,7 +207,7 @@ func (d *conditionsDecoder) condition(n *Node, place string, depth int) (*announ
 			text = fmt.Sprintf("has %d kinds (%s); a condition has exactly one", len(keys), strings.Join(keys, ", "))
 		}
 		d.problem(announcementKindCount, place, text, n)
-		return nil, false
+		return nil, false, 0
 	}
 	key, value := node.Entries[0].Key, node.Entries[0].Value
 	kind := d.keyText(key)
@@ -148,14 +217,14 @@ func (d *conditionsDecoder) condition(n *Node, place string, depth int) (*announ
 	case "folder", "file", "folder_match", "file_match", "role":
 		if value == nil || d.f.null(value) {
 			d.problem(announcementEmpty, here, "is empty", d.at(value, key))
-			return c, false
+			return c, false, 0
 		}
 	}
 	switch kind {
 	case "folder", "file", "folder_match", "file_match":
 		spec, ok := d.pathSpec(value, here, kind == "folder_match" || kind == "file_match")
 		c.text, c.role, c.literal = spec.text, spec.role, spec.literal
-		return c, ok
+		return c, ok, 0
 	case "role":
 		text, ok := d.string(value, here)
 		if ok && !roleNamePattern.MatchString(text) {
@@ -163,30 +232,30 @@ func (d *conditionsDecoder) condition(n *Node, place string, depth int) (*announ
 			ok = false
 		}
 		c.role = text
-		return c, ok
+		return c, ok, 0
 	case "any", "all":
 		if value == nil || d.f.null(value) {
 			d.problem(announcementEmpty, here, "is empty", d.at(value, key))
-			return c, false
+			return c, false, 0
 		}
-		members, ok := d.list(value, here, depth)
-		if ok && len(members) == 0 {
+		members := d.list(value, here, depth)
+		if members.ok && len(members.list) == 0 {
 			d.problem(announcementEmpty, here, "is empty", value)
-			return c, false
+			return c, false, 0
 		}
-		c.members = members
-		return c, ok
+		c.members = members.list
+		return c, members.ok, members.count
 	case "not":
 		if value == nil || d.f.null(value) {
 			d.problem(announcementEmpty, here, "is empty", d.at(value, key))
-			return c, false
+			return c, false, 0
 		}
-		inner, ok := d.condition(value, here, depth+1)
-		c.members = []*announcementCondition{inner}
-		return c, ok
+		inner := d.condition(value, here, depth+1)
+		c.members = []*announcementCondition{inner.condition}
+		return c, inner.ok, inner.count
 	}
 	d.problem(announcementUnknownKind, place, "unknown kind `"+announcementShown(kind)+"`; the kinds are "+announcementKinds, key)
-	return nil, false
+	return nil, false, 0
 }
 
 // at is a value's node, or its key when the value is empty.
@@ -370,27 +439,37 @@ func projectConditions(p *Project, s *Source) (*announcementsFile, []announcemen
 		return f, nil
 	}
 	if f.conditions == nil {
+		d := newConditionsDecoder(f, patternComponents)
 		f.conditions = make([]announcementConditions, len(f.entries))
 		for i, e := range f.entries {
-			f.conditions[i] = decodeConditions(f, e, patternComponents)
+			f.conditions[i] = d.decode(e)
 		}
 	}
 	return f, f.conditions
 }
 
 // literalPatterns are the valid folder_match and file_match conditions whose
-// components are all plain, with what each says the same as.
-func literalPatterns(list []*announcementCondition, visit func(c *announcementCondition, plain string)) {
-	for _, c := range list {
-		switch {
-		case c == nil:
-		case c.literal && c.kind == "folder_match":
-			visit(c, "folder")
-		case c.literal && c.kind == "file_match":
-			visit(c, "file")
-		default:
-			literalPatterns(c.members, visit)
+// components are all plain, with what each says the same as. A condition
+// several places share through an alias is visited once, at its first.
+func literalPatterns(conditions []announcementConditions, visit func(entry int, c *announcementCondition, plain string)) {
+	seen := map[*Node]bool{}
+	var walk func(entry int, list []*announcementCondition)
+	walk = func(entry int, list []*announcementCondition) {
+		for _, c := range list {
+			switch {
+			case c == nil:
+			case c.literal && (c.kind == "folder_match" || c.kind == "file_match"):
+				if !seen[c.key] {
+					seen[c.key] = true
+					visit(entry, c, strings.TrimSuffix(c.kind, "_match"))
+				}
+			default:
+				walk(entry, c.members)
+			}
 		}
+	}
+	for i, found := range conditions {
+		walk(i, found.list)
 	}
 }
 
@@ -398,15 +477,14 @@ func checkAnnouncementConditions(p *Project, s *Source) []Diagnostic {
 	f, conditions := projectConditions(p, s)
 	var ds []Diagnostic
 	for i, found := range conditions {
-		e := f.entries[i]
 		for _, problem := range found.problems {
-			ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, e.label()))
+			ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[i].label()))
 		}
-		literalPatterns(found.list, func(c *announcementCondition, plain string) {
-			problem := announcementProblem{code: announcementLiteralPattern, text: c.place + ": `" + announcementShown(c.text) + "` has no metacharacters; use `" + plain + "`", expected: announcementEntryHints[announcementLiteralPattern], span: c.key.Span}
-			ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, e.label()))
-		})
 	}
+	literalPatterns(conditions, func(entry int, c *announcementCondition, plain string) {
+		problem := announcementProblem{code: announcementLiteralPattern, text: c.place + ": `" + announcementShown(c.text) + "` has no metacharacters; use `" + plain + "`", expected: announcementEntryHints[announcementLiteralPattern], span: c.key.Span}
+		ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[entry].label()))
+	})
 	return ds
 }
 
@@ -414,28 +492,30 @@ var literalPatternFixProvider = structuralFixProvider{propose: literalPatternFix
 
 // literalPatternFixes renames each ANN-C040 condition's kind to the one that
 // says the same: folder_match to folder, file_match to file. Only the key's
-// _match goes; its quoting and every other byte stay.
-func literalPatternFixes(s *Source) []structuralFix {
+// _match goes; its quoting and every other byte stay. Given the analysis's
+// project, it reuses the conditions the analysis decoded.
+func literalPatternFixes(p *Project, s *Source) []structuralFix {
 	if !announcementsSource(s) {
 		return nil
 	}
-	_, conditions := projectConditions(nil, s)
-	var fixes []structuralFix
-	for _, found := range conditions {
-		literalPatterns(found.list, func(c *announcementCondition, plain string) {
-			key := c.key
-			if key.Kind == "alias" || key.Tag != "" || key.Anchor != "" || key.Style != "plain" && key.Style != "single-quoted" && key.Style != "double-quoted" {
-				return
-			}
-			raw := string(s.Data[key.Span.Start:key.Span.End])
-			at := strings.Index(raw, c.kind)
-			if at < 0 || strings.Count(raw, c.kind) != 1 {
-				return
-			}
-			start := key.Span.Start + at + len(plain)
-			edit := Edit{Span: Span{start, start + len("_match")}}
-			fixes = append(fixes, structuralFix{rule: announcementsConditionsRule, span: key.Span, edits: []Edit{edit}, node: key, value: plain})
-		})
+	f, conditions := projectConditions(p, s)
+	if f == nil || f.failure != nil {
+		return nil
 	}
+	var fixes []structuralFix
+	literalPatterns(conditions, func(_ int, c *announcementCondition, plain string) {
+		key := c.key
+		if key.Kind == "alias" || key.Tag != "" || key.Anchor != "" || key.Style != "plain" && key.Style != "single-quoted" && key.Style != "double-quoted" {
+			return
+		}
+		raw := string(s.Data[key.Span.Start:key.Span.End])
+		at := strings.Index(raw, c.kind)
+		if at < 0 || strings.Count(raw, c.kind) != 1 {
+			return
+		}
+		start := key.Span.Start + at + len(plain)
+		edit := Edit{Span: Span{start, start + len("_match")}}
+		fixes = append(fixes, structuralFix{rule: announcementsConditionsRule, span: key.Span, edits: []Edit{edit}, node: key, value: plain})
+	})
 	return fixes
 }

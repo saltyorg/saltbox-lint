@@ -24,17 +24,25 @@ type structuralFix struct {
 // Rules select shared providers. Each provider runs once per source, and only
 // proposals belonging to registered rules can enter the common verifier.
 type structuralFixProvider struct {
-	propose         func(*Source) []structuralFix
+	// propose is given the analysis's project when it runs on an analysed
+	// source, so it can reuse what the analysis derived, and nil for a source
+	// the verifier parsed itself.
+	propose         func(*Project, *Source) []structuralFix
 	requireProposal bool
 }
 
 var (
-	expressionFixProvider     = structuralFixProvider{propose: expressionStructuralFixes}
-	representationFixProvider = structuralFixProvider{propose: representationStructuralFixes, requireProposal: true}
+	expressionFixProvider     = structuralFixProvider{propose: sourceOnly(expressionStructuralFixes)}
+	representationFixProvider = structuralFixProvider{propose: sourceOnly(representationStructuralFixes), requireProposal: true}
 	// Conditional wrapping is performed after structural edits and independently
 	// verified as whitespace. It does not propose a YAML node replacement.
 	conditionalFixProvider = structuralFixProvider{}
 )
+
+// sourceOnly is a provider that derives everything from the source.
+func sourceOnly(propose func(*Source) []structuralFix) func(*Project, *Source) []structuralFix {
+	return func(_ *Project, s *Source) []structuralFix { return propose(s) }
+}
 
 func structuralFixes(s *Source) []structuralFix {
 	var fixes []structuralFix
@@ -46,7 +54,7 @@ func structuralFixes(s *Source) []structuralFix {
 		}
 		proposals, ok := providers[provider]
 		if !ok {
-			proposals = provider.propose(s)
+			proposals = provider.propose(nil, s)
 			providers[provider] = proposals
 		}
 		for _, proposal := range proposals {
@@ -327,7 +335,7 @@ func minimalEdits(base []byte, edits []Edit) []Edit {
 	return result
 }
 
-func attachStructuralFixes(s *Source, ds []Diagnostic) {
+func attachStructuralFixes(p *Project, s *Source, ds []Diagnostic) {
 	var rules []string
 	providers := map[string]*structuralFixProvider{}
 	for _, rule := range Rules() {
@@ -347,7 +355,7 @@ func attachStructuralFixes(s *Source, ds []Diagnostic) {
 		}
 		candidates, ok := proposals[provider]
 		if !ok {
-			candidates = provider.propose(s)
+			candidates = provider.propose(p, s)
 			proposals[provider] = candidates
 		}
 		for _, proposal := range candidates {

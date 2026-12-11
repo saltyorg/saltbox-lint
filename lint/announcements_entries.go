@@ -160,62 +160,104 @@ func checkAnnouncementEntries(p *Project, s *Source) []Diagnostic {
 		return nil
 	}
 	var ds []Diagnostic
+	add := func(e *announcementEntry, code, text string, span Span, related ...RelatedLocation) *Diagnostic {
+		ds = append(ds, announcementDiagnostic(s, announcementsEntryRule, announcementProblem{code: code, text: text, expected: announcementEntryHints[code], span: span, related: related}, e.label()))
+		return &ds[len(ds)-1]
+	}
+	// An entry, or a message, that an alias copies has its problems reported
+	// once, at its first place.
+	checked := map[*Node]bool{}
+	first := func(n *Node) bool {
+		n = f.deref(n)
+		if n == nil {
+			return true
+		}
+		if checked[n] {
+			return false
+		}
+		checked[n] = true
+		return true
+	}
 	seen := map[[2]string]*announcementEntry{}
 	for _, e := range f.entries {
-		add := func(code, text string, span Span, related ...RelatedLocation) {
-			ds = append(ds, announcementDiagnostic(s, announcementsEntryRule, announcementProblem{code: code, text: text, expected: announcementEntryHints[code], span: span, related: related}, e.label()))
-		}
-		for _, field := range []struct{ name, value string }{{"date", e.date}, {"title", e.title}, {"message", e.message}} {
-			if strings.TrimSpace(field.value) == "" {
-				add(announcementFieldMissing, "`"+field.name+"` is missing", f.where(e, field.name))
-			}
-		}
-		if e.date != "" && !longDate(e.date) {
-			add(announcementDateFormat, "`date` '"+announcementShown(e.date)+"' isn't a date as YYYY-MM-DD", f.where(e, "date"))
-		}
-		for _, field := range []struct{ name, value string }{{"required_folder", e.requiredFolder}, {"required_file", e.requiredFile}} {
-			if field.value != "" {
-				add(announcementLegacyKey, "`"+field.name+"` is read only by sb-go; use `conditions`", f.key(e, field.name).Span)
-			}
-		}
-		for _, key := range e.unknown {
-			text := "merge keys (`<<`) aren't supported in announcements files"
-			if k := f.deref(key); yamlNodeKind(k) != "scalar" || !announcementMergeKey(k) {
-				name := f.kindName(key)
-				if yamlNodeKind(k) == "scalar" {
-					name = k.Value
-				}
-				text = "`" + announcementShown(name) + "` isn't an entry key; the keys are date, title, message, migration and conditions"
-			}
-			add(announcementUnknownKey, text, key.Span)
-		}
-		if e.message != "" && f.failure == nil {
-			problems, err := messageProblems(e.message)
-			if err != nil {
-				// Not a finding: the analysis fails (announcementsFile.failure).
-				f.failure = err
-			}
-			// sb reports every problem, in its order, two alike included.
-			for i, problem := range problems {
-				add(problem.code, announcementShown(problem.text), f.where(e, "message"))
-				ds[len(ds)-1].sequence = i + 1
-			}
-		}
-		if e.migrationRequired && strings.TrimSpace(e.migrationTag) == "" {
-			span := f.where(e, "migration")
-			if required := f.get(e.migration, "required"); required != nil {
-				span = required.Span
-			}
-			add(announcementMigrationTagMissing, "`migration.required` is true and `migration.tag` is empty", span)
+		if first(e.node) {
+			f.checkEntry(e, add, first)
 		}
 		if e.date != "" || e.title != "" {
 			identity := [2]string{e.date, e.title}
 			if first := seen[identity]; first != nil {
-				add(announcementDuplicateEntry, fmt.Sprintf("same date and title as entry %d", first.number), f.entrySpan(e), RelatedLocation{Path: s.Path, Span: f.entrySpan(first), Message: "the first entry with this date and title"})
+				add(e, announcementDuplicateEntry, fmt.Sprintf("same date and title as entry %d", first.number), f.entrySpan(e), RelatedLocation{Path: s.Path, Span: f.entrySpan(first), Message: "the first entry with this date and title"})
 			} else {
 				seen[identity] = e
 			}
 		}
 	}
 	return ds
+}
+
+// checkEntry reports an entry's own problems, all but a repeated date and
+// title. first reports whether a node is met for the first time.
+func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announcementEntry, code, text string, span Span, related ...RelatedLocation) *Diagnostic, first func(*Node) bool) {
+	for _, field := range []struct{ name, value string }{{"date", e.date}, {"title", e.title}, {"message", e.message}} {
+		if strings.TrimSpace(field.value) == "" {
+			add(e, announcementFieldMissing, "`"+field.name+"` is missing", f.where(e, field.name))
+		}
+	}
+	if e.date != "" && !longDate(e.date) {
+		add(e, announcementDateFormat, "`date` '"+announcementShown(e.date)+"' isn't a date as YYYY-MM-DD", f.where(e, "date"))
+	}
+	for _, field := range []struct{ name, value string }{{"required_folder", e.requiredFolder}, {"required_file", e.requiredFile}} {
+		if field.value != "" {
+			add(e, announcementLegacyKey, "`"+field.name+"` is read only by sb-go; use `conditions`", f.key(e, field.name).Span)
+		}
+	}
+	for _, key := range e.unknown {
+		text := "merge keys (`<<`) aren't supported in announcements files"
+		if k := f.deref(key); yamlNodeKind(k) != "scalar" || !announcementMergeKey(k) {
+			name := f.kindName(key)
+			if yamlNodeKind(k) == "scalar" {
+				name = k.Value
+			}
+			text = "`" + announcementShown(name) + "` isn't an entry key; the keys are date, title, message, migration and conditions"
+		}
+		add(e, announcementUnknownKey, text, key.Span)
+	}
+	if e.message != "" && f.failure == nil && first(e.fields["message"]) {
+		problems, err := f.messageProblems(e.message)
+		if err != nil {
+			// Not a finding: the analysis fails (announcementsFile.failure).
+			f.failure = err
+		}
+		// sb reports every problem, in its order, two alike included.
+		for i, problem := range problems {
+			add(e, problem.code, announcementShown(problem.text), f.where(e, "message")).sequence = i + 1
+		}
+	}
+	if e.migrationRequired && strings.TrimSpace(e.migrationTag) == "" {
+		span := f.where(e, "migration")
+		if required := f.get(e.migration, "required"); required != nil {
+			span = required.Span
+		}
+		add(e, announcementMigrationTagMissing, "`migration.required` is true and `migration.tag` is empty", span)
+	}
+}
+
+// messageResult is what the Markdown check found in a message's text.
+type messageResult struct {
+	problems []messageProblem
+	err      error
+}
+
+// messageProblems checks a message's Markdown once per text: messages that
+// say the same are read once.
+func (f *announcementsFile) messageProblems(message string) ([]messageProblem, error) {
+	if found, ok := f.messages[message]; ok {
+		return found.problems, found.err
+	}
+	problems, err := messageProblems(message)
+	if f.messages == nil {
+		f.messages = map[string]messageResult{}
+	}
+	f.messages[message] = messageResult{problems, err}
+	return problems, err
 }

@@ -301,7 +301,7 @@ func TestAnnouncementRegexClassifierFailure(t *testing.T) {
 	if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), announcementsPath+": ") || ds != nil {
 		t.Fatalf("diagnostics %+v, error %v; want no diagnostics and the classifier's error", ds, err)
 	}
-	if fixes := literalPatternFixes(s); len(fixes) != 0 {
+	if fixes := literalPatternFixes(nil, s); len(fixes) != 0 {
 		t.Fatalf("fixes %+v, want none", fixes)
 	}
 	defer func() {

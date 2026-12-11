@@ -59,6 +59,8 @@ type announcementsFile struct {
 	anchors map[*Node]*Node
 	// conditions are the entries' conditions, read once (projectConditions).
 	conditions []announcementConditions
+	// messages are the Markdown checks' results, by message text.
+	messages map[string]messageResult
 	// failure is why a pattern component wasn't classified: a failure of
 	// the linter, which fails the analysis (AnalyzeChecked).
 	failure error

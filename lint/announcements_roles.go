@@ -43,10 +43,16 @@ func checkAnnouncementRoles(p *Project, s *Source) []Diagnostic {
 	catalog := projectRoleCatalog(p)
 	complete := p.Name == "saltbox" || p.saltbox != nil
 	readable := map[*roleMeta]bool{}
+	// A condition an alias copies is reported once, at its first place.
+	named := map[*Node]bool{}
 	var ds []Diagnostic
 	for i, found := range conditions {
 		e := f.entries[i]
 		namedRoles(found.list, func(c *announcementCondition) {
+			if named[f.deref(c.value)] {
+				return
+			}
+			named[f.deref(c.value)] = true
 			m := announcementRoleLookup(p, catalog, c.role)
 			if m == nil && !complete {
 				return
