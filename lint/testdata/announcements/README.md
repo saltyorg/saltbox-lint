@@ -131,6 +131,14 @@ into the ordinary tests.
 | A byte order mark, then `---` | no problem | ANN-F001: the parser's "unexpected key name" |
 | A byte order mark, then `...` | ANN-F001: a `...` with no document before it | ANN-F003: the mark and `...` are read as a scalar |
 
+One difference is in the order, not the parser. sb refuses a mapping key
+that is an alias to a list or a mapping (ANN-F001, "a mapping key must be a
+scalar, not a collection", at the alias) in the same pass over the document
+as nesting past its limits, so whichever comes first is reported. The
+linter finds the nesting in the text before it parses, so with both in a
+file it reports the nesting even when the key comes first; with only the
+key, it reports the key as sb does.
+
 The parser's own syntax errors are worded as the parser words them, not as
 sb does, and a few are placed differently (`a: [` then `---` is at the `[`,
 where sb reports the `---`); the code is ANN-F001 either way.

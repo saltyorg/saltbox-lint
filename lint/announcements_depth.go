@@ -22,10 +22,20 @@ const yamlFlowTooDeepMessage = "syntax error: recursion limit exceeded"
 
 const yamlTooDeepHint = "Nest collections less deeply: sb reads at most 23,000 levels, an alias counting as what it copies, and at most 255 levels of [ and { brackets."
 
+// yamlCollectionKeyMessage is sb's words (sb-rust's
+// crates/cli-core/src/config/yaml.rs, COLLECTION_KEY) for a mapping key
+// that is a collection or an alias to one, which Ansible's loader refuses
+// too ("found unhashable key").
+const yamlCollectionKeyMessage = "syntax error: a mapping key must be a scalar, not a collection"
+
+const yamlCollectionKeyHint = "Use a scalar as the key: Ansible's loader can't use a list or a mapping as a mapping key, through an alias either."
+
 // yamlTreeTooDeep is the node at which a parsed document nests deeper than
 // sb reads, and sb's words for it: deeper than limit, counted as sb counts,
 // each open collection and an alias as the height of what it names, or
-// brackets deeper than flowLimit. It is nil when the document doesn't.
+// brackets deeper than flowLimit. sb's same pass over the document refuses
+// a mapping key that is a collection, or an alias to a finished one, there
+// too, whichever comes first. It is nil when the document has neither.
 func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, flowLimit int) (*Node, string) {
 	heights := map[*Node]int{}
 	var stop *Node
@@ -65,6 +75,14 @@ func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, fl
 		}
 		tallest := 0
 		for _, entry := range n.Entries {
+			if key := entry.Key; key != nil && stop == nil {
+				switch {
+				case key.Kind == "mapping", key.Kind == "sequence",
+					key.Kind == "alias" && heights[anchors[key]] > 0:
+					stop, message = key, yamlCollectionKeyMessage
+					return 0
+				}
+			}
 			tallest = max(tallest, height(entry.Key, open, flow), height(entry.Value, open, flow))
 		}
 		for _, item := range n.Items {

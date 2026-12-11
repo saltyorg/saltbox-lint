@@ -155,7 +155,11 @@ func loadAnnouncements(s *Source) *announcementsFile {
 	// limits; the parsed tree is counted too. sb refuses it before anything
 	// the constructor refuses.
 	if at, message := yamlTreeTooDeep(root, anchors, s.Data, yamlMaxDepth, yamlMaxFlowLevel); at != nil {
-		f.problems = append(f.problems, announcementProblem{code: announcementYAMLSyntax, text: message, expected: yamlTooDeepHint, span: Span{at.Span.Start, at.Span.Start + 1}})
+		hint := yamlTooDeepHint
+		if message == yamlCollectionKeyMessage {
+			hint = yamlCollectionKeyHint
+		}
+		f.problems = append(f.problems, announcementProblem{code: announcementYAMLSyntax, text: message, expected: hint, span: Span{at.Span.Start, at.Span.Start + 1}})
 		return f
 	}
 	if refusal != nil {
