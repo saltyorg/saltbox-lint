@@ -159,6 +159,9 @@ func TestAnnouncementConditionsInvalid(t *testing.T) {
 		{"mapping value", `[{file: {a: 1}}]`, []announcementExpectation{{announcementNotAString, "conditions[0].file: must be a string, not a mapping", "{a: 1}"}}},
 		{"relative", `[{folder: "opt/x"}]`, []announcementExpectation{{announcementNotAbsolute, "conditions[0].folder: `opt/x` isn't an absolute path or a placeholder", `"opt/x"`}}},
 		{"placeholder prefix", `[{folder: "{appdata}-old/x"}]`, []announcementExpectation{{announcementNotAbsolute, "`{appdata}-old/x` isn't", `"{appdata}-old/x"`}}},
+		// A placeholder's shape has no } inside, so these aren't of it.
+		{"brace in a role placeholder", `[{folder: "{role:a}b}/x"}]`, []announcementExpectation{{announcementNotAbsolute, "`{role:a}b}/x` isn't an absolute path or a placeholder", `"{role:a}b}/x"`}}},
+		{"brace in an appdata argument", `[{folder: "{appdata:x}y}"}]`, []announcementExpectation{{announcementNotAbsolute, "`{appdata:x}y}` isn't an absolute path or a placeholder", `"{appdata:x}y}"`}}},
 		{"root alone", `[{folder: "/"}]`, []announcementExpectation{{announcementEmptyComponent, "`/` has an empty component", `"/"`}}},
 		{"trailing slash", `[{folder: "/srv/"}]`, []announcementExpectation{{announcementEmptyComponent, "`/srv/` has an empty component", `"/srv/"`}}},
 		{"dot dot", `[{file: "/srv/../x"}]`, []announcementExpectation{{announcementDotComponent, "`/srv/../x` has a `..` component", `"/srv/../x"`}}},

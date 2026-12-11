@@ -298,13 +298,17 @@ func (d *conditionsDecoder) string(n *Node, place string) (string, bool) {
 	return text, true
 }
 
-// announcementPlaceholder is the inside of a component written as a
-// placeholder, {word} or {word:...}, the word lower-case letters and _.
+// announcementPlaceholder is the inside of a component of a placeholder's
+// shape, the whole component matching \{[a-z_]+(?::[^}]*)?\}: {word} or
+// {word:...}, the word lower-case letters and _, no } inside.
 func announcementPlaceholder(component string) (string, bool) {
 	if len(component) < 2 || component[0] != '{' || component[len(component)-1] != '}' {
 		return "", false
 	}
 	inner := component[1 : len(component)-1]
+	if strings.Contains(inner, "}") {
+		return "", false
+	}
 	word, _, _ := strings.Cut(inner, ":")
 	if word == "" {
 		return "", false
