@@ -75,6 +75,42 @@ func assertTooDeep(t *testing.T, text, message string, at int) {
 	}
 }
 
+// The loader limits as the contract states them (ANN-F001), each pinned at
+// its edge with the contract's own examples, checked against sb:
+//   - aliases copy at most 100,000 nodes in the file, a value costing 1 per
+//     scalar, list and mapping and 1 per mapping key: a 100-node anchored list
+//     aliased 1,000 times passes, 1,001 times fails at the 1,001st alias;
+//   - nesting is at most 23,000 collections, the root included: the root and
+//     22,999 compact block lists pass, one more fails at it;
+//   - flow brackets nest at most 255 deep; the 256th fails.
+func TestAnnouncementsLoaderLimitsAsTheContractStates(t *testing.T) {
+	aliases := func(count int) string {
+		return "l: &l [" + strings.TrimSuffix(strings.Repeat("0, ", 99), ", ") + "]\nx: [" + strings.TrimSuffix(strings.Repeat("*l, ", count), ", ") + "]\nannouncements: []\n"
+	}
+	if ds := announcementFindings(t, aliases(1000)); len(ds) != 0 {
+		t.Errorf("1,000 aliases of a 100-node list: %+v", ds)
+	}
+	text := aliases(1001)
+	ds := announcementFindings(t, text)
+	if len(ds) != 1 || ds[0].Message != yamlAliasBudgetMessage+" [ANN-F001]" || ds[0].Span.Start != strings.LastIndex(text, "*l") {
+		t.Errorf("1,001 aliases of a 100-node list: %+v, want the budget at the last alias", ds)
+	}
+	for _, root := range []struct{ name, text string }{{"a list root", ""}, {"a mapping root", "a:\n"}} {
+		lists := yamlMaxDepth
+		if root.text != "" {
+			lists--
+		}
+		if ds := announcementFindings(t, root.text+strings.Repeat("- ", lists)+"x\n"); len(ds) != 0 && (root.text != "" || ds[0].Code != announcementRootNotMapping) {
+			t.Errorf("%s and %d compact block lists: %+v", root.name, lists, ds)
+		}
+		assertTooDeep(t, root.text+strings.Repeat("- ", lists+1)+"x\n", yamlTooDeepMessage, len(root.text)+2*lists)
+	}
+	if ds := announcementFindings(t, "a: "+strings.Repeat("[", 255)+strings.Repeat("]", 255)+"\n"); len(ds) != 0 {
+		t.Errorf("255 brackets: %+v", ds)
+	}
+	assertTooDeep(t, "a: "+strings.Repeat("[", 256)+strings.Repeat("]", 256)+"\n", yamlFlowTooDeepMessage, 3+255)
+}
+
 // An alias counts as the collections it copies: the alias that takes the
 // depth past the limit is refused there.
 func TestAnnouncementsDepthLimitAlias(t *testing.T) {
