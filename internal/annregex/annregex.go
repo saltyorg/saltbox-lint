@@ -76,10 +76,10 @@ const MaxComponentBytes = 4096
 // mostly Unicode tables). A component takes it to 28 pages at most, since
 // regex's own 64 KiB size limit stops a big compile early. A message takes
 // what pulldown-cmark's event tree needs, about one node per byte: the
-// Markdown vectors stay under 32 pages, and the worst 1 MiB messages
-// measured (a megabyte of "[", "a\n" or "$") take 2,096 pages, 131 MiB,
-// while it doubles the tree's capacity. A call past the limit traps and
-// returns an error.
+// Markdown vectors stay under 32 pages, and the worst messages measured, of
+// MaxMessageBytes (1.5 MiB of ">", "[", "<", "a\n" or "$"), take 3,133
+// pages, 196 MiB, while it doubles the tree's capacity; 1 MiB takes 2,096.
+// A call past the limit traps and returns an error.
 const memoryLimitPages = 4096
 
 // keepPages is the most memory, in pages, an instance may hold after a
@@ -129,8 +129,11 @@ const (
 )
 
 // MaxMessageBytes is the longest message MessageProblems accepts: the
-// contract's 1 MiB file limit (ANN-E001), which no message can exceed.
-const MaxMessageBytes = 1 << 20
+// longest a file within the contract's 1 MiB limit (ANN-F005) can hold. A
+// message is longest when written in double quotes as \L or \P escapes,
+// each two bytes that YAML decodes to U+2028 or U+2029, three bytes in
+// UTF-8: no escape grows more, so the message is under 1.5 MiB.
+const MaxMessageBytes = 3 << 19
 
 // MessageProblem is one Markdown problem of a message.
 type MessageProblem struct {

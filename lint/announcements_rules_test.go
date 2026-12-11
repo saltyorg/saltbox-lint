@@ -354,6 +354,27 @@ func TestAnnouncementMessageMarkdown(t *testing.T) {
 		announcementExpectation{announcementMessageHTML, "`message` has HTML, which sb shows as text: '<div>' [ANN-E020]", "|\n      <div>\n      text\n      </div>\n"})
 }
 
+// The longest message a 1 MiB file holds is checked: \L in double quotes
+// decodes two bytes to U+2028's three, so 800 KB of them is a 1.2 MB message,
+// and a file of nothing else nearly 1.5 MiB. U+2028 is white space, so a
+// message of nothing else is missing, as sb trims it.
+func TestAnnouncementMessageLongestDecoded(t *testing.T) {
+	for _, c := range []struct {
+		before string
+		code   string
+	}{{"", announcementFieldMissing}, {"<b>", announcementMessageHTML}} {
+		for _, escapes := range []int{400_000, (announcementsMaxBytes - 100) / 2} {
+			text := "announcements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    message: \"" + c.before + strings.Repeat(`\L`, escapes) + "\"\n"
+			if len(text) > announcementsMaxBytes {
+				t.Fatalf("the file is %d bytes", len(text))
+			}
+			if ds := announcementFindings(t, text); len(ds) != 1 || ds[0].Code != c.code {
+				t.Errorf("%q and %d escapes: %+v, want one %s", c.before, escapes, ds, c.code)
+			}
+		}
+	}
+}
+
 // A Markdown check that can't answer fails the analysis instead of
 // reporting a finding.
 func TestAnnouncementMessageCheckerFailure(t *testing.T) {

@@ -369,7 +369,7 @@ func TestMessageCallerErrors(t *testing.T) {
 }
 
 // The longest messages fit the memory limit, even those that need the most
-// memory measured; an instance grown past keepPages is dropped afterwards,
+// memory measured (">", 3,133 pages of memoryLimitPages's 4,096); an instance grown past keepPages is dropped afterwards,
 // and the next call gets a fresh one. Compiled only: interpreting a
 // megabyte of brackets takes seconds.
 func TestHugeMessages(t *testing.T) {
@@ -382,11 +382,16 @@ func TestHugeMessages(t *testing.T) {
 	for _, c := range []struct {
 		unit     string
 		problems int
+		// small is a message that needs little memory: its instance is kept.
+		small bool
 	}{
-		{"[", 0},
-		{"a\n", 0},
-		{"[x][]", MaxMessageBytes / 5},
-		{"<b>", MaxMessageBytes / 3},
+		{"[", 0, false},
+		{">", 0, false},
+		{"a\n", 0, false},
+		{"[x][]", MaxMessageBytes / 5, false},
+		{"<b>", MaxMessageBytes / 3, false},
+		// What 1 MiB of \L escapes in double quotes decodes to.
+		{"\u2028", 0, true},
 	} {
 		message := strings.Repeat(c.unit, MaxMessageBytes/len(c.unit))
 		got, err := checker.MessageProblems(ctx, message)
@@ -396,8 +401,8 @@ func TestHugeMessages(t *testing.T) {
 		if len(got) != c.problems {
 			t.Errorf("%q × %d: %d problems, want %d", c.unit, len(message)/len(c.unit), len(got), c.problems)
 		}
-		if checker.engine.inst != nil {
-			t.Errorf("%q × %d: the grown instance was kept", c.unit, len(message)/len(c.unit))
+		if (checker.engine.inst != nil) != c.small {
+			t.Errorf("%q × %d: instance kept %v, want %v", c.unit, len(message)/len(c.unit), checker.engine.inst != nil, c.small)
 		}
 	}
 	if got, err := checker.MessageProblems(ctx, "<b>"); err != nil || !slices.Equal(got, []MessageProblem{html("<b>")}) {
