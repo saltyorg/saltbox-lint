@@ -35,7 +35,9 @@ internal/annregex/wasm-build/PROVENANCE.md.
 
 All distributed CLI archives and VSIXs also include a licenses/ directory with
 complete license/notice texts for vendored Go modules, the Go runtime, Nuri,
-Oniguruma and embedded assets. licenses/inventory.json records content hashes.
+go-yaml, Oniguruma, embedded assets, and the regex crates and Rust standard
+library in annregex.wasm (licenses/annregex/). licenses/inventory.json records
+content hashes.
 SOURCE.json identifies the exact corresponding-source archive and SHA-256.
 That adjacent archive includes modified Nuri source, its original WASM C wrapper
 and build recipes, Oniguruma 6.9.10 source, vendored Go dependencies, source-input

@@ -32,6 +32,46 @@ function copy(from, to) {
   mkdirSync(dirname(to), { recursive: true });
   cpSync(from, to);
 }
+
+/** The regex crates' and Rust standard library's texts, as committed. */
+export const annregexLicenses = "internal/annregex/wasm-build/licenses";
+
+/**
+ * Copies every license and notice text a release carries into `licenses`:
+ * the vendored Go modules' (from the exported source `tree`), the embedded
+ * assets', Nuri's, go-yaml's, the regex crates' and Rust standard library's
+ * compiled into internal/annregex/annregex.wasm, Oniguruma's (from the
+ * extracted source in `deps`) and the Go toolchain's (from `goroot`).
+ * @param {{tree: string, deps: string, goroot: string, licenses: string}} paths
+ */
+export function collectLicenses({ tree, deps, goroot, licenses }) {
+  mkdirSync(licenses);
+  // Include all vendored license/notice files, including nested package licenses.
+  for (const path of filesIn(join(tree, "vendor"))) {
+    if (
+      /(^|[/\\])(licen[sc]e|copying|copyright|notice|third.party.notice)([.\-_]|$)/i.test(
+        path,
+      )
+    )
+      copy(join(tree, "vendor", path), join(licenses, "go", path));
+  }
+  for (const path of filesIn(join(root, "highlight/assets/licenses")))
+    copy(
+      join(root, "highlight/assets/licenses", path),
+      join(licenses, "assets", path),
+    );
+  for (const path of ["LICENSE", "THIRD-PARTY-NOTICE"])
+    copy(join(root, "third_party/nuri", path), join(licenses, "nuri", path));
+  for (const path of ["LICENSE", "THIRD-PARTY-NOTICE", "provenance.lock.json"])
+    copy(
+      join(root, "third_party/go-yaml", path),
+      join(licenses, "go-yaml", path),
+    );
+  for (const path of filesIn(join(root, annregexLicenses)))
+    copy(join(root, annregexLicenses, path), join(licenses, "annregex", path));
+  copy(join(deps, "onig-6.9.10/COPYING"), join(licenses, "oniguruma-COPYING"));
+  copy(join(goroot, "LICENSE"), join(licenses, "go-toolchain-LICENSE"));
+}
 export async function createSource() {
   if (run("git", ["ls-files", "--others", "--exclude-standard", "-z"]).length)
     throw new Error(
@@ -77,33 +117,12 @@ export async function createSource() {
     JSON.stringify(oniguruma, null, 2) + "\n",
   );
   const licenses = join(output, "licenses");
-  mkdirSync(licenses);
-  // Include all vendored license/notice files, including nested package licenses.
-  for (const path of filesIn(join(tree, "vendor"))) {
-    if (
-      /(^|[/\\])(licen[sc]e|copying|copyright|notice|third.party.notice)([.\-_]|$)/i.test(
-        path,
-      )
-    )
-      copy(join(tree, "vendor", path), join(licenses, "go", path));
-  }
-  for (const path of filesIn(join(root, "highlight/assets/licenses")))
-    copy(
-      join(root, "highlight/assets/licenses", path),
-      join(licenses, "assets", path),
-    );
-  for (const path of ["LICENSE", "THIRD-PARTY-NOTICE"])
-    copy(join(root, "third_party/nuri", path), join(licenses, "nuri", path));
-  for (const path of ["LICENSE", "THIRD-PARTY-NOTICE", "provenance.lock.json"])
-    copy(
-      join(root, "third_party/go-yaml", path),
-      join(licenses, "go-yaml", path),
-    );
-  copy(join(deps, "onig-6.9.10/COPYING"), join(licenses, "oniguruma-COPYING"));
-  copy(
-    join(run("go", ["env", "GOROOT"]).trim(), "LICENSE"),
-    join(licenses, "go-toolchain-LICENSE"),
-  );
+  collectLicenses({
+    tree,
+    deps,
+    goroot: run("go", ["env", "GOROOT"]).trim(),
+    licenses,
+  });
   const licenseHashes = Object.fromEntries(
     filesIn(licenses).map((path) => [
       path.replaceAll("\\", "/"),
