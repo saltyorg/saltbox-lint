@@ -180,6 +180,9 @@ func TestAnnouncementRolesFirstFileCounts(t *testing.T) {
 	broken := map[string]string{
 		"unparsed": "schema: [1\n",
 		"twodocs":  roleMetadataText("twodocs") + "---\n" + roleMetadataText("twodocs"),
+		// An empty document after the first, and a `...` before any.
+		"enddoc":   roleMetadataText("enddoc") + "...\n---\n",
+		"endfirst": "...\n" + roleMetadataText("endfirst"),
 		"schema2":  "schema: 2\ninstances:\n  single: \"schema2\"\n",
 	}
 	for _, role := range sortedKeys(broken) {
@@ -193,9 +196,9 @@ func TestAnnouncementRolesFirstFileCounts(t *testing.T) {
 	// Excluded: by a folder above it, or the file itself.
 	putFile(t, root, "roles/hidden/meta/saltbox_role.yml", "schema: [1\n")
 	putFile(t, root, "resources/roles/ignored/meta/saltbox_role.yml", "schema: [1\n")
-	putFile(t, root, announcementsPath, roleAnnouncements("unparsed", "twodocs", "schema2", "resbroken", "retbroken", "hidden", "ignored"))
+	putFile(t, root, announcementsPath, roleAnnouncements("unparsed", "twodocs", "enddoc", "endfirst", "schema2", "resbroken", "retbroken", "hidden", "ignored"))
 	p := loadAnnouncementsOnly(t, root, Options{})
-	want := []string{"unparsed", "twodocs", "schema2", "resbroken", "retbroken"}
+	want := []string{"unparsed", "twodocs", "enddoc", "endfirst", "schema2", "resbroken", "retbroken"}
 	if got := unknownRoles(t, p); !slices.Equal(got, want) {
 		t.Fatalf("unknown roles %v, want %v", got, want)
 	}

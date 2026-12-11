@@ -177,10 +177,68 @@ func TestAnnouncementsFileValid(t *testing.T) {
 	}
 }
 
+// The file is one document as Ansible's loader (get_single_data) and sb read
+// it: an empty document after the first counts, so does a `...` before any
+// document, and content after the `...` that ends it. The problem is at the
+// marker or the content, where sb puts it.
+func TestAnnouncementsDocumentMarkers(t *testing.T) {
+	const (
+		second  = "syntax error: a second document (Ansible reads one document per file)"
+		noStart = "syntax error: a document end marker (`...`) with no document before it"
+		after   = "syntax error: content after the document's end marker (`...`)"
+	)
+	for _, tc := range []struct {
+		text, message string
+		at            int
+	}{
+		{"announcements: []\n---\n", second, 18},
+		{"...\n---\n# c\n", noStart, 0},
+		{"---\n---\nannouncements: []", second, 4},
+		{"announcements: []\n---\nx: 1\n", second, 18},
+		{"announcements: []\n--- # c\n", second, 18},
+		{"announcements: []\n---\n...\n", second, 18},
+		{"announcements: []\n...\n---\n", second, 22},
+		{"--- a\n--- b\n", second, 6},
+		{"# c\n...\n", noStart, 4},
+		{"...\n", noStart, 0},
+		{"...\nb: [\n", noStart, 0},
+		{"a: 1\n...\nb: 2\n", after, 9},
+		{"a: 1\n...\n%YAML 1.1\n---\nb: 1\n", second, 19},
+		{"%YAML 1.1\n---\n...\n---\n", second, 18},
+		// The loader stops at the marker before a later syntax error.
+		{"a: 1\n---\nb: [\n", second, 5},
+	} {
+		ds := announcementFindings(t, tc.text)
+		if len(ds) != 1 || ds[0].Code != announcementYAMLSyntax || ds[0].Message != tc.message+" [ANN-F001]" || ds[0].Span.Start != tc.at {
+			t.Errorf("%q: %+v, want %q at %d", tc.text, ds, tc.message, tc.at)
+		}
+	}
+	for _, text := range []string{
+		"announcements: []\n...\n",
+		"announcements: []\n...\n...\n",
+		"---\nannouncements: []\n...\n",
+		"--- \nannouncements: []\n",
+		"# c\n---\nannouncements: []\n",
+		"%YAML 1.1\n---\nannouncements: []\n",
+		"--- # c\n...\n",
+		"---\n",
+		"x: a\n...\n# c\n",
+		"x: |\n  ---\n  ...\n",
+	} {
+		if ds := announcementFindings(t, text); len(ds) != 0 {
+			t.Errorf("%q: %+v", text, ds)
+		}
+	}
+	// A syntax error before the marker is the parser's.
+	if ds := announcementFindings(t, "a: [\n---\n"); len(ds) != 1 || strings.Contains(ds[0].Message, "document") {
+		t.Errorf("a syntax error before a second document: %+v", ds)
+	}
+}
+
 func TestAnnouncementsFileInvalid(t *testing.T) {
 	for _, tc := range []struct{ name, text, code, message, span string }{
 		{"syntax", "announcements: [\n", announcementYAMLSyntax, "syntax error: ", "["},
-		{"second document", "announcements: []\n---\nx: 1\n", announcementYAMLSyntax, "a second document", "x: 1"},
+		{"second document", "announcements: []\n---\nx: 1\n", announcementYAMLSyntax, "a second document", "---"},
 		{"forbidden character", "announcements: []\n# \x01\n", announcementYAMLSyntax, "forbidden literal YAML character U+0001", "\x01"},
 		{"invalid UTF-8", "announcements: []\n# \xff\n", announcementUnreadable, "not valid UTF-8", "\xff"},
 		{"unknown tag", "x: !example \"a\"\n", announcementYAMLSyntax, "has no constructor", "!example \"a\""},
@@ -377,6 +435,9 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 		{"empty str before a key", "x: !!str\ny: 1\n", "", announcementYAMLSyntax, "syntax error: "},
 		{"empty null before a key", "schema: !!null\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: "},
 		{"empty str before an item", "x:\n  - !!str\n  - a\n", "", announcementYAMLSyntax, "syntax error: "},
+		// A byte order mark is read as text before a document marker.
+		{"byte order mark before ---", "\ufeff---\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected key name"},
+		{"byte order mark before ...", "\ufeff...\n", announcementYAMLSyntax, announcementRootNotMapping, "not a scalar"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ds := announcementFindings(t, tc.text)

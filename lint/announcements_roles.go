@@ -1,6 +1,10 @@
 package lint
 
-import "path"
+import (
+	"path"
+
+	"github.com/goccy/go-yaml/lexer"
+)
 
 // The roles an entry's conditions name (Saltbox's schema/announcements.v1.md,
 // "Roles"): each must have role metadata sb can read, or the entry is shown
@@ -62,7 +66,7 @@ func checkAnnouncementRoles(p *Project, s *Source) []Diagnostic {
 					file = first
 				} else {
 					files[file.key()] = file
-					readable[file] = file.meta != nil && roleMetadataReadable(p, file.meta)
+					readable[file] = file.meta != nil && oneDocument(file.meta.source) && roleMetadataReadable(p, file.meta)
 				}
 				if readable[file] {
 					return
@@ -139,6 +143,14 @@ func announcementRoleLookup(p *Project, role string) (file *announcementRoleFile
 		}
 	}
 	return nil, true
+}
+
+// oneDocument reports whether sb's loader reads a parsed file as one
+// document. The parser drops an empty document after the first and a `...`
+// before any, which sb refuses as Ansible's loader does.
+func oneDocument(s *Source) bool {
+	at, _ := yamlDocumentProblem(lexer.Tokenize(string(s.Data)))
+	return at == nil
 }
 
 // pathExcluded reports whether a path, or a folder above it, is excluded

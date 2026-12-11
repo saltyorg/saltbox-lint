@@ -77,9 +77,21 @@ as the contract says. A metadata file excluded from linting (by
 `.saltbox-lint` `exclude_paths` or Git's ignore rules, the file or a folder
 above it) also stops the lookup, unjudged: the linter never reads its bytes,
 and sb does. So does reaching Saltbox's folders from Sandbox without a Saltbox
-checkout. A metadata file whose extra document is empty (`...` then `---` at
-the end) counts as one document here, as the role-metadata rules read it,
-where sb refuses it.
+checkout. A metadata file with an empty document after the first (`---` at
+the end) or a `...` before any document is ANN-C050 as in sb, though the
+role-metadata rules read it as one document.
+
+## Documents
+
+The file is one YAML document, as Ansible's loader (`get_single_data`) and sb
+read it, so the parser's tokens are counted as they do: a document after the
+first, even an empty one (`announcements: []` then `---`), a `...` before any
+document, and content after the `...` that ends the document are ANN-F001, at
+the marker or the content, with sb's words. A later `...`, comments and
+directives don't count. A syntax error before the marker is reported instead,
+as the loader stops there first. Ansible's loader, checked with ansible-core
+2.22.0 (PyYAML 6.0.3 with libyaml), refuses and accepts the same files as sb;
+it words the errors differently.
 
 ## Known differences from sb
 
@@ -99,6 +111,12 @@ into the ordinary tests.
 | `!!str`, `!!int`, `!!float`, `!!bool`, `!!binary`, `!!null` or `!!timestamp` on a sequence or a mapping, in flow or block style | ANN-F004 | ANN-F001: the parser's syntax error |
 | `x: !!merge a` | ANN-F001, no constructor | ANN-F001, the parser's "could not find merge key" |
 | An empty value with a core scalar tag followed by a sibling (`x: !!str` then `y: 1`; `- !!str` then another item) | no problem | ANN-F001: the parser's syntax error |
+| A byte order mark, then `---` | no problem | ANN-F001: the parser's "unexpected key name" |
+| A byte order mark, then `...` | ANN-F001: a `...` with no document before it | ANN-F003: the mark and `...` are read as a scalar |
+
+The parser's own syntax errors are worded as the parser words them, not as
+sb does, and a few are placed differently (`a: [` then `---` is at the `[`,
+where sb reports the `---`); the code is ANN-F001 either way.
 
 The wrong-kind tags the parser doesn't resolve itself (`!!pairs`,
 `!!python/dict`, `!!python/unicode`, `!vault`, `!vault-encrypted`) are

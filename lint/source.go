@@ -97,6 +97,12 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 			}
 		}
 	}
+	documentAt, documentProblem := Span{}, ""
+	if announcements && err == nil {
+		if at, problem := yamlDocumentProblem(tokens); at != nil {
+			documentAt, documentProblem = a.tokenSpan(at), problem
+		}
+	}
 	var file *ast.File
 	if err == nil {
 		options := []parser.Option{}
@@ -141,7 +147,14 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 				message = described.GetMessage()
 			}
 			s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: "+message, span)}
+			// The loader stops at whichever comes first.
+			if documentProblem != "" && documentAt.Start <= span.Start {
+				s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
+			}
 		}
+	} else if documentProblem != "" {
+		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
+		s.Documents = nil
 	} else if announcements && len(s.Documents) > 1 {
 		// Ansible's loader reads one document per file.
 		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: a second document (Ansible reads one document per file)", s.Documents[1].Span)}
@@ -151,6 +164,45 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		s.Kind = Playbook
 	}
 	return s, slices.Clone(s.parseDiagnostics)
+}
+
+// yamlDocumentProblem is where sb's loader, like Ansible's, stops at a
+// file's document markers: a document after the first, even an empty one
+// (Ansible reads one document per file), a `...` before any document, or
+// content after the `...` that ends the document. Comments and directives
+// don't count; another `...` after the end is passed over. The message is
+// empty when the markers are fine.
+func yamlDocumentProblem(tokens token.Tokens) (*token.Token, string) {
+	opened, ended := false, false
+	// A directive's parameters are the tokens on its line.
+	directive := -1
+	for _, t := range tokens {
+		if t.Type == token.DirectiveType {
+			directive = t.Position.Line
+		}
+		if t.Type != token.DocumentHeaderType && t.Type != token.DocumentEndType && t.Position.Line == directive {
+			continue
+		}
+		switch t.Type {
+		case token.CommentType:
+		case token.DocumentEndType:
+			if !opened {
+				return t, "syntax error: a document end marker (`...`) with no document before it"
+			}
+			ended = true
+		case token.DocumentHeaderType:
+			if opened {
+				return t, "syntax error: a second document (Ansible reads one document per file)"
+			}
+			opened = true
+		default:
+			if ended {
+				return t, "syntax error: content after the document's end marker (`...`)"
+			}
+			opened = true
+		}
+	}
+	return nil, ""
 }
 
 func rootPlaybook(documents []*Node) bool {
