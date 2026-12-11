@@ -1,26 +1,33 @@
-// Package annregex classifies one component of an announcements pattern the
-// way sb does (announcements contract v1, "Patterns" and "Limits"): plain, a
-// regex that compiles, or a regex that doesn't (ANN-C030 to ANN-C032).
+// Package annregex runs the announcements checks that need sb's own Rust
+// crates (announcements contract v1): how a pattern component is read
+// ("Patterns" and "Limits": plain, a regex that compiles, or a regex that
+// doesn't, ANN-C030 to ANN-C032), and the Markdown problems of a message
+// (ANN-E020 HTML, ANN-E021 an undefined reference link).
 //
-// The answer comes from sb's own code over Rust's regex 1.13.1 and
-// regex-syntax 0.8.11, with sb's features, compiled to WebAssembly
-// (annregex.wasm, built from wasm-build/; see wasm-build/PROVENANCE.md) and
-// run with wazero.
+// The answers come from sb's own code over the crates and features sb
+// uses (Rust's regex 1.13.1 and regex-syntax 0.8.11; pulldown-cmark 0.13.6
+// and anstyle-parse 1.0.0), compiled to WebAssembly (annregex.wasm, built
+// from wasm-build/; see wasm-build/PROVENANCE.md) and run with wazero.
 //
-// Starting is cheap (about 40 ms) and the first calls are interpreted (about
-// 1 to 30 ms each): an announcements file has few regex components. A
-// Checker that has served interpretFor calls compiles the module to native
-// code, which costs about a third of a second once and makes each later call
-// twenty to forty times faster, so a file with many components stays fast
-// too. BenchmarkStartup and BenchmarkClassify measure both.
+// Starting is cheap (about 45 ms) and the first calls are interpreted
+// (about half a millisecond for a short message or a name, up to 30 ms for
+// a big regex): an announcements file has few regex components and short
+// messages. A Checker that has served interpretFor calls, or is given a
+// message longer than interpretBytes, compiles the module to native code,
+// which costs about 0.4 s once and makes each later call five to forty
+// times faster, so a file with many components or long messages stays fast
+// too. BenchmarkStartup, BenchmarkClassify and BenchmarkMessageProblems
+// measure both.
 package annregex
 
 import (
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -65,15 +72,32 @@ const (
 const MaxComponentBytes = 4096
 
 // memoryLimitPages bounds the module's linear memory, in 64 KiB pages, to
-// 16 MiB. The module starts at 22 pages (its 1 MiB stack and static data,
-// mostly Unicode tables); the test vectors take it to 26 or 27, since
-// regex's own 64 KiB size limit stops a big compile early. A call past the
-// limit traps and returns an error.
-const memoryLimitPages = 256
+// 256 MiB. The module starts at 23 pages (its 1 MiB stack and static data,
+// mostly Unicode tables). A component takes it to 28 pages at most, since
+// regex's own 64 KiB size limit stops a big compile early. A message takes
+// what pulldown-cmark's event tree needs, about one node per byte: the
+// Markdown vectors stay under 32 pages, and the worst 1 MiB messages
+// measured (a megabyte of "[", "a\n" or "$") take 2,096 pages, 131 MiB,
+// while it doubles the tree's capacity. A call past the limit traps and
+// returns an error.
+const memoryLimitPages = 4096
+
+// keepPages is the most memory, in pages, an instance may hold after a
+// call and still serve the next: WebAssembly memory never shrinks, so an
+// instance that grew past it for a huge message is dropped, freeing the
+// memory, and the next call starts a fresh one.
+const keepPages = 128
 
 // interpretFor is how many calls a Checker interprets before it compiles
 // the module to native code.
 const interpretFor = 8
+
+// interpretBytes is the longest input a Checker interprets: a longer one
+// compiles the module first. Interpreting a message takes about 0.5 to 20
+// microseconds a byte, so past 16 KiB the third of a second compiling costs
+// is the cheaper way (a 1 MiB message can take 20 s interpreted, under a
+// second compiled).
+const interpretBytes = 16 << 10
 
 // Result is a component's classification.
 type Result struct {
@@ -98,8 +122,41 @@ const (
 	resultNotUTF8 = 255
 )
 
-// Checker classifies components with one instance of the module at a time.
-// Its methods are safe for concurrent use; calls are serialised.
+// The problem codes a message's Markdown can have.
+const (
+	CodeMessageHTML          = "ANN-E020"
+	CodeMessageUndefinedLink = "ANN-E021"
+)
+
+// MaxMessageBytes is the longest message MessageProblems accepts: the
+// contract's 1 MiB file limit (ANN-E001), which no message can exceed.
+const MaxMessageBytes = 1 << 20
+
+// MessageProblem is one Markdown problem of a message.
+type MessageProblem struct {
+	// Code is CodeMessageHTML or CodeMessageUndefinedLink.
+	Code string
+	// Detail is sb's wording of the problem, unescaped: for HTML
+	// "`message` has HTML, which sb shows as text: '<b>'", for a link
+	// "`message` links to '[guide]', which it doesn't define".
+	Detail string
+	// Subject is what Detail quotes: the HTML's first line, trimmed and
+	// cut to 40 characters (with "…" when cut), or the link's label as
+	// pulldown-cmark gives it: case kept, outer ASCII whitespace trimmed and
+	// inner runs of it, line breaks included, made one space.
+	Subject string
+}
+
+// Problem codes in the output of the module's annregex_markdown, and its
+// result for input that isn't UTF-8.
+const (
+	markdownHTML          = 20
+	markdownUndefinedLink = 21
+	markdownNotUTF8       = 1<<32 - 1
+)
+
+// Checker runs the module, one instance at a time. Its methods are safe for
+// concurrent use; calls are serialised.
 type Checker struct {
 	mu           sync.Mutex
 	interpretFor int
@@ -118,8 +175,8 @@ type engine struct {
 }
 
 type instance struct {
-	module                                    api.Module
-	alloc, free, classify, detail, detailSize api.Function
+	module                                           api.Module
+	alloc, free, classify, markdown, output, outSize api.Function
 }
 
 // NewChecker prepares the module for the interpreter. Close releases it.
@@ -181,93 +238,22 @@ func (c *Checker) Classify(ctx context.Context, component string) (Result, error
 	if !utf8.ValidString(component) {
 		return Result{}, errors.New("annregex: component isn't UTF-8")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return Result{}, errors.New("annregex: checker is closed")
-	}
-	if !c.engine.native && c.interpretFor >= 0 && c.calls >= c.interpretFor && nativeCompiler() {
-		native, err := newEngine(ctx, true)
+	var result Result
+	err := c.run(ctx, len(component), func(inst *instance) error {
+		code, detail, err := inst.invoke(ctx, inst.classify, component)
 		if err != nil {
-			return Result{}, err
+			return fmt.Errorf("annregex: classify: %w", err)
 		}
-		interpreted := c.engine
-		c.engine = native
-		if err := interpreted.runtime.Close(ctx); err != nil {
-			return Result{}, fmt.Errorf("annregex: close interpreter: %w", err)
-		}
-	}
-	c.calls++
-	return c.engine.classify(ctx, component)
-}
-
-func (e *engine) classify(ctx context.Context, component string) (Result, error) {
-	if e.inst == nil {
-		inst, err := e.instantiate(ctx)
-		if err != nil {
-			return Result{}, err
-		}
-		e.inst = inst
-	}
-	result, err := e.inst.call(ctx, component)
+		result, err = classified(code, string(detail))
+		return err
+	})
 	if err != nil {
-		// A trap (a panic, or memory past the limit) can leave the
-		// instance's heap inconsistent: drop it, so the next call starts
-		// from a fresh one.
-		inst := e.inst
-		e.inst = nil
-		return Result{}, errors.Join(err, inst.module.Close(ctx))
+		return Result{}, err
 	}
 	return result, nil
 }
 
-func (e *engine) instantiate(ctx context.Context) (*instance, error) {
-	// An empty name lets a fresh instance replace a dropped one.
-	module, err := e.runtime.InstantiateModule(ctx, e.compiled, wazero.NewModuleConfig().WithName(""))
-	if err != nil {
-		return nil, fmt.Errorf("annregex: instantiate module: %w", err)
-	}
-	inst := &instance{
-		module:     module,
-		alloc:      module.ExportedFunction("annregex_alloc"),
-		free:       module.ExportedFunction("annregex_free"),
-		classify:   module.ExportedFunction("annregex_classify"),
-		detail:     module.ExportedFunction("annregex_detail_ptr"),
-		detailSize: module.ExportedFunction("annregex_detail_len"),
-	}
-	if inst.alloc == nil || inst.free == nil || inst.classify == nil || inst.detail == nil || inst.detailSize == nil {
-		return nil, errors.Join(errors.New("annregex: module lacks an export"), module.Close(ctx))
-	}
-	return inst, nil
-}
-
-func (inst *instance) call(ctx context.Context, component string) (Result, error) {
-	size := uint64(len(component))
-	var ptr uint64
-	if size > 0 {
-		out, err := inst.alloc.Call(ctx, size)
-		if err != nil {
-			return Result{}, fmt.Errorf("annregex: alloc: %w", err)
-		}
-		ptr = out[0]
-		if ptr == 0 || !inst.module.Memory().WriteString(uint32(ptr), component) {
-			return Result{}, errors.New("annregex: alloc gave no usable buffer")
-		}
-	}
-	out, err := inst.classify.Call(ctx, ptr, size)
-	if err != nil {
-		return Result{}, fmt.Errorf("annregex: classify: %w", err)
-	}
-	code := uint32(out[0])
-	detail, err := inst.readDetail(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	if size > 0 {
-		if _, err := inst.free.Call(ctx, ptr, size); err != nil {
-			return Result{}, fmt.Errorf("annregex: free: %w", err)
-		}
-	}
+func classified(code uint32, detail string) (Result, error) {
 	switch code {
 	case resultPlain:
 		return Result{Kind: Plain}, nil
@@ -285,23 +271,204 @@ func (inst *instance) call(ctx context.Context, component string) (Result, error
 	return Result{}, fmt.Errorf("annregex: unknown result code %d", code)
 }
 
-func (inst *instance) readDetail(ctx context.Context) (string, error) {
-	ptr, err := inst.detail.Call(ctx)
-	if err != nil {
-		return "", fmt.Errorf("annregex: detail pointer: %w", err)
+// MessageProblems gives the Markdown problems sb finds in message, in the
+// order sb reports them: after sanitising it as sb's terminal display does,
+// one CodeMessageHTML per HTML block and per piece of inline HTML, and one
+// CodeMessageUndefinedLink per full or collapsed reference link or image
+// ([text][label], [label][], ![alt][label]) whose label the message
+// doesn't define. An error means the module couldn't answer (a message
+// over MaxMessageBytes or not UTF-8, or a fault in the module).
+func (c *Checker) MessageProblems(ctx context.Context, message string) ([]MessageProblem, error) {
+	if len(message) > MaxMessageBytes {
+		return nil, fmt.Errorf("annregex: message is %d bytes, more than %d", len(message), MaxMessageBytes)
 	}
-	size, err := inst.detailSize.Call(ctx)
+	if !utf8.ValidString(message) {
+		return nil, errors.New("annregex: message isn't UTF-8")
+	}
+	var problems []MessageProblem
+	err := c.run(ctx, len(message), func(inst *instance) error {
+		count, output, err := inst.invoke(ctx, inst.markdown, message)
+		if err != nil {
+			return fmt.Errorf("annregex: markdown: %w", err)
+		}
+		problems, err = messageProblems(count, output)
+		return err
+	})
 	if err != nil {
-		return "", fmt.Errorf("annregex: detail length: %w", err)
+		return nil, err
+	}
+	return problems, nil
+}
+
+// messageProblems decodes annregex_markdown's output (wasm-build/src/lib.rs):
+// per problem its code byte, then its subject's length (u32, little-endian)
+// and bytes.
+func messageProblems(count uint32, output []byte) ([]MessageProblem, error) {
+	if count == markdownNotUTF8 {
+		return nil, errors.New("annregex: module rejected the message as not UTF-8")
+	}
+	// Each problem takes at least five bytes of output.
+	if uint64(count) > uint64(len(output))/5 {
+		return nil, fmt.Errorf("annregex: %d problems in %d bytes of output", count, len(output))
+	}
+	problems := make([]MessageProblem, 0, count)
+	for range count {
+		if len(output) < 5 {
+			return nil, errors.New("annregex: markdown output ends early")
+		}
+		code, size := output[0], binary.LittleEndian.Uint32(output[1:5])
+		output = output[5:]
+		if uint64(size) > uint64(len(output)) {
+			return nil, errors.New("annregex: markdown output ends early")
+		}
+		subject := string(output[:size])
+		output = output[size:]
+		switch code {
+		case markdownHTML:
+			problems = append(problems, MessageProblem{
+				Code:    CodeMessageHTML,
+				Detail:  "`message` has HTML, which sb shows as text: '" + subject + "'",
+				Subject: subject,
+			})
+		case markdownUndefinedLink:
+			problems = append(problems, MessageProblem{
+				Code:    CodeMessageUndefinedLink,
+				Detail:  "`message` links to '[" + subject + "]', which it doesn't define",
+				Subject: subject,
+			})
+		default:
+			return nil, fmt.Errorf("annregex: unknown markdown problem code %d", code)
+		}
+	}
+	if len(output) > 0 {
+		return nil, fmt.Errorf("annregex: %d bytes after the last markdown problem", len(output))
+	}
+	return problems, nil
+}
+
+// run calls call with the instance, under the lock, compiling the module
+// first once the Checker has interpreted interpretFor calls or for an input
+// of more than interpretBytes.
+func (c *Checker) run(ctx context.Context, size int, call func(*instance) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("annregex: checker is closed")
+	}
+	compile := c.calls >= c.interpretFor || size > interpretBytes
+	if !c.engine.native && c.interpretFor >= 0 && compile && nativeCompiler() {
+		native, err := newEngine(ctx, true)
+		if err != nil {
+			return err
+		}
+		interpreted := c.engine
+		c.engine = native
+		if err := interpreted.runtime.Close(ctx); err != nil {
+			return fmt.Errorf("annregex: close interpreter: %w", err)
+		}
+	}
+	c.calls++
+	return c.engine.run(ctx, call)
+}
+
+func (e *engine) run(ctx context.Context, call func(*instance) error) error {
+	if e.inst == nil {
+		inst, err := e.instantiate(ctx)
+		if err != nil {
+			return err
+		}
+		e.inst = inst
+	}
+	if err := call(e.inst); err != nil {
+		// A trap (a panic, or memory past the limit) can leave the
+		// instance's heap inconsistent, and an answer the caller can't
+		// read means the same: drop it, so the next call starts from a
+		// fresh one.
+		inst := e.inst
+		e.inst = nil
+		return errors.Join(err, inst.module.Close(ctx))
+	}
+	if e.inst.module.Memory().Size() > keepPages*65536 {
+		inst := e.inst
+		e.inst = nil
+		if err := inst.module.Close(ctx); err != nil {
+			return fmt.Errorf("annregex: release a grown instance: %w", err)
+		}
+	}
+	return nil
+}
+
+func (e *engine) instantiate(ctx context.Context) (*instance, error) {
+	// An empty name lets a fresh instance replace a dropped one.
+	module, err := e.runtime.InstantiateModule(ctx, e.compiled, wazero.NewModuleConfig().WithName(""))
+	if err != nil {
+		return nil, fmt.Errorf("annregex: instantiate module: %w", err)
+	}
+	inst := &instance{
+		module:   module,
+		alloc:    module.ExportedFunction("annregex_alloc"),
+		free:     module.ExportedFunction("annregex_free"),
+		classify: module.ExportedFunction("annregex_classify"),
+		markdown: module.ExportedFunction("annregex_markdown"),
+		output:   module.ExportedFunction("annregex_output_ptr"),
+		outSize:  module.ExportedFunction("annregex_output_len"),
+	}
+	if inst.alloc == nil || inst.free == nil || inst.classify == nil || inst.markdown == nil ||
+		inst.output == nil || inst.outSize == nil {
+		return nil, errors.Join(errors.New("annregex: module lacks an export"), module.Close(ctx))
+	}
+	return inst, nil
+}
+
+// invoke passes input to fn and returns its result and a copy of its output.
+func (inst *instance) invoke(ctx context.Context, fn api.Function, input string) (uint32, []byte, error) {
+	size := uint64(len(input))
+	var ptr uint64
+	if size > 0 {
+		out, err := inst.alloc.Call(ctx, size)
+		if err != nil {
+			return 0, nil, fmt.Errorf("alloc: %w", err)
+		}
+		ptr = out[0]
+		if ptr == 0 || !inst.module.Memory().WriteString(uint32(ptr), input) {
+			return 0, nil, errors.New("alloc gave no usable buffer")
+		}
+	}
+	out, err := fn.Call(ctx, ptr, size)
+	if err != nil {
+		return 0, nil, err
+	}
+	result := uint32(out[0])
+	output, err := inst.readOutput(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if size > 0 {
+		if _, err := inst.free.Call(ctx, ptr, size); err != nil {
+			return 0, nil, fmt.Errorf("free: %w", err)
+		}
+	}
+	return result, output, nil
+}
+
+func (inst *instance) readOutput(ctx context.Context) ([]byte, error) {
+	ptr, err := inst.output.Call(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("output pointer: %w", err)
+	}
+	size, err := inst.outSize.Call(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("output length: %w", err)
 	}
 	if size[0] == 0 {
-		return "", nil
+		return nil, nil
 	}
 	bytes, ok := inst.module.Memory().Read(uint32(ptr[0]), uint32(size[0]))
 	if !ok {
-		return "", errors.New("annregex: detail is outside the module's memory")
+		return nil, errors.New("output is outside the module's memory")
 	}
-	return string(bytes), nil
+	// Read's bytes are the module's memory, which the next call reuses.
+	return slices.Clone(bytes), nil
 }
 
 var shared struct {
@@ -310,14 +477,32 @@ var shared struct {
 	err     error
 }
 
-// Classify classifies component with a process-wide Checker, made on first
-// use and kept for the life of the process. It is safe for concurrent use.
-func Classify(component string) (Result, error) {
+// sharedChecker is the process-wide Checker, made on first use and kept
+// for the life of the process.
+func sharedChecker() (*Checker, error) {
 	shared.once.Do(func() {
 		shared.checker, shared.err = NewChecker(context.Background())
 	})
-	if shared.err != nil {
-		return Result{}, shared.err
+	return shared.checker, shared.err
+}
+
+// Classify classifies component with a process-wide Checker. It is safe for
+// concurrent use.
+func Classify(component string) (Result, error) {
+	checker, err := sharedChecker()
+	if err != nil {
+		return Result{}, err
 	}
-	return shared.checker.Classify(context.Background(), component)
+	return checker.Classify(context.Background(), component)
+}
+
+// MessageProblems gives message's Markdown problems (see
+// Checker.MessageProblems) with a process-wide Checker. It is safe for
+// concurrent use.
+func MessageProblems(message string) ([]MessageProblem, error) {
+	checker, err := sharedChecker()
+	if err != nil {
+		return nil, err
+	}
+	return checker.MessageProblems(context.Background(), message)
 }

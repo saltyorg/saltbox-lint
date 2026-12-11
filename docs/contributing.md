@@ -96,10 +96,11 @@ examples and minimized regressions, never transient fuzz caches or consumer
 source dumps. Successful bounded campaigns supplement the required quality gate
 and CI; they do not prove the absence of defects.
 
-## Announcements regex module
+## Announcements WebAssembly module
 
-`internal/annregex` embeds `annregex.wasm`, sb's regex component check built
-from Rust's regex crates, and runs it with wazero. `go test` requires the
+`internal/annregex` embeds `annregex.wasm`, sb's regex component check and
+message Markdown check built from sb's own code and Rust crates, and runs it
+with wazero. `go test` requires the
 module's SHA-256 to match
 [its provenance record](../internal/annregex/wasm-build/PROVENANCE.md) and its
 answers to match the committed test vectors. `make annregex-wasm-check` is an

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
-description = "Classifies an announcements pattern component as sb does (plain, or a regex that compiles or why not)"
+description = "sb's announcements checks that need its Rust crates: pattern components and message Markdown"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -16,6 +16,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 regex = "=1.13.1"
 regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+# The Markdown checks' parser and sanitiser, as sb's: pulldown-cmark without
+# default features (in sb tui-markdown turns on getopts and html, which add
+# a binary and an HTML writer, not parsing), anstyle-parse with its default
+# utf8 feature.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+anstyle-parse = "=1.0.0"
 
 # regex-automata 0.4.18 with one change: its NFA builder counts each state at
 # its 64-bit size on every target, so `size_limit` (ANN-C031) gives sb's

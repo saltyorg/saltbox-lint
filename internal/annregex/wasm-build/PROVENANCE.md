@@ -1,15 +1,41 @@
 # annregex.wasm provenance
 
 `../annregex.wasm` is built from this directory and nothing else. It answers
-one question for the announcements rules: how sb reads one component of a
-`folder_match` or `file_match` pattern (contract `announcements.v1.md`,
-"Patterns" and "Limits"). `src/lib.rs` holds sb's own `parse`, `build` and
-the plain test of `compile` (sb-rust `crates/ops/src/announcements/conditions.rs`
-at `c6690e1d`), over the crates, versions and features sb's `Cargo.lock`
-pins.
+two questions for the announcements rules, each with sb's own code over the
+crates, versions and features sb's `Cargo.lock` pins:
 
-- annregex.wasm sha256: `16c890d7bebf81610f1fc27ae75c7f7b49c01380d526cd0fce8d920f1a65d409`
-- annregex.wasm size: 935,531 bytes
+- How sb reads one component of a `folder_match` or `file_match` pattern
+  (contract `announcements.v1.md`, "Patterns" and "Limits"). `src/lib.rs`
+  holds sb's own `parse`, `build` and the plain test of `compile` (sb-rust
+  `crates/ops/src/announcements/conditions.rs` at `c6690e1d`, a local
+  sb-rust commit not yet on GitHub; `origin/main` at `4f29915d` has no
+  `conditions.rs`).
+- The Markdown problems of a message (`ANN-E020` HTML, `ANN-E021` an
+  undefined reference link). `src/markdown.rs` holds sb's `problems`,
+  `snippet`, `sanitized` and `Problem` with its wording (sb-rust
+  `crates/tui/src/markdown.rs`); `src/display_text.rs` holds the part of
+  sb's `DisplayText::from_bytes(bytes, false)` that `sanitized` reaches
+  (sb-rust `crates/term-ui/src/text.rs`: `plain`, `seven_bit`, `parse_full`
+  and its `Sink`), which drops escape sequences and control characters
+  with the same anstyle-parse state machine.
+
+sb-rust is <https://github.com/saltyorg/sb-rust>, licensed GPL-3.0-only (its
+workspace `Cargo.toml` and `LICENSE`), as saltbox-lint is. Both Markdown
+files are copied from `origin/main` at
+`4f29915d37e6003a1ca353e0bf255f31dd632dee`, where they last changed in
+`b74934abda8ace410c7c6394c8eca41ec400f2ff` (blobs `5242a047` for
+`markdown.rs`, `c672643c` for `text.rs`; `c6690e1d` has the same blobs).
+What `display_text.rs` leaves out is unreachable from `sanitized`: colour
+(off, so no escape sequence is kept), resumes, and the tab stops and line
+breaks of `execute`, since `sanitized` splits each line at its tabs before
+calling and puts the tabs and newlines back itself. A differential run of
+sb's own `sb_tui::markdown::problems` and `DisplayText::from_bytes` against
+this copy, over every message in `../testdata/markdown-vectors.txt` and
+200,000 random escape- and control-character pieces, found no difference
+(recorded with the release B verification notes, outside the repository).
+
+- annregex.wasm sha256: `29fbfac741682f6f981539289333a02fcfdd0fce5e84cf457dd8b31c45d000bd`
+- annregex.wasm size: 1,134,785 bytes
 - Toolchain: Rust 1.100.0 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, commit
   `0ef1bc386059596dada8fb65b50425aab2ea637a`, LLVM 23.1.5; cargo 1.100.0
   `3acc79c0c`), target `wasm32-unknown-unknown`, edition 2024, as
@@ -28,13 +54,24 @@ pins.
 | regex-automata | 0.4.18, patched | `ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2` | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.5 | `c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba` | Unlicense OR MIT |
 | memchr | 2.8.3 | `cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98` | Unlicense OR MIT |
+| pulldown-cmark | 0.13.6 | `3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b` | MIT |
+| unicase | 2.10.0 | `357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f` | MIT OR Apache-2.0 |
+| bitflags | 2.13.2 | `3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06` | MIT OR Apache-2.0 |
+| anstyle-parse | 1.0.0 | `52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e` | MIT OR Apache-2.0 |
+| utf8parse | 0.2.2 | `06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821` | Apache-2.0 OR MIT |
 
 The checksums are the ones sb-rust's `Cargo.lock` has. Features as sb:
 regex's defaults (`std`, `perf`, `unicode`), regex-syntax `std` and
 `unicode`. They matter beyond speed: `(?u)\w` needs regex-syntax's Unicode
 tables, and regex compiles a reverse NFA, which the size limit also bounds,
-only with `perf-dfa`. The Rust standard library is the toolchain's
-prebuilt `wasm32-unknown-unknown` component. License texts: `licenses/`.
+only with `perf-dfa`. pulldown-cmark without default features, as sb
+declares it: in sb, tui-markdown turns the defaults on, but they add only
+the `getopts` command-line binary and the HTML writer
+(`pulldown-cmark-escape`), not parsing. The options are tui-markdown
+0.3.12's, which sb copies. anstyle-parse with its default `utf8` feature
+(utf8parse), as sb. The Rust standard library is the toolchain's prebuilt
+`wasm32-unknown-unknown` component. License texts: `licenses/`; sb-rust's
+license is saltbox-lint's own `LICENSE`.
 
 ### The regex-automata patch
 
@@ -59,10 +96,16 @@ checksum.
 
 ## ABI
 
-`annregex_alloc(len) -> ptr`, `annregex_free(ptr, len)`,
-`annregex_classify(ptr, len) -> code` (0 plain, 1 regex, 30, 31, 32 for
-`ANN-C030` to `ANN-C032`, 255 not UTF-8), and `annregex_detail_ptr()` /
-`annregex_detail_len()` for the last call's reason. No imports.
+`annregex_alloc(len) -> ptr` and `annregex_free(ptr, len)` for input
+buffers; `annregex_classify(ptr, len) -> code` (0 plain, 1 regex, 30, 31, 32
+for `ANN-C030` to `ANN-C032`, 255 not UTF-8), whose output is the reason;
+`annregex_markdown(ptr, len) -> count` (the number of problems, or
+`u32::MAX` for not UTF-8), whose output is each problem's code byte (20 or
+21) and its subject as a little-endian `u32` length and UTF-8 bytes; and
+`annregex_output_ptr()` / `annregex_output_len()` for the last call's
+output. The Go side words each problem as sb's `Display` does; the
+Markdown vectors record sb's wording, so the Go tests compare the two. No
+imports.
 
 ## Rebuilding
 
@@ -74,11 +117,17 @@ static.rust-lang.org, and bash, curl, sha256sum, tar and patch on the host.
 After a deliberate change: rebuild, update this file, run
 `./native-check.sh` and `go test ./internal/annregex`.
 
-`./native-check.sh` builds the same `classify` natively with the pinned
-toolchain (rustup) and requires the answers in `../testdata/vectors.txt`,
-which the Go tests require of the module, through both wazero's interpreter
-and its compiler. `ANNREGEX_WRITE_VECTORS=1 ./native-check.sh` rewrites the
-vectors from the native build. The vectors cover the conformance corpus's
+`./native-check.sh` builds the same `classify` and `markdown::problems`
+natively with the pinned toolchain (rustup) and requires the answers in
+`../testdata/vectors.txt` and `../testdata/markdown-vectors.txt`, which the
+Go tests require of the module, through both wazero's interpreter and its
+compiler. `ANNREGEX_WRITE_VECTORS=1 ./native-check.sh` rewrites both files
+from the native build. The vectors cover the conformance corpus's
 components, sb's test cases, syntax edge cases, the nesting limit at 199 to
 201 for repetitions, groups and classes, every swept size template around
-its first `ANN-C031`, and 1,000 fixed pseudo-random components.
+its first `ANN-C031`, and 1,000 fixed pseudo-random components. The
+Markdown vectors cover the corpus's messages, sb's test cases, HTML, math,
+code, autolinks, entities, reference labels (case folding, whitespace,
+images, footnotes), the other extensions sb turns on, escape sequences, C1,
+carriage returns, tabs and other controls, and 1,500 fixed pseudo-random
+messages over those fragments.

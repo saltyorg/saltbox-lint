@@ -33,13 +33,13 @@ function copy(from, to) {
   cpSync(from, to);
 }
 
-/** The regex crates' and Rust standard library's texts, as committed. */
+/** The texts of the Rust crates and standard library in annregex.wasm, as committed. */
 export const annregexLicenses = "internal/annregex/wasm-build/licenses";
 
 /**
  * Copies every license and notice text a release carries into `licenses`:
  * the vendored Go modules' (from the exported source `tree`), the embedded
- * assets', Nuri's, go-yaml's, the regex crates' and Rust standard library's
+ * assets', Nuri's, go-yaml's, the Rust crates' and standard library's
  * compiled into internal/annregex/annregex.wasm, Oniguruma's (from the
  * extracted source in `deps`) and the Go toolchain's (from `goroot`).
  * @param {{tree: string, deps: string, goroot: string, licenses: string}} paths

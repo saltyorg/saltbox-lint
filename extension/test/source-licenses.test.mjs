@@ -20,7 +20,7 @@ import {
 // The release's licenses/ directory carries the license texts of what the
 // CLI embeds. The exported source tree, extracted Oniguruma and Go root are
 // owned fixtures; the committed license texts are the repository's own.
-test("release licenses include the regex checker's crates and every other notice", (t) => {
+test("release licenses include the annregex module's Rust crates and every other notice", (t) => {
   const work = mkdtempSync(join(tmpdir(), "saltbox-source-licenses-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const write = (path, text) => {
@@ -39,11 +39,23 @@ test("release licenses include the regex checker's crates and every other notice
   collectLicenses({ tree, deps, goroot, licenses });
 
   const regex = filesIn(join(root, annregexLicenses));
-  assert.ok(
-    regex.some((name) => name.startsWith("regex-1.")) &&
-      regex.some((name) => name.startsWith("rust-std-")),
-    `regex crates and Rust's notice are committed: ${regex.join(", ")}`,
-  );
+  for (const crate of [
+    "regex-1.",
+    "regex-syntax-",
+    "regex-automata-",
+    "aho-corasick-",
+    "memchr-",
+    "pulldown-cmark-",
+    "unicase-",
+    "bitflags-",
+    "anstyle-parse-",
+    "utf8parse-",
+    "rust-std-",
+  ])
+    assert.ok(
+      regex.some((name) => name.startsWith(crate)),
+      `${crate}* is committed with annregex.wasm: ${regex.join(", ")}`,
+    );
   const expected = {
     "go/example.com/module/LICENSE": "module license\n",
     "oniguruma-COPYING": "oniguruma copying\n",

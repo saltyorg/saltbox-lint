@@ -118,7 +118,7 @@ func TestSizeLimitGivesTheSixtyFourBitAnswer(t *testing.T) {
 // at most, after every vector, in 64 KiB pages; memoryLimitPages's comment
 // gives both.
 const (
-	startPages  = 22
+	startPages  = 23
 	vectorPages = 32
 )
 

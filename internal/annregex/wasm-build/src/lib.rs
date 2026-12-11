@@ -1,6 +1,7 @@
 //! How sb reads one component of an announcements pattern (contract
 //! announcements.v1.md, "Patterns" and "Limits"): plain, a regex that
-//! compiles, or a regex that doesn't (`ANN-C030` to `ANN-C032`).
+//! compiles, or a regex that doesn't (`ANN-C030` to `ANN-C032`); and sb's
+//! Markdown checks of a message ([`markdown`]: `ANN-E020`, `ANN-E021`).
 //!
 //! `parse` and `build` are sb's own (sb-rust
 //! `crates/ops/src/announcements/conditions.rs`, `parse`, `build` and
@@ -8,6 +9,9 @@
 //! gets sb's answer and sb's reason. Built for wasm32-unknown-unknown, the
 //! module exports a small ABI (see [`abi`]); built natively, the same
 //! function backs the cross-check against the committed test vectors.
+
+mod display_text;
+pub mod markdown;
 
 use regex_syntax::hir::{Hir, HirKind, Look};
 
@@ -112,21 +116,35 @@ pub fn classify(component: &str) -> Outcome {
 /// The WebAssembly ABI. One module instance serves one caller at a time.
 ///
 /// - `annregex_alloc(len) -> ptr` and `annregex_free(ptr, len)` manage
-///   input buffers in the module's memory.
+///   input buffers in the module's memory. An input buffer stays the
+///   caller's.
 /// - `annregex_classify(ptr, len) -> code` classifies the UTF-8 bytes at
-///   `ptr`: a [`Code`] value, or [`abi::NOT_UTF8`] for bytes that aren't
-///   UTF-8. The input buffer stays the caller's.
-/// - `annregex_detail_ptr()` and `annregex_detail_len()` give the last
-///   result's reason, valid until the next call of `annregex_classify`.
+///   `ptr` as a pattern component: a [`Code`] value, or [`abi::NOT_UTF8`].
+///   The output is the reason (empty but for an invalid regex).
+/// - `annregex_markdown(ptr, len) -> count` checks the UTF-8 bytes at `ptr`
+///   as a message ([`markdown::problems`]): the number of problems, or
+///   [`abi::MARKDOWN_NOT_UTF8`]. The output is each problem in order: its
+///   code (20 or 21) as one byte, then its subject (the HTML snippet or the
+///   label) as a little-endian `u32` length and its UTF-8 bytes. The caller
+///   words it as [`markdown::Problem`]'s `Display` does; the test vectors
+///   record that wording.
+/// - `annregex_output_ptr()` and `annregex_output_len()` give the output of
+///   the last `annregex_classify` or `annregex_markdown` call, valid until
+///   the next one.
 #[cfg(target_arch = "wasm32")]
 pub mod abi {
     use std::cell::RefCell;
 
-    /// The result code for input that isn't UTF-8.
+    use crate::markdown::Problem;
+
+    /// `annregex_classify`'s result for input that isn't UTF-8.
     pub const NOT_UTF8: u32 = 255;
 
+    /// `annregex_markdown`'s result for input that isn't UTF-8.
+    pub const MARKDOWN_NOT_UTF8: u32 = u32::MAX;
+
     thread_local! {
-        static DETAIL: RefCell<String> = const { RefCell::new(String::new()) };
+        static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
     #[unsafe(no_mangle)]
@@ -147,34 +165,75 @@ pub mod abi {
         drop(unsafe { Vec::from_raw_parts(ptr, 0, len) });
     }
 
+    /// The UTF-8 text at `ptr`, or `None`.
+    ///
     /// # Safety
     ///
     /// `ptr` and `len` are a live buffer from `annregex_alloc` holding
     /// `len` initialised bytes, or `len` is 0.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn annregex_classify(ptr: *const u8, len: usize) -> u32 {
+    unsafe fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
         let bytes = if len == 0 {
             &[][..]
         } else {
             // SAFETY: the caller wrote `len` bytes at `ptr` (above).
             unsafe { std::slice::from_raw_parts(ptr, len) }
         };
-        let Ok(component) = std::str::from_utf8(bytes) else {
-            DETAIL.with_borrow_mut(String::clear);
+        std::str::from_utf8(bytes).ok()
+    }
+
+    /// # Safety
+    ///
+    /// As [`input`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn annregex_classify(ptr: *const u8, len: usize) -> u32 {
+        OUTPUT.with_borrow_mut(Vec::clear);
+        // SAFETY: the caller's guarantee, passed on.
+        let Some(component) = (unsafe { input(ptr, len) }) else {
             return NOT_UTF8;
         };
         let outcome = super::classify(component);
-        DETAIL.with_borrow_mut(|detail| *detail = outcome.detail);
+        OUTPUT.with_borrow_mut(|output| output.extend_from_slice(outcome.detail.as_bytes()));
         outcome.code as u32
     }
 
+    /// # Safety
+    ///
+    /// As [`input`].
+    ///
+    /// # Panics
+    ///
+    /// Never: on wasm32 every length and count fits a `u32`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn annregex_detail_ptr() -> *const u8 {
-        DETAIL.with_borrow(|detail| detail.as_ptr())
+    pub unsafe extern "C" fn annregex_markdown(ptr: *const u8, len: usize) -> u32 {
+        OUTPUT.with_borrow_mut(Vec::clear);
+        // SAFETY: the caller's guarantee, passed on.
+        let Some(message) = (unsafe { input(ptr, len) }) else {
+            return MARKDOWN_NOT_UTF8;
+        };
+        let problems = crate::markdown::problems(message);
+        OUTPUT.with_borrow_mut(|output| {
+            for problem in &problems {
+                let (code, subject) = match problem {
+                    Problem::Html(html) => (20, html),
+                    Problem::UndefinedLink(label) => (21, label),
+                };
+                let size = u32::try_from(subject.len()).expect("wasm32 sizes fit a u32");
+                output.push(code);
+                output.extend_from_slice(&size.to_le_bytes());
+                output.extend_from_slice(subject.as_bytes());
+            }
+        });
+        // Fewer problems than input bytes, so never MARKDOWN_NOT_UTF8.
+        u32::try_from(problems.len()).expect("wasm32 sizes fit a u32")
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn annregex_detail_len() -> usize {
-        DETAIL.with_borrow(String::len)
+    pub extern "C" fn annregex_output_ptr() -> *const u8 {
+        OUTPUT.with_borrow(Vec::as_ptr)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn annregex_output_len() -> usize {
+        OUTPUT.with_borrow(Vec::len)
     }
 }
