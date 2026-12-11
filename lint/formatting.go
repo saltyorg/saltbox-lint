@@ -60,6 +60,12 @@ func SourceLocalDiagnostics(ctx context.Context, source *Source) ([]Diagnostic, 
 		}
 		diagnostics = append(diagnostics, rule.Check(project, source)...)
 	}
+	// A checker that couldn't answer, such as the announcements Markdown
+	// check, leaves the findings incomplete: an error, as AnalyzeChecked
+	// gives it, never a partial list.
+	if err := project.analysis.failure(); err != nil {
+		return nil, err
+	}
 	return diagnostics, nil
 }
 

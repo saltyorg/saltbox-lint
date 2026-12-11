@@ -394,6 +394,11 @@ func TestAnnouncementMessageCheckerFailure(t *testing.T) {
 	if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), announcementsPath+": ") || ds != nil {
 		t.Fatalf("diagnostics %+v, error %v; want no diagnostics and the checker's error", ds, err)
 	}
+	// The source-local checks the format verifier runs fail alike.
+	ds, err = SourceLocalDiagnostics(t.Context(), s)
+	if !errors.Is(err, failure) || ds != nil {
+		t.Fatalf("source-local: diagnostics %+v, error %v; want no diagnostics and the checker's error", ds, err)
+	}
 }
 
 func TestAnnouncementLiteralPatternFix(t *testing.T) {
