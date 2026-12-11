@@ -25,7 +25,8 @@ func TestAnnouncementAliasedConditionsDecodeOnce(t *testing.T) {
 		classified++
 		return patternComponent{regex: true}, nil
 	})
-	n := 60
+	// Within sb's alias budget (yamlAliasBudget): 51,761 nodes copied.
+	n := 20
 	count := 1 + n*(1+n*(1+n))
 	text := "x0: &leaf {folder_match: \"/a.b\"}\n" + aliasLevels(n, "*leaf")
 	assertAnnouncement(t, text, announcementTooMany, fmt.Sprintf("conditions: has %d conditions; at most 32 [ANN-C007]", count), "[{any: *l3}]")

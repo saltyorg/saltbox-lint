@@ -573,3 +573,78 @@ func yamlV3Number(n *Node) (yamlV3Kind, *big.Int) {
 	}
 	return yamlV3Other, nil
 }
+
+// yamlAliasLimit is sb's YAML loader's budget for the nodes aliases copy:
+// saphyr 0.3.3's DEFAULT_ALIAS_LIMIT (src/loader.rs), which sb-rust's
+// sb-config (crates/config/src/parse.rs, loader) leaves at its default.
+const yamlAliasLimit = 100_000
+
+// yamlAliasBudgetMessage is sb's words, after "syntax error: ", for a file
+// whose aliases copy more than the budget.
+const yamlAliasBudgetMessage = "syntax error: alias expansion exceeded the maximum node budget (possible billion-laughs attack)"
+
+const yamlAliasBudgetHint = "Alias less: sb's YAML loader builds at most 100,000 nodes from aliases in a file; write repeated parts out, or alias smaller parts."
+
+// yamlAliasBudget is the alias at which sb's loader stops, or nil. saphyr's
+// YamlLoader (resolve_alias and count_nodes_within_budget, src/loader.rs)
+// copies an anchor's subtree, as built so far, at each alias, in document
+// order, and fails at the first alias whose copy would take the nodes
+// copied in the whole document past the budget. A copy's size counts the
+// node, each item of a sequence, and each pair of a mapping as one plus its
+// value; keys aren't counted, and a collection with a tag outside YAML's
+// core schema (!unsafe, !, a verbatim tag) is a single node. The sizes are
+// computed once per node, so the check costs the file, not its copies.
+// limit is the budget: yamlAliasLimit, as sb has it.
+func yamlAliasBudget(root *Node, anchors map[*Node]*Node, limit int) *Node {
+	sizes := map[*Node]int{}
+	var size func(n *Node) int
+	size = func(n *Node) int {
+		if n == nil {
+			// An empty value is a null scalar.
+			return 1
+		}
+		if n.Kind == "alias" {
+			return size(anchors[n])
+		}
+		if known, ok := sizes[n]; ok {
+			return known
+		}
+		total := 1
+		if n.Tag == "" || strings.HasPrefix(n.Tag, "!!") {
+			for _, entry := range n.Entries {
+				total = min(total+1+size(entry.Value), limit+1)
+			}
+			for _, item := range n.Items {
+				total = min(total+size(item), limit+1)
+			}
+		}
+		sizes[n] = total
+		return total
+	}
+	remaining := limit
+	var stop *Node
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil || stop != nil {
+			return
+		}
+		if n.Kind == "alias" {
+			copied := size(n)
+			if copied > remaining {
+				stop = n
+				return
+			}
+			remaining -= copied
+			return
+		}
+		for _, entry := range n.Entries {
+			walk(entry.Key)
+			walk(entry.Value)
+		}
+		for _, item := range n.Items {
+			walk(item)
+		}
+	}
+	walk(root)
+	return stop
+}

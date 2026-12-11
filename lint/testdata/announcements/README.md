@@ -33,6 +33,18 @@ message that an alias copies, is reported once, at its first place, where sb,
 which copies the subtree, reports it in each entry that holds it. An entry
 copied whole still repeats the first's date and title (ANN-E003).
 
+sb's YAML loader, saphyr 0.3.3's `YamlLoader` (`src/loader.rs`,
+`resolve_alias` and `count_nodes_within_budget`, with `DEFAULT_ALIAS_LIMIT`,
+which sb-rust's `crates/config/src/parse.rs` leaves as it is), copies at
+most 100,000 nodes through aliases in a file, anywhere in it, and stops at the
+alias that would pass that: ANN-F001, "syntax error: alias expansion exceeded
+the maximum node budget (possible billion-laughs attack)", after the
+duplicate keys. The linter counts as saphyr does: in document order, a copy
+costing its node, each sequence item, each mapping pair as one plus its
+value, no key, and a collection tagged outside the core schema as one node.
+The contract doesn't state this limit; Ansible's loader, which shares what
+an alias names, has none.
+
 ## Known differences from sb
 
 The linter reads the file with the vendored go-yaml parser

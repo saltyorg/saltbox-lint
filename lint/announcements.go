@@ -137,6 +137,11 @@ func loadAnnouncements(s *Source) *announcementsFile {
 	if len(f.problems) > 0 {
 		return f
 	}
+	// sb's loader reports what its aliases copy after the duplicate keys.
+	if at := yamlAliasBudget(root, anchors, yamlAliasLimit); at != nil {
+		f.problems = append(f.problems, announcementProblem{code: announcementYAMLSyntax, text: yamlAliasBudgetMessage, expected: yamlAliasBudgetHint, span: at.Span})
+		return f
+	}
 	if root.Kind == "alias" {
 		root = f.deref(root)
 	}
