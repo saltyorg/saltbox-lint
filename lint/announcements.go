@@ -41,8 +41,11 @@ var announcementFileHints = map[string]string{
 // with its place where it has one; the rule adds the entry's label.
 type announcementProblem struct {
 	code, text, expected string
-	span                 Span
-	related              []RelatedLocation
+	// place is where in its entry an entry's problem is, such as
+	// conditions[0].folder or message; "" for the entry itself.
+	place   string
+	span    Span
+	related []RelatedLocation
 }
 
 // announcementsFile is an announcements file as the loader reads it.
@@ -81,6 +84,8 @@ type announcementEntry struct {
 	migration                    *Node
 	conditions                   *Node
 	unknown                      []*Node
+	// twin counts the entries before this one with its date and title.
+	twin int
 }
 
 // announcementEntryKeys are an entry's keys: the contract's fields and the
@@ -301,8 +306,12 @@ func (f *announcementsFile) decodeEntries(n *Node) {
 		f.fileProblem(announcementFieldType, path+": must be a sequence, not "+f.kindName(n), n)
 		return
 	}
+	twins := map[[2]string]int{}
 	for i, item := range list.Items {
-		f.entries = append(f.entries, f.decodeEntry(item, fmt.Sprintf("%s[%d]", path, i), i+1))
+		e := f.decodeEntry(item, fmt.Sprintf("%s[%d]", path, i), i+1)
+		e.twin = twins[[2]string{e.date, e.title}]
+		twins[[2]string{e.date, e.title}]++
+		f.entries = append(f.entries, e)
 	}
 }
 
@@ -407,17 +416,34 @@ func (f *announcementsFile) required(n *Node, path string) bool {
 
 // announcementDiagnostic renders a problem as sb's check prints it: the
 // entry's label, the problem's text, then its code.
-func announcementDiagnostic(s *Source, rule string, problem announcementProblem, label string) Diagnostic {
+func announcementDiagnostic(s *Source, rule string, problem announcementProblem, e *announcementEntry) Diagnostic {
 	message := problem.text + " [" + problem.code + "]"
-	if label != "" {
-		message = label + ": " + message
+	d := Diagnostic{Path: s.Path, RuleID: rule, Severity: "error", Code: problem.code, Expected: problem.expected, Span: problem.span, Related: problem.related}
+	if e != nil {
+		message = e.label() + ": " + message
+		d.contract = &contractPlace{date: e.date, title: e.title, twin: e.twin, place: problem.place}
 	}
-	return Diagnostic{Path: s.Path, RuleID: rule, Severity: "error", Code: problem.code, Message: message, Expected: problem.expected, Span: problem.span, Related: problem.related}
+	d.Message = message
+	return d
+}
+
+// numberContractPlaces numbers, in the rule's order, the findings that share
+// a code and a contract place, so that each has an identity of its own.
+func numberContractPlaces(ds []Diagnostic) []Diagnostic {
+	seen := map[string]int{}
+	for i := range ds {
+		if place := ds[i].contract; place != nil {
+			key := ds[i].Code + "\x00" + place.date + "\x00" + place.title + "\x00" + strconv.Itoa(place.twin) + "\x00" + place.place
+			place.occurrence = seen[key]
+			seen[key]++
+		}
+	}
+	return ds
 }
 
 // announcementParseDiagnostic is a problem found before the file parses.
 func announcementParseDiagnostic(s *Source, code, text string, span Span) Diagnostic {
-	return announcementDiagnostic(s, announcementsFileRule, announcementProblem{code: code, text: text, expected: announcementFileHints[code], span: span}, "")
+	return announcementDiagnostic(s, announcementsFileRule, announcementProblem{code: code, text: text, expected: announcementFileHints[code], span: span}, nil)
 }
 
 func checkAnnouncementsFile(p *Project, s *Source) []Diagnostic {
@@ -430,10 +456,10 @@ func checkAnnouncementsFile(p *Project, s *Source) []Diagnostic {
 		if problem.span == (Span{}) {
 			problem.span = sourceFirstSpan(s)
 		}
-		ds = append(ds, announcementDiagnostic(s, announcementsFileRule, problem, ""))
+		ds = append(ds, announcementDiagnostic(s, announcementsFileRule, problem, nil))
 	}
 	if f.version != nil {
-		ds = append(ds, announcementDiagnostic(s, announcementsFileRule, *f.version, ""))
+		ds = append(ds, announcementDiagnostic(s, announcementsFileRule, *f.version, nil))
 	}
 	return ds
 }

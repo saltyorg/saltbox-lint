@@ -93,6 +93,9 @@ type Diagnostic struct {
 	preview  *lint.Preview
 	// code is a contract's problem code; SARIF gives it as a result property.
 	code string
+	// contract is the problem's place in an announcements entry
+	// (lint.Diagnostic.ContractIdentity), which SARIF identifies it by.
+	contract []any
 }
 
 func location(p *lint.Project, path string, span lint.Span) Location {
@@ -110,7 +113,7 @@ func diagnostics(p *lint.Project, ds []lint.Diagnostic) []Diagnostic {
 	type content struct{ path, message, edits string }
 	equivalent := map[content]*Fix{}
 	for _, d := range ds {
-		record := Diagnostic{Location: location(p, d.Path, d.Span), RuleID: d.RuleID, Severity: d.Severity, Message: d.Message, Expected: d.Expected, preview: d.Preview, code: d.Code}
+		record := Diagnostic{Location: location(p, d.Path, d.Span), RuleID: d.RuleID, Severity: d.Severity, Message: d.Message, Expected: d.Expected, preview: d.Preview, code: d.Code, contract: d.ContractIdentity()}
 		for _, related := range d.Related {
 			record.Related = append(record.Related, Related{Location: location(p, related.Path, related.Span), Message: related.Message})
 		}

@@ -54,6 +54,17 @@ identical context in either source can change occurrence identities for later
 copies. This version does not promise identity across arbitrary syntax edits or
 duplicate reordering.
 
+A problem in an entry of `announcements.yml` is identified differently, since
+its message names the entry by number, which an entry added above changes, and
+a message's repeated Markdown problems share one source context. Its identity
+is the rule, path, severity and contract code, the entry's date and title, how
+many entries before it share both, the place in the entry (such as
+`conditions[0].folder` or `message`), and how many of the rule's problems with
+that code come before it at that place. Adding, removing or editing other
+entries, or rewording the message, keeps it; changing the entry's date or
+title, or the problem's place, creates a new identity. The file's own problems
+(`ANN-F…`), which name no entry, use the context identity above.
+
 ## Fixes and validation
 
 The optional SARIF `fixes` property is omitted for all findings in this version.

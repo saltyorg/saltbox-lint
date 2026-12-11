@@ -115,7 +115,7 @@ func (d *conditionsDecoder) problem(code, place, text string, n *Node) {
 	if n != nil {
 		span = n.Span
 	}
-	d.problems = append(d.problems, announcementProblem{code: code, text: place + ": " + text, expected: announcementEntryHints[code], span: span})
+	d.problems = append(d.problems, announcementProblem{code: code, place: place, text: place + ": " + text, expected: announcementEntryHints[code], span: span})
 }
 
 // decode reads an entry's conditions as sb does, but past a problem: each
@@ -482,14 +482,14 @@ func checkAnnouncementConditions(p *Project, s *Source) []Diagnostic {
 	var ds []Diagnostic
 	for i, found := range conditions {
 		for _, problem := range found.problems {
-			ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[i].label()))
+			ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[i]))
 		}
 	}
 	literalPatterns(conditions, func(entry int, c *announcementCondition, plain string) {
-		problem := announcementProblem{code: announcementLiteralPattern, text: c.place + ": `" + announcementShown(c.text) + "` has no metacharacters; use `" + plain + "`", expected: announcementEntryHints[announcementLiteralPattern], span: c.key.Span}
-		ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[entry].label()))
+		problem := announcementProblem{code: announcementLiteralPattern, place: c.place, text: c.place + ": `" + announcementShown(c.text) + "` has no metacharacters; use `" + plain + "`", expected: announcementEntryHints[announcementLiteralPattern], span: c.key.Span}
+		ds = append(ds, announcementDiagnostic(s, announcementsConditionsRule, problem, f.entries[entry]))
 	})
-	return ds
+	return numberContractPlaces(ds)
 }
 
 var literalPatternFixProvider = structuralFixProvider{propose: literalPatternFixes, requireProposal: true}

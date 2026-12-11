@@ -229,6 +229,56 @@ func TestSARIFFingerprints(t *testing.T) {
 	}
 }
 
+// An announcements entry's problems are identified by the entry's date and
+// title, the place in it and the occurrence there: repeated Markdown
+// problems in one message stay apart, and an entry added above, which
+// renumbers the entries in the messages, changes no identity.
+func TestSARIFAnnouncementFingerprints(t *testing.T) {
+	const entries = "  - date: \"2027-01-10\"\n    title: \"One\"\n    message: \"<b> and <b> and [x][]\"\n" +
+		"  - date: \"2027-01-10\"\n    title: \"One\"\n    message: \"<b>\"\n    conditions: [{folder: \"opt/x\"}]\n" +
+		"  - date: \"2027-01-11\"\n    title: \"Two\"\n    message: \"<b>\"\n    conditions: [{folder: \"opt/x\"}]\n"
+	identities := func(text string) map[string]string {
+		t.Helper()
+		source, parse := lint.Parse("announcements.yml", []byte(text))
+		if len(parse) != 0 {
+			t.Fatalf("parse: %+v", parse)
+		}
+		p := &lint.Project{Root: t.TempDir(), Sources: map[string]*lint.Source{source.Path: source}, Selected: map[string]bool{source.Path: true}}
+		result, _ := renderSARIF(t, p, lint.Analyze(p, lint.Rules()))
+		found := map[string]string{}
+		for _, r := range result.Runs[0].Results {
+			// The message without its entry numbers.
+			_, rest, _ := strings.Cut(r.Message.Text, " (")
+			rest = strings.ReplaceAll(strings.ReplaceAll(rest, "as entry 1 ", "as entry "), "as entry 2 ", "as entry ")
+			id := r.PartialFingerprints[sarifFingerprintVersion]
+			for key := rest; ; key += " again" {
+				if _, taken := found[key]; !taken {
+					found[key] = id
+					break
+				}
+			}
+		}
+		return found
+	}
+	base := identities("announcements:\n" + entries)
+	if len(base) != 8 {
+		t.Fatalf("%d findings, want 8: %v", len(base), base)
+	}
+	seen := map[string]string{}
+	for message, id := range base {
+		if other, ok := seen[id]; ok {
+			t.Errorf("%q and %q share an identity", message, other)
+		}
+		seen[id] = message
+	}
+	moved := identities("announcements:\n  - date: \"2027-01-01\"\n    title: \"New\"\n    message: \"Text.\"\n" + entries)
+	for message, id := range base {
+		if moved[message] != id {
+			t.Errorf("an entry added above changed the identity of %q", message)
+		}
+	}
+}
+
 func TestSARIFTraefikRelatedContext(t *testing.T) {
 	adapter, err := os.ReadFile("../lint/testdata/traefik/adapter.good.yml")
 	if err != nil {

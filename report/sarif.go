@@ -173,6 +173,15 @@ func sarifSourceLocation(p *lint.Project, loc Location) sarifLocation {
 // Blank-only lines are omitted, while exact nonblank syntax and span columns
 // distinguish nearby findings. Identical contexts use their source occurrence.
 func sarifFingerprint(p *lint.Project, d Diagnostic) string {
+	if d.contract != nil {
+		// An announcements entry's problem: its message holds the entry's
+		// number, which an entry added above changes, and its source
+		// context is alike for problems repeated at one place. The
+		// entry's date and title, the place in it and the occurrence
+		// there identify it instead.
+		encoded, _ := json.Marshal([]any{sarifFingerprintVersion, d.RuleID, d.Path, d.Severity, d.code, d.contract})
+		return fmt.Sprintf("%x", sha256.Sum256(encoded))
+	}
 	message := d.Message
 	if d.RuleID == "yaml-syntax" {
 		// Parser messages can contain physical line numbers. Syntax context

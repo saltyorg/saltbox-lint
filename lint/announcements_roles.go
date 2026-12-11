@@ -72,7 +72,7 @@ func checkAnnouncementRoles(p *Project, s *Source) []Diagnostic {
 					return
 				}
 			}
-			problem := announcementProblem{code: announcementRoleUnknown, text: c.place + ": `role` '" + announcementShown(c.role) + "' has no metadata sb can read; the entry is shown to everyone running sb", expected: announcementRoleHint, span: c.value.Span}
+			problem := announcementProblem{code: announcementRoleUnknown, place: c.place, text: c.place + ": `role` '" + announcementShown(c.role) + "' has no metadata sb can read; the entry is shown to everyone running sb", expected: announcementRoleHint, span: c.value.Span}
 			if file != nil && file.source != nil {
 				span := sourceFirstSpan(file.source)
 				if file.meta != nil {
@@ -80,10 +80,10 @@ func checkAnnouncementRoles(p *Project, s *Source) []Diagnostic {
 				}
 				problem.related = []RelatedLocation{{Path: file.path, Span: span, Message: "the role's metadata, which isn't valid role metadata schema 1"}}
 			}
-			ds = append(ds, announcementDiagnostic(s, announcementsRoleRule, problem, e.label()))
+			ds = append(ds, announcementDiagnostic(s, announcementsRoleRule, problem, e))
 		})
 	}
-	return ds
+	return numberContractPlaces(ds)
 }
 
 // announcementRoleFile is the metadata file sb reads for a role.

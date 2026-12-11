@@ -139,7 +139,33 @@ type Diagnostic struct {
 	Related []RelatedLocation
 	Preview *Preview
 	Fix     *Fix
+	// contract places a contract's problem in its entry, for an identity
+	// that doesn't move when entries are added or the wording changes.
+	contract *contractPlace
 }
+
+// contractPlace is where an announcement entry's problem is: the entry's
+// date and title and how many entries before it share both, the place in
+// the entry, and how many findings of the rule before it share all of
+// that and the code.
+type contractPlace struct {
+	date, title string
+	twin        int
+	place       string
+	occurrence  int
+}
+
+// ContractIdentity identifies a contract problem found in an entry of an
+// announcements file by its entry's date and title, the place in the entry
+// and its occurrence there, without the entry's number or the message's
+// wording; nil for every other finding.
+func (d Diagnostic) ContractIdentity() []any {
+	if d.contract == nil {
+		return nil
+	}
+	return []any{d.contract.date, d.contract.title, d.contract.twin, d.contract.place, d.contract.occurrence}
+}
+
 type Rule struct {
 	structural                                        *structuralFixProvider
 	ID, Summary, Explanation, GoodExample, BadExample string

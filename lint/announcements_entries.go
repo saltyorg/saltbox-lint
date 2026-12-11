@@ -2,6 +2,7 @@ package lint
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -160,8 +161,8 @@ func checkAnnouncementEntries(p *Project, s *Source) []Diagnostic {
 		return nil
 	}
 	var ds []Diagnostic
-	add := func(e *announcementEntry, code, text string, span Span, related ...RelatedLocation) *Diagnostic {
-		ds = append(ds, announcementDiagnostic(s, announcementsEntryRule, announcementProblem{code: code, text: text, expected: announcementEntryHints[code], span: span, related: related}, e.label()))
+	add := func(e *announcementEntry, code, place, text string, span Span, related ...RelatedLocation) *Diagnostic {
+		ds = append(ds, announcementDiagnostic(s, announcementsEntryRule, announcementProblem{code: code, place: place, text: text, expected: announcementEntryHints[code], span: span, related: related}, e))
 		return &ds[len(ds)-1]
 	}
 	// An entry, or a message, that an alias copies has its problems reported
@@ -186,29 +187,29 @@ func checkAnnouncementEntries(p *Project, s *Source) []Diagnostic {
 		if e.date != "" || e.title != "" {
 			identity := [2]string{e.date, e.title}
 			if first := seen[identity]; first != nil {
-				add(e, announcementDuplicateEntry, fmt.Sprintf("same date and title as entry %d", first.number), f.entrySpan(e), RelatedLocation{Path: s.Path, Span: f.entrySpan(first), Message: "the first entry with this date and title"})
+				add(e, announcementDuplicateEntry, "", fmt.Sprintf("same date and title as entry %d", first.number), f.entrySpan(e), RelatedLocation{Path: s.Path, Span: f.entrySpan(first), Message: "the first entry with this date and title"})
 			} else {
 				seen[identity] = e
 			}
 		}
 	}
-	return ds
+	return numberContractPlaces(ds)
 }
 
 // checkEntry reports an entry's own problems, all but a repeated date and
 // title. first reports whether a node is met for the first time.
-func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announcementEntry, code, text string, span Span, related ...RelatedLocation) *Diagnostic, first func(*Node) bool) {
+func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announcementEntry, code, place, text string, span Span, related ...RelatedLocation) *Diagnostic, first func(*Node) bool) {
 	for _, field := range []struct{ name, value string }{{"date", e.date}, {"title", e.title}, {"message", e.message}} {
 		if strings.TrimSpace(field.value) == "" {
-			add(e, announcementFieldMissing, "`"+field.name+"` is missing", f.where(e, field.name))
+			add(e, announcementFieldMissing, field.name, "`"+field.name+"` is missing", f.where(e, field.name))
 		}
 	}
 	if e.date != "" && !longDate(e.date) {
-		add(e, announcementDateFormat, "`date` '"+announcementShown(e.date)+"' isn't a date as YYYY-MM-DD", f.where(e, "date"))
+		add(e, announcementDateFormat, "date", "`date` '"+announcementShown(e.date)+"' isn't a date as YYYY-MM-DD", f.where(e, "date"))
 	}
 	for _, field := range []struct{ name, value string }{{"required_folder", e.requiredFolder}, {"required_file", e.requiredFile}} {
 		if field.value != "" {
-			add(e, announcementLegacyKey, "`"+field.name+"` is read only by sb-go; use `conditions`", f.key(e, field.name).Span)
+			add(e, announcementLegacyKey, field.name, "`"+field.name+"` is read only by sb-go; use `conditions`", f.key(e, field.name).Span)
 		}
 	}
 	for _, key := range e.unknown {
@@ -220,7 +221,7 @@ func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announc
 			}
 			text = "`" + announcementShown(name) + "` isn't an entry key; the keys are date, title, message, migration and conditions"
 		}
-		add(e, announcementUnknownKey, text, key.Span)
+		add(e, announcementUnknownKey, "key "+strconv.Itoa(slices.Index(e.unknown, key)), text, key.Span)
 	}
 	if e.message != "" && f.failure == nil && first(e.fields["message"]) {
 		problems, err := f.messageProblems(e.message)
@@ -230,7 +231,7 @@ func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announc
 		}
 		// sb reports every problem, in its order, two alike included.
 		for i, problem := range problems {
-			add(e, problem.code, announcementShown(problem.text), f.where(e, "message")).sequence = i + 1
+			add(e, problem.code, "message", announcementShown(problem.text), f.where(e, "message")).sequence = i + 1
 		}
 	}
 	if e.migrationRequired && strings.TrimSpace(e.migrationTag) == "" {
@@ -238,7 +239,7 @@ func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announc
 		if required := f.get(e.migration, "required"); required != nil {
 			span = required.Span
 		}
-		add(e, announcementMigrationTagMissing, "`migration.required` is true and `migration.tag` is empty", span)
+		add(e, announcementMigrationTagMissing, "migration", "`migration.required` is true and `migration.tag` is empty", span)
 	}
 }
 
