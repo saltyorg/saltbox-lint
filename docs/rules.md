@@ -4,6 +4,8 @@ Generated from the rule registry. Run `make rules-update` to refresh it.
 
 This reference describes the current rule registry. Registry JSON and source explanations require v0.2.0 or newer.
 
+- [announcements-conditions](#announcements-conditions)
+- [announcements-entry](#announcements-entry)
 - [announcements-file](#announcements-file)
 - [ansible-source-header](#ansible-source-header)
 - [ansible-static-import](#ansible-static-import)
@@ -49,6 +51,69 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [traefik-api-contract](#traefik-api-contract)
 - [traefik-renderer-contract](#traefik-renderer-contract)
 - [variable-duplicate](#variable-duplicate)
+
+## announcements-conditions
+
+Write announcement conditions as contract version 1 defines them
+
+An entry's conditions is a list of conditions, each a mapping with exactly one kind: folder, file, folder_match, file_match, role, any, all or not, nested at most four deep and at most 32 per entry. A value is a nonempty string as YAML 1.1 reads it, so quote it. A path is absolute or starts with {appdata} or {role:<name>} as its whole first component, without empty, . or .. components, within 4,096 bytes and 255 per component; a role name is a lower-case letter, then lower-case letters, digits and _. A folder_match or file_match pattern whose components have no regex metacharacters says the same as folder or file, which check --fix writes instead, renaming only the key. Every problem is reported, the first of each value, with the entry and the condition's place (conditions[0].any[1].role) and the contract's code, ANN-C001 to ANN-C027 or ANN-C040. Not checked yet: pattern components are not read until the regex classifier is in place, so ANN-C030 to ANN-C032 and ANN-C040 are not reported.
+
+Source kinds: announcements. Scope: file. Automatic fix: true.
+
+Expected example:
+
+```yaml
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+    conditions:
+      - folder: "{appdata}/sonarr"
+      - any:
+          - role: "plex"
+          - file_match: "/srv/[a-z]+/.*\\.yml"
+```
+
+Violation example:
+
+```yaml
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+    conditions:
+      - folder: "opt/sonarr"
+```
+
+## announcements-entry
+
+Keep announcement entries complete
+
+Each entry of announcements.yml has a nonblank date, title and message; the date is a real calendar date written YYYY-MM-DD, and no two entries share a date and title. Its keys are only date, title, message, migration and conditions: an unknown key or a merge key (<<) is reported, and the legacy required_folder and required_file, read only by sb-go, carry no value. migration.required true needs a migration.tag. Each message names the entry (number, date, title) and ends with the contract's code: ANN-E001 to ANN-E004, ANN-E010 or ANN-E030. Not checked here: the message's Markdown (ANN-E020, ANN-E021) and whether migration.tag is one of the repository's tags (ANN-E031), which sb announcements check reports from the tags cache.
+
+Source kinds: announcements. Scope: file. Automatic fix: false.
+
+Expected example:
+
+```yaml
+announcements:
+  - date: "2027-01-10"
+    title: "Example"
+    message: "Text."
+    migration:
+      required: true
+      tag: "traefik"
+```
+
+Violation example:
+
+```yaml
+announcements:
+  - date: "2027-02-30"
+    title: "Example"
+    message: "Text."
+    required_folder: "/opt/example"
+```
 
 ## announcements-file
 

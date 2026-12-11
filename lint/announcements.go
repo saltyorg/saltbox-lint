@@ -59,6 +59,8 @@ type announcementsFile struct {
 	root    *Node
 	entries []*announcementEntry
 	anchors map[*Node]*Node
+	// conditions are the entries' conditions, read once (projectConditions).
+	conditions []announcementConditions
 }
 
 // announcementEntry is one entry as sb-go's Announcement type holds it: each

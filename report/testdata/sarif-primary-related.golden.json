@@ -10,6 +10,32 @@
           "informationUri": "https://github.com/saltyorg/saltbox-lint",
           "rules": [
             {
+              "id": "announcements-conditions",
+              "shortDescription": {
+                "text": "Write announcement conditions as contract version 1 defines them"
+              },
+              "fullDescription": {
+                "text": "An entry's conditions is a list of conditions, each a mapping with exactly one kind: folder, file, folder_match, file_match, role, any, all or not, nested at most four deep and at most 32 per entry. A value is a nonempty string as YAML 1.1 reads it, so quote it. A path is absolute or starts with {appdata} or {role:\u003cname\u003e} as its whole first component, without empty, . or .. components, within 4,096 bytes and 255 per component; a role name is a lower-case letter, then lower-case letters, digits and _. A folder_match or file_match pattern whose components have no regex metacharacters says the same as folder or file, which check --fix writes instead, renaming only the key. Every problem is reported, the first of each value, with the entry and the condition's place (conditions[0].any[1].role) and the contract's code, ANN-C001 to ANN-C027 or ANN-C040. Not checked yet: pattern components are not read until the regex classifier is in place, so ANN-C030 to ANN-C032 and ANN-C040 are not reported."
+              },
+              "help": {
+                "text": "An entry's conditions is a list of conditions, each a mapping with exactly one kind: folder, file, folder_match, file_match, role, any, all or not, nested at most four deep and at most 32 per entry. A value is a nonempty string as YAML 1.1 reads it, so quote it. A path is absolute or starts with {appdata} or {role:\u003cname\u003e} as its whole first component, without empty, . or .. components, within 4,096 bytes and 255 per component; a role name is a lower-case letter, then lower-case letters, digits and _. A folder_match or file_match pattern whose components have no regex metacharacters says the same as folder or file, which check --fix writes instead, renaming only the key. Every problem is reported, the first of each value, with the entry and the condition's place (conditions[0].any[1].role) and the contract's code, ANN-C001 to ANN-C027 or ANN-C040. Not checked yet: pattern components are not read until the regex classifier is in place, so ANN-C030 to ANN-C032 and ANN-C040 are not reported.\n\nValid example:\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder: \"{appdata}/sonarr\"\n      - any:\n          - role: \"plex\"\n          - file_match: \"/srv/[a-z]+/.*\\\\.yml\"\n\n\nInvalid example:\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder: \"opt/sonarr\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#announcements-conditions"
+            },
+            {
+              "id": "announcements-entry",
+              "shortDescription": {
+                "text": "Keep announcement entries complete"
+              },
+              "fullDescription": {
+                "text": "Each entry of announcements.yml has a nonblank date, title and message; the date is a real calendar date written YYYY-MM-DD, and no two entries share a date and title. Its keys are only date, title, message, migration and conditions: an unknown key or a merge key (\u003c\u003c) is reported, and the legacy required_folder and required_file, read only by sb-go, carry no value. migration.required true needs a migration.tag. Each message names the entry (number, date, title) and ends with the contract's code: ANN-E001 to ANN-E004, ANN-E010 or ANN-E030. Not checked here: the message's Markdown (ANN-E020, ANN-E021) and whether migration.tag is one of the repository's tags (ANN-E031), which sb announcements check reports from the tags cache."
+              },
+              "help": {
+                "text": "Each entry of announcements.yml has a nonblank date, title and message; the date is a real calendar date written YYYY-MM-DD, and no two entries share a date and title. Its keys are only date, title, message, migration and conditions: an unknown key or a merge key (\u003c\u003c) is reported, and the legacy required_folder and required_file, read only by sb-go, carry no value. migration.required true needs a migration.tag. Each message names the entry (number, date, title) and ends with the contract's code: ANN-E001 to ANN-E004, ANN-E010 or ANN-E030. Not checked here: the message's Markdown (ANN-E020, ANN-E021) and whether migration.tag is one of the repository's tags (ANN-E031), which sb announcements check reports from the tags cache.\n\nValid example:\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: \"Text.\"\n    migration:\n      required: true\n      tag: \"traefik\"\n\n\nInvalid example:\nannouncements:\n  - date: \"2027-02-30\"\n    title: \"Example\"\n    message: \"Text.\"\n    required_folder: \"/opt/example\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#announcements-entry"
+            },
+            {
               "id": "announcements-file",
               "shortDescription": {
                 "text": "Keep announcements.yml readable by Ansible's loader"
@@ -627,7 +653,7 @@
       "results": [
         {
           "ruleId": "jinja-layout",
-          "ruleIndex": 19,
+          "ruleIndex": 21,
           "level": "error",
           "message": {
             "text": "bad value\nUse true."

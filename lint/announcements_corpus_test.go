@@ -51,9 +51,16 @@ func (f announcementFound) String() string {
 
 // announcementCodesPending are codes whose rules this linter doesn't
 // implement yet. Their expectations are left out of the comparison; nothing
-// else is.
+// else is. The message's Markdown (ANN-E020, ANN-E021) is not checked yet;
+// pattern components are not read until the regex classifier is in place
+// (ANN-C030 to ANN-C032, ANN-C040); role targets are not checked yet
+// (ANN-C050).
 func announcementCodesPending(code string) bool {
-	return strings.HasPrefix(code, "ANN-E") || strings.HasPrefix(code, "ANN-C")
+	switch code {
+	case "ANN-E020", "ANN-E021", "ANN-C030", "ANN-C031", "ANN-C032", "ANN-C040", "ANN-C050":
+		return true
+	}
+	return false
 }
 
 func announcementCases(t *testing.T) map[string]announcementCase {
@@ -202,9 +209,9 @@ func announcementCaseProject(t *testing.T, c announcementCase) *Project {
 }
 
 var (
-	announcementProblemLine = regexp.MustCompile(`^(?:entry (\d+) \((?:.*?)\): )?(.*) \[(ANN-[FEC]\d{3})\]$`)
-	announcementCondition   = regexp.MustCompile(`^(conditions[\w.\[\]]*): `)
-	announcementPlaces      = map[string]*regexp.Regexp{
+	announcementProblemLine    = regexp.MustCompile(`^(?:entry (\d+) \((?:.*?)\): )?(.*) \[(ANN-[FEC]\d{3})\]$`)
+	announcementConditionPlace = regexp.MustCompile(`^(conditions[\w.\[\]]*): `)
+	announcementPlaces         = map[string]*regexp.Regexp{
 		"ANN-F002": regexp.MustCompile(`^(?:(\S+): )?duplicate key`),
 		"ANN-F004": regexp.MustCompile(`^(?:(announcements\S*): )?`),
 		"ANN-E001": regexp.MustCompile("^`(date|title|message)` "),
@@ -229,7 +236,7 @@ func announcementFoundIn(d Diagnostic) (announcementFound, error) {
 	}
 	place := announcementPlaces[d.Code]
 	if strings.HasPrefix(d.Code, "ANN-C") {
-		place = announcementCondition
+		place = announcementConditionPlace
 	}
 	if place != nil {
 		at := place.FindStringSubmatch(parts[2])

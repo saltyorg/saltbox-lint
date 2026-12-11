@@ -16,7 +16,10 @@ SARIF, and `--include-analysis` still requires `--format json`.
 Each result contains the same primary diagnostic as the existing JSON renderer.
 The rule descriptors project the rule registry, including explanations and good
 and bad examples. `yaml-syntax` has a separate stable parser descriptor. Tool
-version is the CLI build version, or `dev` for a development build.
+version is the CLI build version, or `dev` for a development build. A result of
+a rule that checks a contract with problem codes of its own, such as the
+`announcements-*` rules, also carries that code as `properties.code` (for
+example `ANN-C040`); its message ends with the same code in brackets.
 
 Artifact URIs escape spaces, Unicode, percent signs and other URI delimiters.
 Paths are relative to the selected source root, with `%SRCROOT%` declared in

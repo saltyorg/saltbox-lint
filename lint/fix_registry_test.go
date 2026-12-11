@@ -14,6 +14,9 @@ func TestAdvertisedFixesExecute(t *testing.T) {
 		"ansible-source-header":          strings.TrimSuffix(safeHeader, "---\n") + "v: true\n",
 		"computed-default-documentation": "demo_role_secret_lookup: '{{ value }}'\n",
 		"jinja-conditional-length":       "value: \"{{ '" + strings.Repeat("x", 170) + "' if flag else 'fallback' }}\"\n",
+		// The bad example is a path problem; the fix is for a pattern
+		// without metacharacters.
+		announcementsConditionsRule: announcementEntryText("    conditions:\n      - folder_match: \"{appdata}/sonarr\"\n"),
 	}
 	for _, rule := range Rules() {
 		if !rule.Fixable {
@@ -27,6 +30,14 @@ func TestAdvertisedFixesExecute(t *testing.T) {
 			path := "roles/demo/defaults/main.yml"
 			if rule.ID == "ansible-when-list" || rule.ID == "ansible-when-parentheses" {
 				path = "roles/demo/tasks/main.yml"
+			}
+			if rule.ID == announcementsConditionsRule {
+				path = announcementsPath
+				// Patterns are read only with a component classifier;
+				// until one is in place, the metacharacter double reads them.
+				if patternComponents == nil {
+					withPatternComponents(t, metacharacterComponents)
+				}
 			}
 			project := expressionFixProject(t, path, input)
 			diagnostics := Analyze(project, []Rule{rule})

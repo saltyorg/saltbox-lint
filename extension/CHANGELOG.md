@@ -8,6 +8,18 @@
     (impossible dates, `0b_`, unknown tags, plain `<<` and `=` values,
     duplicate keys), a root that is not a mapping, fields of the wrong type,
     files that are not UTF-8 or exceed 1 MiB, and a `schema:` other than 1.
+  - `announcements-entry` reports missing or blank `date`, `title` and
+    `message`, dates that are not real `YYYY-MM-DD` dates, repeated date and
+    title pairs, unknown keys and merge keys in an entry, legacy
+    `required_folder` and `required_file` values, and a required migration
+    without a tag.
+  - `announcements-conditions` reports every malformed condition (the first
+    problem of each value): kinds, nesting and count limits, value types,
+    paths, placeholders and role names. A `folder_match` or `file_match`
+    without metacharacters is reported and `check --fix` renames it to
+    `folder` or `file`, once the regex classifier is in place.
+  - Whether `migration.tag` is one of the repository's tags (`ANN-E031`) is
+    left to `sb announcements check`, which reads Saltbox's tags cache.
   - Each message ends with the contract's problem code, such as
     `[ANN-F010]`; SARIF results also carry it as the `code` property.
 
