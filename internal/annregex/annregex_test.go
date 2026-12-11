@@ -289,6 +289,57 @@ func TestCheckerCompilesAfterInterpreting(t *testing.T) {
 	}
 }
 
+// A failed native compile leaves the interpreter answering, the long input
+// that asked for it included, and isn't tried again.
+func TestFailedCompileKeepsTheInterpreter(t *testing.T) {
+	ctx := context.Background()
+	checker, err := newChecker(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = checker.Close(ctx) })
+	attempts := 0
+	checker.compile = func(context.Context) (*engine, error) {
+		attempts++
+		return nil, errors.New("injected compile failure")
+	}
+	for _, component := range []string{"a+", "(a", strings.Repeat("a", MaxComponentBytes)} {
+		if _, err := checker.Classify(ctx, component); err != nil {
+			t.Fatalf("%.10q: %v", component, err)
+		}
+	}
+	got, err := checker.MessageProblems(ctx, strings.Repeat("<b>", interpretBytes))
+	if err != nil || len(got) != interpretBytes {
+		t.Fatalf("a long message: %d problems, %v", len(got), err)
+	}
+	if checker.engine.native {
+		t.Error("the engine is native after a failed compile")
+	}
+	want := 0
+	if nativeCompiler() {
+		want = 1
+	}
+	if attempts != want {
+		t.Errorf("%d compile attempts, want %d", attempts, want)
+	}
+	// A cancelled caller's failure is the caller's, not the compiler's.
+	checker, err = newChecker(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = checker.Close(ctx) })
+	checker.engine.native = false
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	checker.compile = func(ctx context.Context) (*engine, error) { return nil, ctx.Err() }
+	if _, err := checker.Classify(cancelled, "a"); nativeCompiler() && !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled compile: %v", err)
+	}
+	if nativeCompiler() && checker.interpretFor != 0 {
+		t.Error("a cancelled compile stopped compiling")
+	}
+}
+
 func TestCallerErrors(t *testing.T) {
 	if _, err := Classify(strings.Repeat("a", MaxComponentBytes+1)); err == nil {
 		t.Error("a component past MaxComponentBytes was classified")

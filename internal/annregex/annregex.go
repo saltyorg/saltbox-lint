@@ -166,6 +166,9 @@ type Checker struct {
 	calls        int
 	engine       *engine
 	closed       bool
+	// compile prepares the module for native code: newEngine, but for a
+	// test's injected failure.
+	compile func(context.Context) (*engine, error)
 }
 
 // engine is the module compiled for one wazero runtime, and at most one
@@ -190,7 +193,7 @@ func NewChecker(ctx context.Context) (*Checker, error) {
 // newChecker returns a Checker that interprets its first interpretFor calls
 // (all of them when negative) and compiles the module for the rest.
 func newChecker(ctx context.Context, interpretFor int) (*Checker, error) {
-	c := &Checker{interpretFor: interpretFor}
+	c := &Checker{interpretFor: interpretFor, compile: func(ctx context.Context) (*engine, error) { return newEngine(ctx, true) }}
 	engine, err := newEngine(ctx, interpretFor == 0)
 	if err != nil {
 		return nil, err
@@ -360,14 +363,20 @@ func (c *Checker) run(ctx context.Context, size int, call func(*instance) error)
 	}
 	compile := c.calls >= c.interpretFor || size > interpretBytes
 	if !c.engine.native && c.interpretFor >= 0 && compile && nativeCompiler() {
-		native, err := newEngine(ctx, true)
-		if err != nil {
-			return err
-		}
-		interpreted := c.engine
-		c.engine = native
-		if err := interpreted.runtime.Close(ctx); err != nil {
-			return fmt.Errorf("annregex: close interpreter: %w", err)
+		// Compiling only makes calls faster: when it fails, the interpreter
+		// goes on answering, and compiling isn't tried again.
+		if native, err := c.compile(ctx); err != nil {
+			if ctx.Err() != nil {
+				// The caller gave up; that says nothing of compiling.
+				return err
+			}
+			c.interpretFor = -1
+		} else {
+			interpreted := c.engine
+			c.engine = native
+			if err := interpreted.runtime.Close(ctx); err != nil {
+				return fmt.Errorf("annregex: close interpreter: %w", err)
+			}
 		}
 	}
 	c.calls++
