@@ -132,8 +132,10 @@ type Diagnostic struct {
 	sequence                                  int
 	Path, RuleID, Severity, Message, Expected string
 	// Code is a contract's stable problem code, such as ANN-C040, for rules
-	// that check a contract with codes of its own. It is left out of the
-	// diagnostic's JSON when empty, which keeps every other rule's unchanged.
+	// that check a contract with codes of its own; empty for every other
+	// rule. SARIF gives it as the result's "code" property. check's JSON
+	// (schema 2) has no field for it: its diagnostic fields are fixed, and
+	// these rules' messages end with the code, as "[ANN-C040]".
 	Code    string `json:",omitempty"`
 	Span    Span
 	Related []RelatedLocation
