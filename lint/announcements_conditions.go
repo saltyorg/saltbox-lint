@@ -97,10 +97,24 @@ type conditionsDecoder struct {
 	conditions map[decodedKey]decoded
 	lists      map[decodedKey]decoded
 	reported   map[problemKey]bool
+	// open are the nodes being decoded, from the entry's conditions down.
+	// What an alias copies (yamlCopies) never holds the alias, so none is
+	// met again inside itself; should one be, it is read as sb reads an
+	// alias inside its own anchor, a yamlBadValue.
+	open map[*Node]bool
 }
 
 func newConditionsDecoder(f *announcementsFile, classify patternClassifier) *conditionsDecoder {
-	return &conditionsDecoder{f: f, classify: classify, conditions: map[decodedKey]decoded{}, lists: map[decodedKey]decoded{}, reported: map[problemKey]bool{}}
+	return &conditionsDecoder{f: f, classify: classify, conditions: map[decodedKey]decoded{}, lists: map[decodedKey]decoded{}, reported: map[problemKey]bool{}, open: map[*Node]bool{}}
+}
+
+// enter marks node open, and reports false when it already is.
+func (d *conditionsDecoder) enter(node *Node) bool {
+	if d.open[node] {
+		return false
+	}
+	d.open[node] = true
+	return true
 }
 
 func (d *conditionsDecoder) problem(code, place, text string, n *Node) {
@@ -154,7 +168,12 @@ func (d *conditionsDecoder) list(n *Node, place string, depth int) decoded {
 	if found, ok := d.lists[key]; ok {
 		return found
 	}
+	if !d.enter(node) {
+		d.problem(announcementNotAList, place, "must be a list, not a scalar", n)
+		return decoded{}
+	}
 	found := d.decodeList(n, node, place, depth)
+	delete(d.open, node)
 	d.lists[key] = found
 	return found
 }
@@ -189,7 +208,12 @@ func (d *conditionsDecoder) condition(n *Node, place string, depth int) decoded 
 	if found, ok := d.conditions[key]; ok {
 		return found
 	}
+	if !d.enter(node) {
+		d.problem(announcementNotAMapping, place, "must be a mapping with one kind, not a scalar", n)
+		return decoded{}
+	}
 	c, ok, count := d.decodeCondition(n, node, place, depth)
+	delete(d.open, node)
 	found := decoded{condition: c, ok: ok, count: addCount(1, count)}
 	d.conditions[key] = found
 	return found

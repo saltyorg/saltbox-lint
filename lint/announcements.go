@@ -363,6 +363,10 @@ func (f *announcementsFile) decodeEntry(n *Node, path string, number int) *annou
 		key := f.deref(field.Key)
 		identity := ""
 		switch {
+		case key != nil && key.Kind == yamlBadValue:
+			// sb's entry has no key for it: a key that is an alias inside
+			// its own anchor is not reported.
+			continue
 		case key != nil && yamlNodeKind(key) == "scalar" && announcementMergeKey(key):
 			identity = "<<merge"
 		case key != nil && yamlNodeKind(key) == "scalar":

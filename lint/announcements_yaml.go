@@ -84,14 +84,23 @@ var yamlConstructed = map[string]string{
 	"!vault-encrypted":             "",
 }
 
-// yamlNodeKind is a node's YAML kind: scalar, sequence, mapping or alias.
+// yamlNodeKind is a node's YAML kind: scalar, sequence, mapping or alias,
+// or yamlBadValue for what an alias inside its own anchor copies.
 func yamlNodeKind(n *Node) string {
 	switch n.Kind {
-	case "mapping", "sequence", "alias":
+	case "mapping", "sequence", "alias", yamlBadValue:
 		return n.Kind
 	}
 	return "scalar"
 }
+
+// yamlBadValue is the kind of the node sb's loader makes of an alias inside
+// the collection its anchor names (saphyr 0.3.3's Yaml::BadValue): it records
+// an anchor when its collection ends, so such an alias names nothing yet. sb
+// calls it a scalar, of no type a field takes, and it copies nothing.
+// PyYAML instead builds a collection that holds itself, which Ansible
+// accepts but as a mapping key.
+const yamlBadValue = "badvalue"
 
 // yamlRefusal is why the loader would not construct a node: a syntax-like
 // refusal (ANN-F001: no constructor) or a value that doesn't fit its type
@@ -336,11 +345,14 @@ type yamlConstruction struct {
 }
 
 // yamlAnchors maps each alias node to the node its anchor names, in document
-// order. PyYAML's composer refuses an anchor defined twice and an alias to an
-// anchor not yet defined.
-func yamlAnchors(root *Node) (map[*Node]*Node, *yamlRefusal) {
+// order, and gives the aliases inside the collection they name, whose
+// anchor is still open there. PyYAML's composer refuses an anchor defined
+// twice and an alias to an anchor not yet defined.
+func yamlAnchors(root *Node) (map[*Node]*Node, map[*Node]bool, *yamlRefusal) {
 	defined := map[string]*Node{}
 	aliases := map[*Node]*Node{}
+	recursive := map[*Node]bool{}
+	open := map[*Node]bool{}
 	var refusal *yamlRefusal
 	var walk func(*Node)
 	walk = func(n *Node) {
@@ -362,8 +374,10 @@ func yamlAnchors(root *Node) (map[*Node]*Node, *yamlRefusal) {
 				return
 			}
 			aliases[n] = target
+			recursive[n] = open[target]
 			return
 		}
+		open[n] = true
 		for _, entry := range n.Entries {
 			walk(entry.Key)
 			walk(entry.Value)
@@ -371,9 +385,25 @@ func yamlAnchors(root *Node) (map[*Node]*Node, *yamlRefusal) {
 		for _, item := range n.Items {
 			walk(item)
 		}
+		delete(open, n)
 	}
 	walk(root)
-	return aliases, refusal
+	return aliases, recursive, refusal
+}
+
+// yamlCopies maps each alias to what sb's loader copies at it: the node its
+// anchor names or, for an alias inside that node, a yamlBadValue node of its
+// own. The aliases in what an alias copies then only name nodes that end
+// before it, so following them always ends.
+func yamlCopies(anchors map[*Node]*Node, recursive map[*Node]bool) map[*Node]*Node {
+	copies := make(map[*Node]*Node, len(anchors))
+	for alias, target := range anchors {
+		if recursive[alias] {
+			target = &Node{Kind: yamlBadValue, Span: alias.Span}
+		}
+		copies[alias] = target
+	}
+	return copies
 }
 
 // deref follows an alias to its anchored node.
@@ -489,15 +519,19 @@ func (c *yamlConstruction) node(n *Node, wants yamlWants, oneKeyTag string, asKe
 }
 
 // yamlConstructRefusal is the first node of a document the loader would
-// refuse, or nil.
+// refuse, or nil, and what sb's loader copies at each alias (yamlCopies).
+// The refusal is PyYAML's, which follows an alias inside its own anchor to
+// that anchor; the construction walk never follows an alias further than
+// the node it names.
 func yamlConstructRefusal(root *Node) (map[*Node]*Node, *yamlRefusal) {
-	anchors, refusal := yamlAnchors(root)
+	anchors, recursive, refusal := yamlAnchors(root)
+	copies := yamlCopies(anchors, recursive)
 	if refusal != nil {
-		return anchors, refusal
+		return copies, refusal
 	}
 	c := &yamlConstruction{anchors: anchors}
 	c.node(root, yamlAnything, "", false, false)
-	return anchors, c.refused
+	return copies, c.refused
 }
 
 // yaml11Value is a scalar's type and text as the loader reads it: str, bool,
@@ -587,15 +621,22 @@ const yamlAliasBudgetHint = "Alias less: sb's YAML loader builds at most 100,000
 
 // yamlAliasBudget is the alias at which sb's loader stops, or nil. saphyr's
 // YamlLoader (resolve_alias and count_nodes_within_budget, src/loader.rs)
-// copies an anchor's subtree, as built so far, at each alias, in document
-// order, and fails at the first alias whose copy would take the nodes
-// copied in the whole document past the budget. A copy's size counts the
-// node, each item of a sequence, and each pair of a mapping as one plus its
-// value; keys aren't counted, and a collection with a tag outside YAML's
-// core schema (!unsafe, !, a verbatim tag) is a single node. The sizes are
-// computed once per node, so the check costs the file, not its copies.
-// limit is the budget: yamlAliasLimit, as sb has it.
+// copies an anchor's subtree, as it was when the anchored node ended, at
+// each alias, in document order, and fails at the first alias whose copy
+// would take the nodes copied in the whole document past the budget. A
+// copy's size counts the node, each item of a sequence, and each pair of a
+// mapping as one plus its value; keys aren't counted, and a collection with
+// a tag outside YAML's core schema (!unsafe, !, a verbatim tag) is a single
+// node. An alias inside its own anchor copies nothing and costs nothing; in a
+// later copy it is one node (yamlBadValue). The sizes are computed once per
+// node, so the check costs the file, not its copies. anchors is what each
+// alias copies (yamlCopies); limit is the budget: yamlAliasLimit, as sb has
+// it.
 func yamlAliasBudget(root *Node, anchors map[*Node]*Node, limit int) *Node {
+	// inProgress marks a node whose size is being computed: reaching it
+	// again would be a cycle, which yamlCopies leaves none of. Should one
+	// appear, it is counted as sb counts an alias to an open anchor.
+	const inProgress = -1
 	sizes := map[*Node]int{}
 	var size func(n *Node) int
 	size = func(n *Node) int {
@@ -607,8 +648,12 @@ func yamlAliasBudget(root *Node, anchors map[*Node]*Node, limit int) *Node {
 			return size(anchors[n])
 		}
 		if known, ok := sizes[n]; ok {
+			if known == inProgress {
+				return 1
+			}
 			return known
 		}
+		sizes[n] = inProgress
 		total := 1
 		if n.Tag == "" || strings.HasPrefix(n.Tag, "!!") {
 			for _, entry := range n.Entries {
@@ -629,6 +674,10 @@ func yamlAliasBudget(root *Node, anchors map[*Node]*Node, limit int) *Node {
 			return
 		}
 		if n.Kind == "alias" {
+			if anchors[n] == nil || anchors[n].Kind == yamlBadValue {
+				// It names nothing yet, and copies nothing.
+				return
+			}
 			copied := size(n)
 			if copied > remaining {
 				stop = n

@@ -48,6 +48,18 @@ same; Ansible's loader, which shares what an alias names, has none. The
 cases valid-limit-aliases and invalid-limit-aliases hold 1,000 and 1,001
 aliases of a 100-node list.
 
+An alias inside the collection its anchor names, such as `x: &a [*a]`, is
+read as sb reads it. saphyr records an anchor when its collection ends, so
+there the alias names nothing yet: a BadValue, which costs nothing, counts
+as one node in a later copy of the collection, and which sb calls a scalar
+of no type a field takes. In a field it is ANN-F004 ("must be a string, not
+a scalar"), in conditions ANN-C001, ANN-C002 or ANN-C010, at the alias. As
+an entry key it isn't reported, and elsewhere it isn't read. Ansible's
+loader builds a collection that holds itself instead, and accepts all of
+these but one used as a mapping key, which it can't hash; sb accepts that
+too, and so does the linter. Each such file was compared with sb, and
+following aliases never meets the same node again inside itself.
+
 ## Nesting
 
 sb refuses two depths, which the contract states as ANN-F001:

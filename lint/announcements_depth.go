@@ -39,6 +39,9 @@ func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, fl
 		}
 		switch n.Kind {
 		case "alias":
+			// A node's height is recorded when its walk ends: what an alias
+			// copies has ended (yamlCopies), and a yamlBadValue, or a node
+			// still being walked, has none.
 			h := heights[anchors[n]]
 			if open+h > limit {
 				stop, message = n, yamlTooDeepMessage
