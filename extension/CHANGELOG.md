@@ -15,9 +15,12 @@
     without a tag.
   - `announcements-conditions` reports every malformed condition (the first
     problem of each value): kinds, nesting and count limits, value types,
-    paths, placeholders and role names. A `folder_match` or `file_match`
-    without metacharacters is reported and `check --fix` renames it to
-    `folder` or `file`, once the regex classifier is in place.
+    paths, placeholders and role names. Pattern components are read with
+    sb's own regex code (Rust's regex, compiled to WebAssembly and bundled
+    with the linter), so a regex that doesn't compile, compiles to more than
+    64 KiB or nests too deep is reported as sb reports it. A `folder_match`
+    or `file_match` whose components are all plain is reported, and
+    `check --fix` renames it to `folder` or `file`.
   - `announcements-role` reports a role named by a condition of Saltbox's or
     Sandbox's own file that has no valid schema 1 metadata, looked up as that
     repository's Ansible finds roles (Sandbox through `--saltbox-root` or

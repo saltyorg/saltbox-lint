@@ -131,7 +131,10 @@ func planFormat(ctx context.Context, mode string, identity lint.SourceIdentity, 
 	if source == nil || !project.Selected[identity.Path] {
 		return plannedFormat{}, fmt.Errorf("selected source %q is unavailable after loading context", identity.Path)
 	}
-	diagnostics := lint.Analyze(project, lint.Rules())
+	diagnostics, err := lint.AnalyzeChecked(project, lint.Rules())
+	if err != nil {
+		return plannedFormat{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return plannedFormat{}, err
 	}

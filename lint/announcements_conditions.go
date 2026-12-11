@@ -18,13 +18,14 @@ type patternComponent struct {
 }
 
 // patternClassifier classifies one pattern component as regex-syntax 0.8
-// and regex 1 read it, with Unicode off.
-type patternClassifier func(component string) patternComponent
+// and regex 1 read it, with Unicode off. An error means it couldn't answer,
+// never that the component is invalid.
+type patternClassifier func(component string) (patternComponent, error)
 
 // patternComponents classifies the components of folder_match and
-// file_match patterns. Without one, a pattern's components are not read:
-// no regex problem and no ANN-C040 is reported.
-var patternComponents patternClassifier
+// file_match patterns: sb's own code, through internal/annregex. Tests swap
+// it for a double.
+var patternComponents patternClassifier = regexComponents.classify
 
 // announcementCondition is one decoded condition at its place in the entry.
 type announcementCondition struct {
@@ -322,19 +323,43 @@ func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (annou
 			return fail(announcementMisplacedPlacholder, "`"+announcementShown(text)+"` has a placeholder that isn't its whole first component")
 		}
 	}
-	if !pattern || d.classify == nil {
+	if !pattern || d.f.failure != nil {
 		return spec, true
 	}
 	literal := true
 	for _, component := range components {
-		kind := d.classify(component)
+		kind, err := d.classify(component)
+		if err != nil {
+			// Not a finding: the analysis fails (announcementsFile.failure),
+			// and no fix is offered for the pattern.
+			d.f.failure = err
+			return spec, true
+		}
 		if kind.code != "" {
-			return fail(kind.code, "`"+announcementShown(text)+"` component `"+announcementShown(component)+"` doesn't compile: "+kind.reason)
+			return fail(kind.code, "`"+announcementShown(text)+"` component `"+announcementShown(component)+"` doesn't compile: "+regexReason(kind.reason))
 		}
 		literal = literal && !kind.regex
 	}
 	spec.literal = literal
 	return spec, true
+}
+
+// regexReason is a regex problem's reason on one line, in sb's words. sb's
+// reason is one line except for a component that parses but whose printed
+// form doesn't compile, such as (?u)\w: there it is regex's error, which
+// quotes the printed form (thousands of bytes for a Unicode class) between
+// its first line and its last, "error: <kind>". That quote is regex's
+// translation, not what the file says, so only the two lines are kept:
+// "regex parse error: Unicode not allowed here".
+func regexReason(reason string) string {
+	lines := strings.Split(strings.TrimRight(reason, "\n"), "\n")
+	if len(lines) == 1 {
+		return reason
+	}
+	if kind, ok := strings.CutPrefix(lines[len(lines)-1], "error: "); ok {
+		return strings.TrimSpace(lines[0]) + " " + kind
+	}
+	return strings.Join(strings.Fields(reason), " ")
 }
 
 // projectConditions returns each loaded entry's conditions, derived once

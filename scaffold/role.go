@@ -109,7 +109,11 @@ func Role(ctx context.Context, options Options) (*Plan, error) {
 		project.Sources[file.Path] = source
 		project.Selected[file.Path] = true
 	}
-	if findings := lint.Analyze(project, lint.Rules()); len(findings) > 0 {
+	findings, err := lint.AnalyzeChecked(project, lint.Rules())
+	if err != nil {
+		return nil, err
+	}
+	if len(findings) > 0 {
 		finding := findings[0]
 		return nil, fmt.Errorf("generated role failed registry validation at %s [%s]: %s; %s", finding.Path, finding.RuleID, finding.Message, finding.Expected)
 	}

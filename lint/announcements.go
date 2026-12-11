@@ -59,6 +59,9 @@ type announcementsFile struct {
 	anchors map[*Node]*Node
 	// conditions are the entries' conditions, read once (projectConditions).
 	conditions []announcementConditions
+	// failure is why a pattern component wasn't classified: a failure of
+	// the linter, which fails the analysis (AnalyzeChecked).
+	failure error
 }
 
 // announcementEntry is one entry as sb-go's Announcement type holds it: each

@@ -95,7 +95,10 @@ func Explain(ctx context.Context, opts Options) (Explanation, error) {
 		}
 	}
 	result.Dependencies = project.Dependencies
-	diagnostics := Analyze(project, Rules())
+	diagnostics, err := AnalyzeChecked(project, Rules())
+	if err != nil {
+		return result, err
+	}
 	if _, err := planFixes(project, diagnostics, &result.FixDecisions); err != nil {
 		return result, err
 	}
@@ -156,7 +159,11 @@ func ExplainChanged(ctx context.Context, opts Options) (ChangedExplanation, erro
 		return result, err
 	}
 	result.Root, result.Selection, result.Dependencies = project.Root, project.Selection, project.Dependencies
-	if _, err := planFixes(project, Analyze(project, Rules()), &result.FixDecisions); err != nil {
+	diagnostics, err := AnalyzeChecked(project, Rules())
+	if err != nil {
+		return result, err
+	}
+	if _, err := planFixes(project, diagnostics, &result.FixDecisions); err != nil {
 		return result, err
 	}
 	return result, ctx.Err()

@@ -52,12 +52,10 @@ func (f announcementFound) String() string {
 
 // announcementCodesPending are codes whose rules this linter doesn't
 // implement yet. Their expectations are left out of the comparison; nothing
-// else is. The message's Markdown (ANN-E020, ANN-E021) is not checked yet;
-// pattern components are not read until the regex classifier is in place
-// (ANN-C030 to ANN-C032, ANN-C040).
+// else is. The message's Markdown (ANN-E020, ANN-E021) is not checked yet.
 func announcementCodesPending(code string) bool {
 	switch code {
-	case "ANN-E020", "ANN-E021", "ANN-C030", "ANN-C031", "ANN-C032", "ANN-C040":
+	case "ANN-E020", "ANN-E021":
 		return true
 	}
 	return false

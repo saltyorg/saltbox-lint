@@ -1,20 +1,11 @@
 package lint
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 )
-
-// metacharacterComponents is a test double for the regex classifier: the
-// spec's metacharacter set decides plain or regex ("Patterns"), and a
-// component "(" doesn't compile.
-func metacharacterComponents(component string) patternComponent {
-	if component == "(" {
-		return patternComponent{regex: true, code: "ANN-C030", reason: "unclosed group"}
-	}
-	return patternComponent{regex: strings.ContainsAny(component, `\.+*?()|[{^$`)}
-}
 
 func withPatternComponents(t *testing.T, classify patternClassifier) {
 	t.Helper()
@@ -64,7 +55,6 @@ func assertAnnouncementProblems(t *testing.T, text, rule string, want ...announc
 }
 
 func TestAnnouncementEntriesValid(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	for name, text := range map[string]string{
 		"minimal":           announcementEntryText(""),
 		"migration":         announcementEntryText("    migration:\n      required: true\n      tag: \"traefik\"\n"),
@@ -131,7 +121,6 @@ func TestAnnouncementDuplicateEntryRelated(t *testing.T) {
 // A file problem stops entry and condition checks; an unsupported version
 // stops only the conditions.
 func TestAnnouncementProblemsStopAtTheFile(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	bad := announcementEntryText("    title: \"Again\"\n    conditions: [{folder: \"x\"}]\n")
 	if ds := announcementFindings(t, bad); len(ds) != 1 || ds[0].Code != announcementDuplicateKey {
 		t.Fatalf("a duplicate key must be the only problem: %+v", ds)
@@ -147,7 +136,6 @@ func TestAnnouncementProblemsStopAtTheFile(t *testing.T) {
 }
 
 func TestAnnouncementConditionsInvalid(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	label := `entry 1 (2027-01-10, "Example"): `
 	long := strings.Repeat("a", 256)
 	for _, tc := range []struct {
@@ -195,7 +183,6 @@ func TestAnnouncementConditionsInvalid(t *testing.T) {
 // The order within a value is the spec's: the length, the first component,
 // then each later component's problems, then the regex components.
 func TestAnnouncementConditionValueOrder(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	for value, code := range map[string]string{
 		`"opt//.."`:    announcementNotAbsolute,
 		`"{home}//.."`: announcementUnknownPlaceholder,
@@ -217,7 +204,6 @@ func TestAnnouncementConditionValueOrder(t *testing.T) {
 // D6: every condition with a problem is reported, the first of each value,
 // in the entry's order; the count only when there is no other problem.
 func TestAnnouncementConditionsReportEveryValue(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	text := announcementEntryText("    conditions:\n      - folder: \"x\"\n      - any: [{file: 5}, {role: \"ok\"}, {not: {}}]\n      - folder_match: \"/srv/sonarr\"\n      - folder: \"/a//..\"\n")
 	assertAnnouncementProblems(t, text, announcementsConditionsRule,
 		announcementExpectation{announcementNotAbsolute, "conditions[0].folder:", `"x"`},
@@ -238,7 +224,6 @@ func TestAnnouncementConditionsReportEveryValue(t *testing.T) {
 }
 
 func TestAnnouncementLiteralPatterns(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	text := announcementEntryText("    conditions:\n      - folder_match: \"{appdata}/sonarr-uhd\"\n      - any:\n          - file_match: '/srv/café/a b#&~]}'\n          - not:\n              \"folder_match\": \"{appdata}\"\n      - folder_match: \"/srv/sonarr.*\"\n      - file_match: \"/srv/a\\\\.b\"\n")
 	assertAnnouncementProblems(t, text, announcementsConditionsRule,
 		announcementExpectation{announcementLiteralPattern, `entry 1 (2027-01-10, "Example"): conditions[0].folder_match: ` + "`{appdata}/sonarr-uhd` has no metacharacters; use `folder` [ANN-C040]", "folder_match"},
@@ -248,13 +233,86 @@ func TestAnnouncementLiteralPatterns(t *testing.T) {
 	// reported: ANN-C040 applies to valid conditions.
 	invalid := announcementEntryText("    conditions: [{folder_match: \"/srv/a\"}, {folder: \"x\"}]\n")
 	assertAnnouncementProblems(t, invalid, announcementsConditionsRule, announcementExpectation{announcementNotAbsolute, "conditions[1].folder:", `"x"`})
-	// Without a classifier, no pattern is read as plain.
-	withPatternComponents(t, nil)
-	assertAnnouncementProblems(t, text, announcementsConditionsRule)
+}
+
+// The regex components are sb's: each answer comes from internal/annregex.
+// A problem is reported at the value, on one line in sb's words.
+func TestAnnouncementRegexComponents(t *testing.T) {
+	label := `entry 1 (2027-01-10, "Example"): `
+	for _, tc := range []struct {
+		name, value string
+		want        announcementExpectation
+	}{
+		{"unclosed group", `"/srv/(a"`, announcementExpectation{"ANN-C030", label + "conditions[0].folder_match: `/srv/(a` component `(a` doesn't compile: unclosed group [ANN-C030]", `"/srv/(a"`}},
+		{"anchors kept", `"/srv/a)|(?:.*"`, announcementExpectation{"ANN-C030", "component `a)|(?:.*` doesn't compile: unopened group", `"/srv/a)|(?:.*"`}},
+		{"repetition range", `"{appdata}/x/a{2,1}"`, announcementExpectation{"ANN-C030", "component `a{2,1}` doesn't compile: invalid repetition count range, the start must be <= the end", `"{appdata}/x/a{2,1}"`}},
+		{"unicode class", `"/srv/\\p{L}+"`, announcementExpectation{"ANN-C030", "doesn't compile: Unicode not allowed here", `"/srv/\\p{L}+"`}},
+		{"too big", `"/srv/.{0,50000}"`, announcementExpectation{"ANN-C031", "component `.{0,50000}` doesn't compile: it compiles to more than the 65536-byte limit [ANN-C031]", `"/srv/.{0,50000}"`}},
+		{"too deep", `"/srv/a` + strings.Repeat("*", 201) + `"`, announcementExpectation{"ANN-C032", "doesn't compile: ", `"/srv/a` + strings.Repeat("*", 201) + `"`}},
+		// regex's multi-line error, which quotes the component's printed
+		// form, keeps its first and last lines.
+		{"printed form", `"/srv/(?u)\\w"`, announcementExpectation{"ANN-C030", "component `(?u)\\w` doesn't compile: regex parse error: Unicode not allowed here [ANN-C030]", `"/srv/(?u)\\w"`}},
+		{"file_match", `"/srv/x/[b"`, announcementExpectation{"ANN-C030", "doesn't compile: unclosed character class", `"/srv/x/[b"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := "folder_match"
+			if tc.name == "file_match" {
+				kind = "file_match"
+			}
+			text := announcementEntryText("    conditions: [{" + kind + ": " + tc.value + "}]\n")
+			assertAnnouncementProblems(t, text, announcementsConditionsRule, tc.want)
+			for _, d := range announcementRuleFindings(t, text, announcementsConditionsRule) {
+				if strings.Contains(d.Message, "\n") {
+					t.Errorf("a message of more than one line: %q", d.Message)
+				}
+			}
+		})
+	}
+	// A regex that compiles, and one whose components are each plain but
+	// for one, is no problem.
+	assertAnnouncementProblems(t, announcementEntryText("    conditions: [{folder_match: \"{role:sonarr}/[a-z0-9._-]{1,255}\"}, {file_match: \"/srv/backups?/(delugevpn|qbittorrentvpn)\\\\d*\"}]\n"), announcementsConditionsRule)
+}
+
+func TestRegexReason(t *testing.T) {
+	for reason, want := range map[string]string{
+		"unclosed group": "unclosed group",
+		"regex parse error:\n    (?:\\A[É]\\z)\n          ^\nerror: Unicode not allowed here":   "regex parse error: Unicode not allowed here",
+		"regex parse error:\n    (?:\\A[É]\\z)\n          ^\nerror: Unicode not allowed here\n": "regex parse error: Unicode not allowed here",
+		"first line\n  second   line": "first line second line",
+	} {
+		if got := regexReason(reason); got != want {
+			t.Errorf("regexReason(%q) = %q, want %q", reason, got, want)
+		}
+	}
+}
+
+// A classifier that can't answer fails the analysis instead of reporting a
+// finding, and the fix provider offers no fix for the pattern.
+func TestAnnouncementRegexClassifierFailure(t *testing.T) {
+	failure := errors.New("module trapped")
+	withPatternComponents(t, func(string) (patternComponent, error) { return patternComponent{}, failure })
+	text := announcementEntryText("    conditions: [{folder_match: \"/srv/a\"}, {folder: \"/x\"}]\n")
+	s, parse := Parse(announcementsPath, []byte(text))
+	if len(parse) != 0 {
+		t.Fatal(parse)
+	}
+	p := &Project{Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+	ds, err := AnalyzeChecked(p, Rules())
+	if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), announcementsPath+": ") || ds != nil {
+		t.Fatalf("diagnostics %+v, error %v; want no diagnostics and the classifier's error", ds, err)
+	}
+	if fixes := literalPatternFixes(s); len(fixes) != 0 {
+		t.Fatalf("fixes %+v, want none", fixes)
+	}
+	defer func() {
+		if recovered := recover(); recovered == nil {
+			t.Fatal("Analyze returned despite the failure")
+		}
+	}()
+	Analyze(p, Rules())
 }
 
 func TestAnnouncementLiteralPatternFix(t *testing.T) {
-	withPatternComponents(t, metacharacterComponents)
 	before := "# Announcements.\nannouncements:\n  - date: \"2027-01-10\"  # when\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder_match: \"{appdata}/sonarr-uhd\"   # keep\n      - any:\n          - 'file_match': '/srv/a'\n          - {\"folder_match\": \"/srv/b\", }\n      - folder_match: \"/srv/sonarr.*\"\n      - not:\n          !!str file_match: \"/srv/c\"\n"
 	after := "# Announcements.\nannouncements:\n  - date: \"2027-01-10\"  # when\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder: \"{appdata}/sonarr-uhd\"   # keep\n      - any:\n          - 'file': '/srv/a'\n          - {\"folder\": \"/srv/b\", }\n      - folder_match: \"/srv/sonarr.*\"\n      - not:\n          !!str file_match: \"/srv/c\"\n"
 	s, parse := Parse(announcementsPath, []byte(before))

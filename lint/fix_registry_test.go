@@ -33,11 +33,6 @@ func TestAdvertisedFixesExecute(t *testing.T) {
 			}
 			if rule.ID == announcementsConditionsRule {
 				path = announcementsPath
-				// Patterns are read only with a component classifier;
-				// until one is in place, the metacharacter double reads them.
-				if patternComponents == nil {
-					withPatternComponents(t, metacharacterComponents)
-				}
 			}
 			project := expressionFixProject(t, path, input)
 			diagnostics := Analyze(project, []Rule{rule})

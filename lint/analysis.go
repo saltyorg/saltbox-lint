@@ -1,5 +1,13 @@
 package lint
 
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+)
+
 // analysis owns derived facts for one sequential Analyze evaluation. Sources and
 // nodes remain caller-owned and mutable between invocations; nothing is attached
 // to them. Direct Rule.Check calls have no analysis and derive current facts.
@@ -30,6 +38,19 @@ type traefikRoleFacts struct {
 type dockerPolicyFacts struct {
 	policies map[string][]dockerPolicy
 	invalid  []RelatedLocation
+}
+
+// failure is why the analysis itself failed, or nil: the announcements files
+// whose pattern components the regex checker didn't classify.
+func (a *analysis) failure() error {
+	sources := slices.SortedFunc(maps.Keys(a.announcements), func(x, y *Source) int { return cmp.Compare(x.Path, y.Path) })
+	var failures []error
+	for _, s := range sources {
+		if f := a.announcements[s]; f != nil && f.failure != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", s.Path, f.failure))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func newAnalysis(p *Project, names []string) *analysis {
