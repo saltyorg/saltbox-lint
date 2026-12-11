@@ -55,6 +55,9 @@ func visualRows(line sourceLine, width int) iter.Seq[visualRow] {
 			return true
 		}
 		for cluster := range sourceClusters(line.text) {
+			// Token lookup counts from the whole line's start.
+			cluster.byteStart += line.offset
+			cluster.byteEnd += line.offset
 			// Tabs and escaped controls are safe ASCII expansions, so their display
 			// cells can wrap independently while retaining their original byte span.
 			if cluster.cellEnd-cluster.cellStart > max(2, width) && len(cluster.text) == cluster.cellEnd-cluster.cellStart {
@@ -165,6 +168,10 @@ func (r *humanRenderer) excerptLine(b textWriter, line sourceLine, tokens *nuri.
 		continuation = ""
 		budget = max(2, r.width)
 	}
+	line, before, after := excerptWindow(line, span)
+	if before > 0 {
+		_, _ = fmt.Fprintf(b, "%s… %d bytes not shown\n", caret, before)
+	}
 	marked, start, end := markerForLine(line, span)
 	rows := visualRows(line, budget)
 	if marked {
@@ -191,6 +198,9 @@ func (r *humanRenderer) excerptLine(b textWriter, line sourceLine, tokens *nuri.
 				_, _ = fmt.Fprintf(b, "%s%s%s\n", markerPrefix, strings.Repeat(" ", a), strings.Repeat("^", z-a))
 			}
 		}
+	}
+	if after > 0 && r.ctx.Err() == nil && outputError(b) == nil {
+		_, _ = fmt.Fprintf(b, "%s… %d bytes not shown\n", caret, after)
 	}
 }
 

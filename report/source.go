@@ -19,6 +19,9 @@ type sourceLine struct {
 	text       string
 	ending     string
 	start, end int
+	// offset is where text starts in the whole line's text: an excerpt of a
+	// long line shows part of it (excerptWindow).
+	offset int
 }
 
 type displayCluster struct {
@@ -108,7 +111,7 @@ func (r *humanRenderer) writeExcerpt(b textWriter, location Location) {
 	indexes := excerptIndexes(startLine, endLine, len(lines))
 	digits := len(fmt.Sprint(indexes[len(indexes)-1]))
 	var tokens *nuri.TokensResult
-	if r.project != nil && r.project.ReportSource(location.Path) != nil {
+	if r.color && r.project != nil && r.project.ReportSource(location.Path) != nil {
 		tokens = r.documentTokens(location.Path, string(r.project.ReportSource(location.Path).Data), indexes[len(indexes)-1])
 	}
 	for _, index := range indexes {
@@ -118,6 +121,36 @@ func (r *humanRenderer) writeExcerpt(b textWriter, location Location) {
 		r.excerptLine(b, lines[index-1], tokens, index, digits, location.Span)
 	}
 
+}
+
+// excerptLineLimit is the longest line, in bytes, an excerpt shows whole. A
+// longer line, such as a minified value or a long message on one line,
+// shows this much of it around the marked place, with a note of how much it
+// leaves out before and after: many findings on such a line would otherwise
+// each print all of it.
+const excerptLineLimit = 2000
+
+// excerptWindow is the part of line an excerpt shows, from a quarter of the
+// limit before the span's start on its line, and the bytes it leaves out
+// before and after.
+func excerptWindow(line sourceLine, span Span) (sourceLine, int, int) {
+	if len(line.text) <= excerptLineLimit {
+		return line, 0, 0
+	}
+	focus := clamp(span.Start-line.start, 0, len(line.text))
+	start := max(0, min(focus-excerptLineLimit/4, len(line.text)-excerptLineLimit))
+	end := start + excerptLineLimit
+	for start > 0 && !utf8.RuneStart(line.text[start]) {
+		start--
+	}
+	for end < len(line.text) && !utf8.RuneStart(line.text[end]) {
+		end--
+	}
+	window := sourceLine{text: line.text[start:end], start: line.start + start, end: line.start + end, offset: line.offset + start}
+	if end == len(line.text) {
+		window.ending = line.ending
+	}
+	return window, start, len(line.text) - end
 }
 
 func excerptIndexes(start, end, total int) []int {

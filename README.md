@@ -449,7 +449,10 @@ lookup rewrites, remain manual. Where no exact suggestion is available,
 the report retains the marked source excerpt and Expected guidance. Related
 locations, every changed line, and every marked source line remain visible.
 Comparisons show two unchanged context lines around each hunk and label gaps;
-excerpts show one context line around marked spans. Wrapped rows use `↪` and
+excerpts show one context line around marked spans. An excerpt line longer
+than 2,000 bytes shows 2,000 bytes of it, starting 500 bytes before the marked
+span's start where it can, with a `… N bytes not shown` row for each part it
+leaves out; the marked span is marked to the window's edge. Wrapped rows use `↪` and
 blank line-number cells, keeping the `+`/`-` marker. Whitespace and grapheme
 boundaries are preserved; control and bidirectional formatting characters are
 shown as visible escapes. Fix guidance is separated from code by a blank
