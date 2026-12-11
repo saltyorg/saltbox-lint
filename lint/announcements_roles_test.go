@@ -167,6 +167,105 @@ func TestAnnouncementRolesSandbox(t *testing.T) {
 	}
 }
 
+// A metadata file sb finds is the role's, whatever it holds: one that
+// doesn't parse, has more than one document or isn't schema 1 is reported,
+// never passed over for a valid file further on. A file excluded from
+// linting stops the lookup unjudged, as its bytes are never read.
+func TestAnnouncementRolesFirstFileCounts(t *testing.T) {
+	retiredText := func(role string) string {
+		return "schema: 1\nretired: \"2026-01-01\"\ninstances:\n  single: \"" + role + "\"\n"
+	}
+	root := saltboxCheckoutFixture(t)
+	putFile(t, root, ".saltbox-lint", "exclude_paths: [roles/hidden, resources/roles/ignored/meta/saltbox_role.yml]\n")
+	broken := map[string]string{
+		"unparsed": "schema: [1\n",
+		"twodocs":  roleMetadataText("twodocs") + "---\n" + roleMetadataText("twodocs"),
+		"schema2":  "schema: 2\ninstances:\n  single: \"schema2\"\n",
+	}
+	for _, role := range sortedKeys(broken) {
+		putFile(t, root, "roles/"+role+"/meta/saltbox_role.yml", broken[role])
+		putFile(t, root, "resources/roles/"+role+"/meta/saltbox_role.yml", roleMetadataText(role))
+		putFile(t, root, "roles_retired/"+role+".yml", retiredText(role))
+	}
+	putFile(t, root, "resources/roles/resbroken/meta/saltbox_role.yml", "schema: [1\n")
+	putFile(t, root, "roles_retired/resbroken.yml", retiredText("resbroken"))
+	putFile(t, root, "roles_retired/retbroken.yml", "schema: 1\n---\nschema: 1\n")
+	// Excluded: by a folder above it, or the file itself.
+	putFile(t, root, "roles/hidden/meta/saltbox_role.yml", "schema: [1\n")
+	putFile(t, root, "resources/roles/ignored/meta/saltbox_role.yml", "schema: [1\n")
+	putFile(t, root, announcementsPath, roleAnnouncements("unparsed", "twodocs", "schema2", "resbroken", "retbroken", "hidden", "ignored"))
+	p := loadAnnouncementsOnly(t, root, Options{})
+	want := []string{"unparsed", "twodocs", "schema2", "resbroken", "retbroken"}
+	if got := unknownRoles(t, p); !slices.Equal(got, want) {
+		t.Fatalf("unknown roles %v, want %v", got, want)
+	}
+	for _, d := range Analyze(p, Rules()) {
+		if d.RuleID != announcementsRoleRule {
+			continue
+		}
+		_, after, _ := strings.Cut(d.Message, "`role` '")
+		role, _, _ := strings.Cut(after, "'")
+		at := "roles/" + role + "/meta/saltbox_role.yml"
+		switch role {
+		case "resbroken":
+			at = "resources/" + at
+		case "retbroken":
+			at = "roles_retired/retbroken.yml"
+		}
+		if len(d.Related) != 1 || d.Related[0].Path != at {
+			t.Errorf("%s: related %+v, want %s", role, d.Related, at)
+		}
+	}
+}
+
+// Sandbox's lookup stops at the first file too, its own or Saltbox's.
+func TestAnnouncementRolesSandboxFirstFileCounts(t *testing.T) {
+	retiredText := func(role string) string {
+		return "schema: 1\nretired: \"2026-01-01\"\ninstances:\n  single: \"" + role + "\"\n"
+	}
+	saltbox := saltboxCheckoutFixture(t)
+	sandbox := t.TempDir()
+	putFile(t, sandbox, "sandbox.yml", "- hosts: localhost\n")
+	// Sandbox's file doesn't parse; Saltbox's valid one is never reached.
+	putFile(t, sandbox, "roles/own/meta/saltbox_role.yml", "schema: [1\n")
+	putFile(t, saltbox, "roles/own/meta/saltbox_role.yml", roleMetadataText("own"))
+	// Saltbox's live file has two documents; the retired files come after.
+	putFile(t, saltbox, "roles/theirs/meta/saltbox_role.yml", "schema: 1\n---\nschema: 1\n")
+	putFile(t, sandbox, "roles_retired/theirs.yml", retiredText("theirs"))
+	putFile(t, saltbox, "roles_retired/theirs.yml", retiredText("theirs"))
+	// Saltbox's resources/roles file doesn't parse; its retired file comes after.
+	putFile(t, saltbox, "resources/roles/res/meta/saltbox_role.yml", "schema: [1\n")
+	putFile(t, saltbox, "roles_retired/res.yml", retiredText("res"))
+	// Sandbox's retired file is schema 2; Saltbox's valid one comes after.
+	putFile(t, sandbox, "roles_retired/old.yml", "schema: 2\n")
+	putFile(t, saltbox, "roles_retired/old.yml", retiredText("old"))
+	// Saltbox's retired file doesn't parse.
+	putFile(t, saltbox, "roles_retired/gone.yml", "schema: [1\n")
+	// A Saltbox role without a metadata file is passed over.
+	putFile(t, saltbox, "roles/nometa/tasks/main.yml", "- debug: {msg: x}\n")
+	putFile(t, saltbox, "roles_retired/nometa.yml", retiredText("nometa"))
+	putFile(t, sandbox, announcementsPath, roleAnnouncements("own", "theirs", "res", "old", "gone", "nometa"))
+	p := loadAnnouncementsOnly(t, sandbox, Options{SaltboxRoot: saltbox})
+	if got, want := unknownRoles(t, p), []string{"own", "theirs", "res", "old", "gone"}; !slices.Equal(got, want) {
+		t.Fatalf("with Saltbox: unknown roles %v, want %v", got, want)
+	}
+	for _, d := range Analyze(p, Rules()) {
+		if d.RuleID != announcementsRoleRule {
+			continue
+		}
+		mine := strings.Contains(d.Message, "'own'") || strings.Contains(d.Message, "'old'")
+		if mine != (len(d.Related) == 1) {
+			t.Errorf("related %+v: %s", d.Related, d.Message)
+		}
+	}
+	// Without Saltbox, Sandbox's own broken live file is still the role's;
+	// a role past Sandbox's roles/ may be Saltbox's, so it isn't judged.
+	p = loadAnnouncementsOnly(t, sandbox, Options{SaltboxRootDefault: filepath.Join(sandbox, "absent")})
+	if got, want := unknownRoles(t, p), []string{"own"}; !slices.Equal(got, want) {
+		t.Fatalf("without Saltbox: unknown roles %v, want %v", got, want)
+	}
+}
+
 // A role named in a condition that aliases copy is reported once, at its
 // first place; the same role named again elsewhere is reported there too.
 func TestAnnouncementRolesAliasedOnce(t *testing.T) {

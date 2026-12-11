@@ -67,6 +67,20 @@ nests an empty tagged value's siblings under it (the parser difference
 below). A syntax error before the point where the file goes too deep is
 reported by sb, and the depth by the linter.
 
+## Roles
+
+A role's metadata is the first file sb finds in the repository's order, and
+the lookup stops there whatever the file holds: one that doesn't parse, holds
+more than one document, or isn't schema 1 is ANN-C050, never passed over for a
+valid file further on. A role folder without a metadata file is passed over,
+as the contract says. A metadata file excluded from linting (by
+`.saltbox-lint` `exclude_paths` or Git's ignore rules, the file or a folder
+above it) also stops the lookup, unjudged: the linter never reads its bytes,
+and sb does. So does reaching Saltbox's folders from Sandbox without a Saltbox
+checkout. A metadata file whose extra document is empty (`...` then `---` at
+the end) counts as one document here, as the role-metadata rules read it,
+where sb refuses it.
+
 ## Known differences from sb
 
 The linter reads the file with the vendored go-yaml parser

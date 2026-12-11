@@ -59,6 +59,17 @@ func attachSaltbox(p *Project, opts Options) error {
 	return nil
 }
 
+// meta is Saltbox's metadata file at name, or nil when the file isn't one
+// YAML document the linter could parse.
+func (e *externalSaltbox) meta(name string) *roleMeta {
+	for _, m := range e.metas {
+		if m.source.Path == name {
+			return m
+		}
+	}
+	return nil
+}
+
 func saltboxCheckout(root string) bool {
 	name, _, err := inspectProjectIdentity(root)
 	return err == nil && name == "saltbox"
