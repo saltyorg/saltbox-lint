@@ -99,20 +99,28 @@ type Diagnostic struct {
 }
 
 // positions finds each source offset's position once: findings often share
-// an offset, and on a long line each position costs the line's length.
-type positions map[positionKey]lint.Position
+// an offset. Each is found from the source's index, so on a long line it
+// doesn't cost the line's length.
+type positions struct {
+	known map[positionKey]lint.Position
+	index sourceIndex
+}
 
 type positionKey struct {
 	path   string
 	offset int
 }
 
+func newPositions() positions {
+	return positions{map[positionKey]lint.Position{}, sourceIndex{}}
+}
+
 func (known positions) at(p *lint.Project, path string, offset int) lint.Position {
 	key := positionKey{path, offset}
-	position, ok := known[key]
+	position, ok := known.known[key]
 	if !ok {
-		position = p.ReportSource(path).Position(offset)
-		known[key] = position
+		position = known.index.position(p.ReportSource(path), offset)
+		known.known[key] = position
 	}
 	return position
 }
@@ -123,12 +131,12 @@ func (known positions) location(p *lint.Project, path string, span lint.Span) Lo
 }
 
 func location(p *lint.Project, path string, span lint.Span) Location {
-	return positions{}.location(p, path, span)
+	return newPositions().location(p, path, span)
 }
 
 func diagnostics(p *lint.Project, ds []lint.Diagnostic) []Diagnostic {
 	records := make([]Diagnostic, 0, len(ds))
-	location := positions{}.location
+	location := newPositions().location
 	type identity struct {
 		path string
 		fix  *lint.Fix

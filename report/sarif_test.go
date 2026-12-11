@@ -176,7 +176,9 @@ func TestSARIFUTF16HalfOpenLocations(t *testing.T) {
 		{Span{len(s.Data), len(s.Data)}, Range{Position{3, 1}, Position{3, 1}}},
 	}
 	for _, test := range tests {
-		if got := utf16Range(s, test.span); got != test.want {
+		start, end := s.Position(test.span.Start), s.Position(test.span.End)
+		lines := Range{Position{start.Line, start.Column}, Position{end.Line, end.Column}}
+		if got := (sourceIndex{}).utf16Span(s, test.span, lines); got != test.want {
 			t.Errorf("%+v: got %+v want %+v", test.span, got, test.want)
 		}
 	}

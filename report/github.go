@@ -19,6 +19,7 @@ type GitHub struct{ Workspace, RepositoryRoot, Repository, Commit, ServerURL str
 func githubReport(w io.Writer, p *lint.Project, ds []Diagnostic, opts Options) error {
 	var b strings.Builder
 	workspace := resolvedDirectory(opts.GitHub.Workspace)
+	index := sourceIndex{}
 	for _, d := range ds {
 		end := d.Range.Start
 		if d.Span.End > d.Span.Start {
@@ -26,7 +27,7 @@ func githubReport(w io.Writer, p *lint.Project, ds []Diagnostic, opts Options) e
 			if s != nil {
 				offset := min(d.Span.End, len(s.Data))
 				_, size := utf8.DecodeLastRune(s.Data[:offset])
-				pos := s.Position(max(d.Span.Start, offset-size))
+				pos := index.position(s, max(d.Span.Start, offset-size))
 				end = Position{pos.Line, pos.Column}
 			}
 		}

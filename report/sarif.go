@@ -103,18 +103,19 @@ func sarifReport(w io.Writer, p *lint.Project, ds []Diagnostic, version string) 
 	for i, rule := range rules {
 		indices[rule.ID] = i
 	}
+	columns := sourceIndex{}
 	for _, d := range ds {
 		message := d.Message
 		if d.Expected != "" {
 			message += "\n" + d.Expected
 		}
-		result := sarifResult{RuleID: d.RuleID, RuleIndex: indices[d.RuleID], Level: d.Severity, Message: sarifMessage{message}, Locations: []sarifLocation{sarifSourceLocation(p, d.Location)}, PartialFingerprints: map[string]string{sarifFingerprintVersion: sarifFingerprint(p, d)}}
+		result := sarifResult{RuleID: d.RuleID, RuleIndex: indices[d.RuleID], Level: d.Severity, Message: sarifMessage{message}, Locations: []sarifLocation{sarifSourceLocation(p, columns, d.Location)}, PartialFingerprints: map[string]string{sarifFingerprintVersion: sarifFingerprint(p, d)}}
 		if d.code != "" {
 			// A contract's stable problem code, such as ANN-C040.
 			result.Properties = map[string]string{"code": d.code}
 		}
 		for i, related := range d.Related {
-			loc := sarifSourceLocation(p, related.Location)
+			loc := sarifSourceLocation(p, columns, related.Location)
 			loc.ID = i + 1
 			loc.Message = &sarifMessage{related.Message}
 			result.RelatedLocations = append(result.RelatedLocations, loc)
@@ -150,7 +151,7 @@ func sarifRules(ds []Diagnostic) []sarifRule {
 	return result
 }
 
-func sarifSourceLocation(p *lint.Project, loc Location) sarifLocation {
+func sarifSourceLocation(p *lint.Project, columns sourceIndex, loc Location) sarifLocation {
 	// URL.Path escapes literal %, #, ?, spaces and Unicode while preserving
 	// path separators. Source identities already use root-relative slashes.
 	uri := (&url.URL{Path: loc.Path}).EscapedPath()
@@ -163,7 +164,7 @@ func sarifSourceLocation(p *lint.Project, loc Location) sarifLocation {
 	// Like the other renderers, a location whose source is not loaded keeps its
 	// artifact but omits the optional region, which requires UTF-16 columns.
 	if s := p.ReportSource(loc.Path); s != nil {
-		r := utf16Range(s, loc.Span)
+		r := columns.utf16Span(s, loc.Span, loc.Range)
 		location.PhysicalLocation.Region = &sarifRegion{r.Start.Line, r.Start.Column, r.End.Line, r.End.Column}
 	}
 	return location
