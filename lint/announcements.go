@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -66,9 +67,21 @@ type announcementsFile struct {
 	conditions []announcementConditions
 	// messages are the Markdown checks' results, by message text.
 	messages map[string]messageResult
-	// failure is why a pattern component wasn't classified: a failure of
-	// the linter, which fails the analysis (AnalyzeChecked).
+	// failure is why a pattern component or a message wasn't checked, or
+	// the analysis's context ending: a failure of the linter, which fails
+	// the analysis (AnalyzeChecked).
 	failure error
+	// ctx is the analysis's context: the checks stop when it is done.
+	ctx context.Context
+}
+
+// live reports whether the file's checks go on: no check has failed, and
+// the analysis's context isn't done (which is then the failure).
+func (f *announcementsFile) live() bool {
+	if f.failure == nil {
+		f.failure = f.ctx.Err()
+	}
+	return f.failure == nil
 }
 
 // announcementEntry is one entry as sb-go's Announcement type holds it: each
@@ -108,7 +121,9 @@ func projectAnnouncements(p *Project, s *Source) *announcementsFile {
 		}
 	}
 	file := loadAnnouncements(s)
+	file.ctx = context.Background()
 	if p != nil && p.analysis != nil {
+		file.ctx = p.analysis.context()
 		if p.analysis.announcements == nil {
 			p.analysis.announcements = map[*Source]*announcementsFile{}
 		}

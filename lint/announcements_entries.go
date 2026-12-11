@@ -223,7 +223,7 @@ func (f *announcementsFile) checkEntry(e *announcementEntry, add func(e *announc
 		}
 		add(e, announcementUnknownKey, "key "+strconv.Itoa(slices.Index(e.unknown, key)), text, key.Span)
 	}
-	if e.message != "" && f.failure == nil && first(e.fields["message"]) {
+	if e.message != "" && f.live() && first(e.fields["message"]) {
 		problems, err := f.messageProblems(e.message)
 		if err != nil {
 			// Not a finding: the analysis fails (announcementsFile.failure).
@@ -255,7 +255,7 @@ func (f *announcementsFile) messageProblems(message string) ([]messageProblem, e
 	if found, ok := f.messages[message]; ok {
 		return found.problems, found.err
 	}
-	problems, err := messageProblems(message)
+	problems, err := messageProblems(f.ctx, message)
 	if f.messages == nil {
 		f.messages = map[string]messageResult{}
 	}

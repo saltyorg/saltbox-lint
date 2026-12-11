@@ -357,13 +357,13 @@ func TestModuleGivesTheNativeMarkdownAnswers(t *testing.T) {
 }
 
 func TestMessageCallerErrors(t *testing.T) {
-	if _, err := MessageProblems(strings.Repeat("a", MaxMessageBytes+1)); err == nil {
+	if _, err := MessageProblems(t.Context(), strings.Repeat("a", MaxMessageBytes+1)); err == nil {
 		t.Error("a message past MaxMessageBytes was checked")
 	}
-	if _, err := MessageProblems("a\xffb"); err == nil {
+	if _, err := MessageProblems(t.Context(), "a\xffb"); err == nil {
 		t.Error("a message that isn't UTF-8 was checked")
 	}
-	if got, err := MessageProblems("<b>"); err != nil || !slices.Equal(got, []MessageProblem{html("<b>")}) {
+	if got, err := MessageProblems(t.Context(), "<b>"); err != nil || !slices.Equal(got, []MessageProblem{html("<b>")}) {
 		t.Errorf("after the errors: %q, %v", got, err)
 	}
 }

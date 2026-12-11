@@ -153,7 +153,7 @@ func runCheck(command *cobra.Command, args []string, opts checkOptions, colorMod
 		statistics.end(nil)
 	}
 	statistics.begin("analysis")
-	diagnostics, err := lint.AnalyzeChecked(project, lint.Rules())
+	diagnostics, err := lint.AnalyzeContext(command.Context(), project, lint.Rules())
 	if err != nil {
 		statistics.end(err)
 		return err
@@ -218,7 +218,7 @@ func runCheck(command *cobra.Command, args []string, opts checkOptions, colorMod
 			return err
 		}
 		statistics.begin("recheck_analysis")
-		diagnostics, err = lint.AnalyzeChecked(project, lint.Rules())
+		diagnostics, err = lint.AnalyzeContext(command.Context(), project, lint.Rules())
 		if err != nil {
 			statistics.end(err)
 			return err

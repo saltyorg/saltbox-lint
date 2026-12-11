@@ -45,6 +45,7 @@ func FormattingScalarEqual(a, b string) bool { return scalarSignature(a) == scal
 func SourceLocalDiagnostics(ctx context.Context, source *Source) ([]Diagnostic, error) {
 	project := &Project{Sources: map[string]*Source{source.Path: source}, Selected: map[string]bool{source.Path: true}}
 	project.analysis = newAnalysis(project, []string{source.Path})
+	project.analysis.ctx = ctx
 	var diagnostics []Diagnostic
 	for _, rule := range Rules() {
 		if err := ctx.Err(); err != nil {
@@ -63,6 +64,9 @@ func SourceLocalDiagnostics(ctx context.Context, source *Source) ([]Diagnostic, 
 	// A checker that couldn't answer, such as the announcements Markdown
 	// check, leaves the findings incomplete: an error, as AnalyzeChecked
 	// gives it, never a partial list.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := project.analysis.failure(); err != nil {
 		return nil, err
 	}

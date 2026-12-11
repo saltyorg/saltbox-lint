@@ -1,7 +1,9 @@
 package lint
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -293,7 +295,7 @@ func TestRegexReason(t *testing.T) {
 // finding, and the fix provider offers no fix for the pattern.
 func TestAnnouncementRegexClassifierFailure(t *testing.T) {
 	failure := errors.New("module trapped")
-	withPatternComponents(t, func(string) (patternComponent, error) { return patternComponent{}, failure })
+	withPatternComponents(t, func(context.Context, string) (patternComponent, error) { return patternComponent{}, failure })
 	text := announcementEntryText("    conditions: [{folder_match: \"/srv/a\"}, {folder: \"/x\"}]\n")
 	s, parse := Parse(announcementsPath, []byte(text))
 	if len(parse) != 0 {
@@ -383,7 +385,7 @@ func TestAnnouncementMessageLongestDecoded(t *testing.T) {
 func TestAnnouncementMessageCheckerFailure(t *testing.T) {
 	failure := errors.New("module trapped")
 	previous := messageProblems
-	messageProblems = func(string) ([]messageProblem, error) { return nil, failure }
+	messageProblems = func(context.Context, string) ([]messageProblem, error) { return nil, failure }
 	t.Cleanup(func() { messageProblems = previous })
 	s, parse := Parse(announcementsPath, []byte(announcementEntryText("")))
 	if len(parse) != 0 {
@@ -398,6 +400,74 @@ func TestAnnouncementMessageCheckerFailure(t *testing.T) {
 	ds, err = SourceLocalDiagnostics(t.Context(), s)
 	if !errors.Is(err, failure) || ds != nil {
 		t.Fatalf("source-local: diagnostics %+v, error %v; want no diagnostics and the checker's error", ds, err)
+	}
+}
+
+// The analysis's context reaches the regex and Markdown checks, and once it
+// is done nothing more is checked: the analysis gives the context's error
+// and no findings. Each double cancels at its first call.
+func TestAnnouncementChecksStopWithTheContext(t *testing.T) {
+	type key struct{}
+	var conditions strings.Builder
+	var entries strings.Builder
+	entries.WriteString("announcements:\n")
+	for i := range 50 {
+		fmt.Fprintf(&conditions, "{folder_match: \"/srv/a%d+\"}, ", i)
+		fmt.Fprintf(&entries, "  - {date: \"2027-01-10\", title: \"T%d\", message: \"<b%d>\"}\n", i, i)
+	}
+	for _, c := range []struct {
+		name, text string
+		double     func(cancel func(), calls *int)
+	}{
+		{"patterns", announcementEntryText("    conditions: [" + conditions.String() + "]\n"), func(cancel func(), calls *int) {
+			withPatternComponents(t, func(ctx context.Context, _ string) (patternComponent, error) {
+				*calls++
+				if ctx.Value(key{}) == nil {
+					t.Error("the classifier was given another context")
+				}
+				cancel()
+				return patternComponent{regex: true}, nil
+			})
+		}},
+		{"messages", entries.String(), func(cancel func(), calls *int) {
+			previous := messageProblems
+			messageProblems = func(ctx context.Context, _ string) ([]messageProblem, error) {
+				*calls++
+				if ctx.Value(key{}) == nil {
+					t.Error("the Markdown check was given another context")
+				}
+				cancel()
+				return nil, nil
+			}
+			t.Cleanup(func() { messageProblems = previous })
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, true))
+			calls := 0
+			c.double(cancel, &calls)
+			s, parse := Parse(announcementsPath, []byte(c.text))
+			if len(parse) != 0 {
+				t.Fatal(parse)
+			}
+			p := &Project{Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+			ds, err := AnalyzeContext(ctx, p, Rules())
+			if !errors.Is(err, context.Canceled) || ds != nil || calls != 1 {
+				t.Fatalf("diagnostics %+v, error %v, %d calls; want the context's error after one call", ds, err, calls)
+			}
+			ctx, cancel = context.WithCancel(context.WithValue(t.Context(), key{}, true))
+			calls = 0
+			c.double(cancel, &calls)
+			ds, err = SourceLocalDiagnostics(ctx, s)
+			if !errors.Is(err, context.Canceled) || ds != nil || calls != 1 {
+				t.Fatalf("source-local: diagnostics %+v, error %v, %d calls; want the context's error after one call", ds, err, calls)
+			}
+			// A context done before the analysis checks nothing.
+			calls = 0
+			if ds, err := AnalyzeContext(ctx, p, Rules()); !errors.Is(err, context.Canceled) || ds != nil || calls != 0 {
+				t.Fatalf("done before: diagnostics %+v, error %v, %d calls", ds, err, calls)
+			}
+		})
 	}
 }
 

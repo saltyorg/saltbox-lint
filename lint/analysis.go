@@ -2,6 +2,7 @@ package lint
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -23,6 +24,16 @@ type analysis struct {
 	announcements        map[*Source]*announcementsFile
 	// mountAllowUsed records the mount_appdata entries a mount matched.
 	mountAllowUsed map[int]bool
+	// ctx is the evaluation's context; checks that can take long stop when
+	// it is done, and the evaluation fails.
+	ctx context.Context
+}
+
+func (a *analysis) context() context.Context {
+	if a.ctx == nil {
+		return context.Background()
+	}
+	return a.ctx
 }
 
 type traefikRoleIdentity struct{ path, name string }

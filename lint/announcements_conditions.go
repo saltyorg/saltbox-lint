@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -19,8 +20,8 @@ type patternComponent struct {
 
 // patternClassifier classifies one pattern component as regex-syntax 0.8
 // and regex 1 read it, with Unicode off. An error means it couldn't answer,
-// never that the component is invalid.
-type patternClassifier func(component string) (patternComponent, error)
+// never that the component is invalid; it stops when ctx is done.
+type patternClassifier func(ctx context.Context, component string) (patternComponent, error)
 
 // patternComponents classifies the components of folder_match and
 // file_match patterns: sb's own code, through internal/annregex. Tests swap
@@ -175,6 +176,10 @@ func (d *conditionsDecoder) decodeList(n, node *Node, place string, depth int) d
 
 // condition is one condition at place and depth: a mapping with one kind.
 func (d *conditionsDecoder) condition(n *Node, place string, depth int) decoded {
+	if !d.f.live() {
+		// The analysis fails; what's left isn't read.
+		return decoded{}
+	}
 	if depth > announcementMaxDepth {
 		d.problem(announcementTooDeep, place, fmt.Sprintf("nested deeper than %d", announcementMaxDepth), n)
 		return decoded{}
@@ -396,12 +401,15 @@ func (d *conditionsDecoder) pathSpec(n *Node, place string, pattern bool) (annou
 			return fail(announcementMisplacedPlacholder, "`"+announcementShown(text)+"` has a placeholder that isn't its whole first component")
 		}
 	}
-	if !pattern || d.f.failure != nil {
+	if !pattern {
 		return spec, true
 	}
 	literal := true
 	for _, component := range components {
-		kind, err := d.classify(component)
+		if !d.f.live() {
+			return spec, true
+		}
+		kind, err := d.classify(d.f.ctx, component)
 		if err != nil {
 			// Not a finding: the analysis fails (announcementsFile.failure),
 			// and no fix is offered for the pattern.

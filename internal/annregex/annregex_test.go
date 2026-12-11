@@ -10,10 +10,12 @@ import (
 	"hash/fnv"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The conformance corpus's regex components (invalid-regex.yml,
@@ -63,7 +65,7 @@ func TestComponentsAsTheContractReadsThem(t *testing.T) {
 		{"a.b", Result{Kind: Regex}},
 	}
 	for _, tc := range cases {
-		got, err := Classify(tc.component)
+		got, err := Classify(t.Context(), tc.component)
 		if err != nil {
 			t.Fatalf("Classify(%q): %v", tc.component, err)
 		}
@@ -84,7 +86,7 @@ func TestNestingCountsRepetitionsGroupsAndClasses(t *testing.T) {
 		}
 		for stars, want := range map[int]string{200 - levels: "", 201 - levels: CodeRegexTooDeep} {
 			component := strings.Repeat(delimiters[0], levels) + "a" + strings.Repeat(delimiters[1], levels) + strings.Repeat("*", stars)
-			got, err := Classify(component)
+			got, err := Classify(t.Context(), component)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +106,7 @@ func TestSizeLimitGivesTheSixtyFourBitAnswer(t *testing.T) {
 		"a{2043}": CodeRegexTooBig,
 		"a{4090}": CodeRegexTooBig,
 	} {
-		got, err := Classify(component)
+		got, err := Classify(t.Context(), component)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -330,8 +332,8 @@ func TestFailedCompileKeepsTheInterpreter(t *testing.T) {
 	t.Cleanup(func() { _ = checker.Close(ctx) })
 	checker.engine.native = false
 	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	checker.compile = func(ctx context.Context) (*engine, error) { return nil, ctx.Err() }
+	// The caller gives up while the module compiles.
+	checker.compile = func(ctx context.Context) (*engine, error) { cancel(); return nil, ctx.Err() }
 	if _, err := checker.Classify(cancelled, "a"); nativeCompiler() && !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled compile: %v", err)
 	}
@@ -340,14 +342,44 @@ func TestFailedCompileKeepsTheInterpreter(t *testing.T) {
 	}
 }
 
+// A call stops when its context is done, interpreted or compiled, with the
+// context's error; a done context stops a call before it starts; and the
+// Checker answers the next call from a fresh instance.
+func TestCancelledContextStopsACall(t *testing.T) {
+	// 393,216 pieces of inline HTML: a call of seconds.
+	long := strings.Repeat("<b> ", MaxMessageBytes/4)
+	for _, interpretFor := range []int{-1, 0} {
+		checker, err := newChecker(t.Context(), interpretFor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = checker.Close(context.Background()) })
+		ctx, cancel := context.WithCancel(t.Context())
+		timer := time.AfterFunc(20*time.Millisecond, cancel)
+		_, err = checker.MessageProblems(ctx, long)
+		timer.Stop()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("native %t: a cancelled long call gave %v, want it stopped", checker.engine.native, err)
+		}
+		cancel()
+		if _, err := checker.Classify(ctx, "a+"); !errors.Is(err, context.Canceled) {
+			t.Errorf("native %t: a call with a done context gave %v", checker.engine.native, err)
+		}
+		got, err := checker.MessageProblems(t.Context(), "<b>")
+		if err != nil || !slices.Equal(got, []MessageProblem{html("<b>")}) {
+			t.Errorf("native %t: after a cancelled call: %q, %v", checker.engine.native, got, err)
+		}
+	}
+}
+
 func TestCallerErrors(t *testing.T) {
-	if _, err := Classify(strings.Repeat("a", MaxComponentBytes+1)); err == nil {
+	if _, err := Classify(t.Context(), strings.Repeat("a", MaxComponentBytes+1)); err == nil {
 		t.Error("a component past MaxComponentBytes was classified")
 	}
-	if got, err := Classify(strings.Repeat("a", MaxComponentBytes)); err != nil || got.Kind != Plain {
+	if got, err := Classify(t.Context(), strings.Repeat("a", MaxComponentBytes)); err != nil || got.Kind != Plain {
 		t.Errorf("a component of MaxComponentBytes: %+v, %v", got, err)
 	}
-	if _, err := Classify("a\xffb"); err == nil {
+	if _, err := Classify(t.Context(), "a\xffb"); err == nil {
 		t.Error("a component that isn't UTF-8 was classified")
 	}
 }
@@ -396,7 +428,7 @@ func TestConcurrentCallers(t *testing.T) {
 	components := []string{"a+", "sonarr-4k", "(a", ".{0,50000}", "a" + strings.Repeat("*", 201), "café", `\p{L}`, "[a-z0-9._-]{1,255}"}
 	want := make([]Result, len(components))
 	for i, component := range components {
-		result, err := Classify(component)
+		result, err := Classify(t.Context(), component)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +440,7 @@ func TestConcurrentCallers(t *testing.T) {
 		wait.Go(func() {
 			for round := range 4 {
 				for i, component := range components {
-					got, err := Classify(component)
+					got, err := Classify(t.Context(), component)
 					if err != nil {
 						errs <- err
 						return

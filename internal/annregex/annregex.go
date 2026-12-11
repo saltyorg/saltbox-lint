@@ -213,7 +213,9 @@ func newEngine(ctx context.Context, native bool) (*engine, error) {
 	if native {
 		config = wazero.NewRuntimeConfig()
 	}
-	rt := wazero.NewRuntimeWithConfig(ctx, config.WithMemoryLimitPages(memoryLimitPages))
+	// A call stops when its context is done: the instance is closed, and
+	// the next call starts a fresh one.
+	rt := wazero.NewRuntimeWithConfig(ctx, config.WithMemoryLimitPages(memoryLimitPages).WithCloseOnContextDone(true))
 	compiled, err := rt.CompileModule(ctx, moduleBytes)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("annregex: compile module: %w", err), rt.Close(ctx))
@@ -361,6 +363,9 @@ func (c *Checker) run(ctx context.Context, size int, call func(*instance) error)
 	if c.closed {
 		return errors.New("annregex: checker is closed")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	compile := c.calls >= c.interpretFor || size > interpretBytes
 	if !c.engine.native && c.interpretFor >= 0 && compile && nativeCompiler() {
 		// Compiling only makes calls faster: when it fails, the interpreter
@@ -500,21 +505,21 @@ func sharedChecker() (*Checker, error) {
 
 // Classify classifies component with a process-wide Checker. It is safe for
 // concurrent use.
-func Classify(component string) (Result, error) {
+func Classify(ctx context.Context, component string) (Result, error) {
 	checker, err := sharedChecker()
 	if err != nil {
 		return Result{}, err
 	}
-	return checker.Classify(context.Background(), component)
+	return checker.Classify(ctx, component)
 }
 
 // MessageProblems gives message's Markdown problems (see
 // Checker.MessageProblems) with a process-wide Checker. It is safe for
 // concurrent use.
-func MessageProblems(message string) ([]MessageProblem, error) {
+func MessageProblems(ctx context.Context, message string) ([]MessageProblem, error) {
 	checker, err := sharedChecker()
 	if err != nil {
 		return nil, err
 	}
-	return checker.MessageProblems(context.Background(), message)
+	return checker.MessageProblems(ctx, message)
 }

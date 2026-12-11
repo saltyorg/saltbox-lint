@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func aliasLevels(n int, leaf string) string {
 // conditions is computed, not walked, and a pattern is classified once.
 func TestAnnouncementAliasedConditionsDecodeOnce(t *testing.T) {
 	classified := 0
-	withPatternComponents(t, func(component string) (patternComponent, error) {
+	withPatternComponents(t, func(_ context.Context, component string) (patternComponent, error) {
 		classified++
 		return patternComponent{regex: true}, nil
 	})
@@ -101,7 +102,7 @@ func TestAnnouncementAliasedLiteralPatternOnce(t *testing.T) {
 // analysis and one for the verifier's own parse of the bytes, not three.
 func TestAnnouncementLiteralPatternFixReusesTheAnalysis(t *testing.T) {
 	classified := 0
-	withPatternComponents(t, func(component string) (patternComponent, error) {
+	withPatternComponents(t, func(_ context.Context, component string) (patternComponent, error) {
 		classified++
 		return patternComponent{}, nil
 	})
@@ -125,9 +126,9 @@ func TestAnnouncementLiteralPatternFixReusesTheAnalysis(t *testing.T) {
 func TestAnnouncementAliasedEntriesReportedOnce(t *testing.T) {
 	checked := 0
 	previous := messageProblems
-	messageProblems = func(message string) ([]messageProblem, error) {
+	messageProblems = func(ctx context.Context, message string) ([]messageProblem, error) {
 		checked++
-		return previous(message)
+		return previous(ctx, message)
 	}
 	t.Cleanup(func() { messageProblems = previous })
 	text := "x: &e {date: \"2027-01-10\", title: \"T\", message: \"<b> <i>\", required_file: \"/x\"}\n" +

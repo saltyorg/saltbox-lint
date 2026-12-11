@@ -2,6 +2,7 @@ package lint
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 )
@@ -24,15 +25,26 @@ func Analyze(project *Project, rules []Rule) []Diagnostic {
 // checker not answering, never a finding; the findings would be incomplete,
 // so none are returned with it.
 func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
+	return AnalyzeContext(context.Background(), project, rules)
+}
+
+// AnalyzeContext is AnalyzeChecked, stopping when ctx is done: between
+// checks, and inside the checks that can take long. It then returns ctx's
+// error and no findings.
+func AnalyzeContext(ctx context.Context, project *Project, rules []Rule) ([]Diagnostic, error) {
 	if project == nil {
 		return nil, nil
 	}
 	names := sortedKeys(project.Sources)
 	evaluation := *project
 	evaluation.analysis = newAnalysis(project, names)
+	evaluation.analysis.ctx = ctx
 	project = &evaluation
 	diagnostics := slices.Clone(project.Diagnostics)
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		source := project.Sources[name]
 		if source == nil || source.ExclusionReason != "" {
 			continue
@@ -47,6 +59,9 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 			if rule.Check == nil || (len(rule.Kinds) > 0 && !slices.Contains(rule.Kinds, source.Kind)) {
 				continue
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			evaluated = append(evaluated, rule.ID)
 			diagnostics = append(diagnostics, rule.Check(project, source)...)
 		}
@@ -54,6 +69,9 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 		if project.Selected[name] && source.Kind != Template {
 			attachStructuralFixes(project, source, diagnostics[first:])
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := project.analysis.failure(); err != nil {
 		return nil, err

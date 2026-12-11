@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -27,13 +28,13 @@ type regexClassifier struct {
 	known map[string]patternComponent
 }
 
-func (r *regexClassifier) classify(component string) (patternComponent, error) {
+func (r *regexClassifier) classify(ctx context.Context, component string) (patternComponent, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if kind, ok := r.known[component]; ok {
 		return kind, nil
 	}
-	result, err := annregex.Classify(component)
+	result, err := annregex.Classify(ctx, component)
 	if err != nil {
 		return patternComponent{}, fmt.Errorf("classify the pattern component %q: %w", component, err)
 	}
@@ -50,15 +51,16 @@ func (r *regexClassifier) classify(component string) (patternComponent, error) {
 type messageProblem struct{ code, text string }
 
 // messageChecker gives a message's Markdown problems, in sb's order. An
-// error means it couldn't answer, never that the message is invalid.
-type messageChecker func(message string) ([]messageProblem, error)
+// error means it couldn't answer, never that the message is invalid; it
+// stops when ctx is done.
+type messageChecker func(ctx context.Context, message string) ([]messageProblem, error)
 
 // messageProblems reads messages with sb's own Markdown code through
 // internal/annregex. Tests swap it for a double.
 var messageProblems messageChecker = annregexMessageProblems
 
-func annregexMessageProblems(message string) ([]messageProblem, error) {
-	found, err := annregex.MessageProblems(message)
+func annregexMessageProblems(ctx context.Context, message string) ([]messageProblem, error) {
+	found, err := annregex.MessageProblems(ctx, message)
 	if err != nil {
 		return nil, fmt.Errorf("check the Markdown of a %d-byte message: %w", len(message), err)
 	}
