@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -453,4 +454,49 @@ func announcementQuotedMerge(instance any, entry int) bool {
 	m, _ := entries[entry-1].(map[string]any)
 	_, ok := m["<<"]
 	return ok
+}
+
+// yaml11Int is construct_yaml_int's value for text pythonYAMLInt accepts, as
+// the runner's PyYAML reads it into the JSON the schema checks.
+func yaml11Int(text string) (*big.Int, bool) {
+	if !pythonYAMLInt(text) {
+		return nil, false
+	}
+	value := strings.ReplaceAll(text, "_", "")
+	sign := int64(1)
+	if strings.HasPrefix(value, "-") {
+		sign = -1
+	}
+	value = withoutSign(value)
+	parse := func(digits string, base int) *big.Int {
+		digits = withoutSign(strings.TrimSpace(digits))
+		if len(digits) >= 2 && base != 10 && (digits[1] == 'b' || digits[1] == 'B' || digits[1] == 'o' || digits[1] == 'O' || digits[1] == 'x' || digits[1] == 'X') {
+			digits = digits[2:]
+		}
+		result, _ := new(big.Int).SetString(digits, base)
+		return result
+	}
+	var result *big.Int
+	switch {
+	case value == "0":
+		result = big.NewInt(0)
+	case strings.HasPrefix(value, "0b"):
+		result = parse(value[2:], 2)
+	case strings.HasPrefix(value, "0x"):
+		result = parse(value[2:], 16)
+	case strings.HasPrefix(value, "0"):
+		result = parse(value, 8)
+	case strings.Contains(value, ":"):
+		result = big.NewInt(0)
+		for part := range strings.SplitSeq(value, ":") {
+			result.Mul(result, big.NewInt(60))
+			result.Add(result, parse(part, 10))
+		}
+	default:
+		result = parse(value, 10)
+	}
+	if result == nil {
+		return nil, false
+	}
+	return result.Mul(result, big.NewInt(sign)), true
 }

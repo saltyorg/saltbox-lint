@@ -214,12 +214,68 @@ func TestAnnouncementsFileInvalid(t *testing.T) {
 		{"float version", "schema: 1.0\n", announcementSchemaNotANumber, "'1.0' isn't a version number", "1.0"},
 		{"quoted version", "schema: \"1\"\n", announcementSchemaNotANumber, "'1' isn't a version number", "\"1\""},
 		{"version list", "schema: [1]\n", announcementSchemaNotANumber, "is a sequence, not a version number", "[1]"},
-		{"yaml 1.2 octal version", "schema: 0o1\n", announcementSchemaNotANumber, "'0o1' isn't a version number", "0o1"},
-		{"sexagesimal version", "schema: 1:00\n", announcementSchemaUnsupported, "`schema: 1:00`", "1:00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertAnnouncement(t, tc.text, tc.code, tc.message, tc.span)
 		})
+	}
+}
+
+// schema: is typed as sb types it, as yaml.v3 does, after the loader (YAML
+// 1.1) has taken the file: 0o1 is the integer 1 and 1:00 a string, and a
+// quoted value tagged ! stays a string.
+func TestAnnouncementsSchemaTypedAsYAMLv3(t *testing.T) {
+	for _, text := range []string{
+		"schema: 1\n",
+		"schema: 0o1\n",
+		"schema: 0O1\n",
+		"schema: 01\n",
+		"schema: 0x1\n",
+		"schema: 0x_1\n",
+		"schema: 0b1\n",
+		"schema: +1\n",
+		"schema: 1_\n",
+		"schema: ! 1\n",
+		"schema: !!int 1\n",
+		"schema: !!int \"1\"\n",
+		"schema: !<tag:yaml.org,2002:int> '1'\n",
+		"schema: &v 1\nother: *v\n",
+		"schema:\n",
+		"schema: ~\n",
+		"schema: NULL\n",
+		"schema: !!null ''\n",
+		"schema: !!null ~\n",
+	} {
+		if ds := announcementFindings(t, text+"announcements: []\n"); len(ds) != 0 {
+			t.Errorf("%q: %+v, want no problem", text, ds)
+		}
+	}
+	for _, tc := range []struct{ text, code, span string }{
+		{"schema: 1:00\n", announcementSchemaNotANumber, "1:00"},
+		{"schema: 0o8\n", announcementSchemaNotANumber, "0o8"},
+		{"schema: 0b2\n", announcementSchemaNotANumber, "0b2"},
+		{"schema: 1.0\n", announcementSchemaNotANumber, "1.0"},
+		{"schema: 1e0\n", announcementSchemaNotANumber, "1e0"},
+		{"schema: \"1\"\n", announcementSchemaNotANumber, "\"1\""},
+		{"schema: ! \"1\"\n", announcementSchemaNotANumber, "! \"1\""},
+		{"schema: ! '~'\n", announcementSchemaNotANumber, "! '~'"},
+		{"schema: !!str 1\n", announcementSchemaNotANumber, "!!str 1"},
+		{"schema: !!float 1\n", announcementSchemaNotANumber, "!!float 1"},
+		{"schema: !!null x\n", announcementSchemaNotANumber, "!!null x"},
+		{"schema: !unsafe 1\n", announcementSchemaNotANumber, "!unsafe 1"},
+		{"schema: yes\n", announcementSchemaNotANumber, "yes"},
+		{"schema: 18446744073709551616\n", announcementSchemaNotANumber, "18446744073709551616"},
+		{"schema: 2\n", announcementSchemaUnsupported, "2"},
+		{"schema: -0\n", announcementSchemaUnsupported, "-0"},
+		{"schema: 0o2\n", announcementSchemaUnsupported, "0o2"},
+		{"schema: 18446744073709551615\n", announcementSchemaUnsupported, "18446744073709551615"},
+	} {
+		value := strings.TrimSuffix(strings.TrimPrefix(tc.text, "schema: "), "\n")
+		message := "`schema: " + value + "` isn't a version"
+		if tc.code == announcementSchemaNotANumber {
+			message = "isn't a version number"
+		}
+		assertAnnouncement(t, tc.text+"announcements: []\n", tc.code, message, tc.span)
 	}
 }
 

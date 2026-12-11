@@ -2,9 +2,7 @@ package lint
 
 import (
 	"fmt"
-	"math/big"
 	"slices"
-	"strings"
 )
 
 // Saltbox and Sandbox keep their announcements in announcements.yml at the
@@ -237,12 +235,13 @@ func (f *announcementsFile) duplicateKeys(n *Node, path string, top bool) {
 	}
 }
 
-// schemaVersion checks schema:, typed as YAML 1.1 types it. A missing or null
-// schema: is version 1. sb types it as yaml.v3 does, which differs only for
-// forms a file has no reason to use (0o1, 1:00).
+// schemaVersion checks schema:, typed as sb types it: as yaml.v3 does, not as
+// the loader's YAML 1.1 (the contract's "Versions"). The two differ only on
+// forms a file has no reason to use: 0o1 is the integer 1 and 1:00 a string.
+// A missing or null schema: is version 1.
 func (f *announcementsFile) schemaVersion(n *Node) *announcementProblem {
 	n = f.deref(n)
-	if n == nil || f.null(n) {
+	if n == nil {
 		return nil
 	}
 	problem := func(code, text string) *announcementProblem {
@@ -251,58 +250,16 @@ func (f *announcementsFile) schemaVersion(n *Node) *announcementProblem {
 	if yamlNodeKind(n) != "scalar" {
 		return problem(announcementSchemaNotANumber, "the file's `schema:` is "+f.kindName(n)+", not a version number")
 	}
-	kind, text := yaml11Value(n)
-	if kind != "int" {
-		return problem(announcementSchemaNotANumber, "the file's `schema:` '"+text+"' isn't a version number")
-	}
-	if version, ok := yaml11Int(text); ok && version.IsInt64() && version.Int64() == announcementsSupportedSchema {
+	switch kind, version := yamlV3Number(n); kind {
+	case yamlV3Null:
 		return nil
-	}
-	return problem(announcementSchemaUnsupported, "the file's `schema: "+text+"` isn't a version this checker supports")
-}
-
-// yaml11Int is construct_yaml_int's value for text pythonYAMLInt accepts.
-func yaml11Int(text string) (*big.Int, bool) {
-	if !pythonYAMLInt(text) {
-		return nil, false
-	}
-	value := strings.ReplaceAll(text, "_", "")
-	sign := int64(1)
-	if strings.HasPrefix(value, "-") {
-		sign = -1
-	}
-	value = withoutSign(value)
-	parse := func(digits string, base int) *big.Int {
-		digits = withoutSign(strings.TrimSpace(digits))
-		if len(digits) >= 2 && base != 10 && (digits[1] == 'b' || digits[1] == 'B' || digits[1] == 'o' || digits[1] == 'O' || digits[1] == 'x' || digits[1] == 'X') {
-			digits = digits[2:]
+	case yamlV3Int:
+		if version.IsInt64() && version.Int64() == announcementsSupportedSchema {
+			return nil
 		}
-		result, _ := new(big.Int).SetString(digits, base)
-		return result
+		return problem(announcementSchemaUnsupported, "the file's `schema: "+n.Value+"` isn't a version this checker supports")
 	}
-	var result *big.Int
-	switch {
-	case value == "0":
-		result = big.NewInt(0)
-	case strings.HasPrefix(value, "0b"):
-		result = parse(value[2:], 2)
-	case strings.HasPrefix(value, "0x"):
-		result = parse(value[2:], 16)
-	case strings.HasPrefix(value, "0"):
-		result = parse(value, 8)
-	case strings.Contains(value, ":"):
-		result = big.NewInt(0)
-		for part := range strings.SplitSeq(value, ":") {
-			result.Mul(result, big.NewInt(60))
-			result.Add(result, parse(part, 10))
-		}
-	default:
-		result = parse(value, 10)
-	}
-	if result == nil {
-		return nil, false
-	}
-	return result.Mul(result, big.NewInt(sign)), true
+	return problem(announcementSchemaNotANumber, "the file's `schema:` '"+n.Value+"' isn't a version number")
 }
 
 // decodeEntries reads announcements: as sb-go's yaml.v3 decode does: every

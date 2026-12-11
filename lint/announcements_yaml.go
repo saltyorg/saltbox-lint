@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -515,4 +516,60 @@ func yaml11Value(n *Node) (string, string) {
 		name = "str"
 	}
 	return name, n.Value
+}
+
+// yamlV3Kind is what yaml.v3 decodes a scalar to, as far as schema: needs it.
+type yamlV3Kind int
+
+const (
+	yamlV3Other yamlV3Kind = iota
+	yamlV3Null
+	yamlV3Int
+)
+
+// yamlV3Number is a scalar as yaml.v3 (go.yaml.in/yaml/v3 v3.0.5, resolve.go
+// and decode.go) decodes it into Go's interface{}, the way sb types schema:
+// (sb-rust's config/src/scalar.rs): null, an integer (int64 or uint64) and
+// its value, or anything else, a tag the text doesn't fit included. A quoted
+// or block scalar untagged or tagged ! is a string, a plain one tagged !
+// resolves as if untagged, and a tag yaml.v3 doesn't resolve leaves it a
+// string. Timestamps aren't told apart: no timestamp is an integer.
+func yamlV3Number(n *Node) (yamlV3Kind, *big.Int) {
+	tag := yamlTag(n)
+	if name, core := strings.CutPrefix(tag, yamlCoreTag); core {
+		tag = "!!" + name
+	}
+	if tag == "!!str" || (n.Style != "plain" && (tag == "" || tag == "!")) {
+		return yamlV3Other, nil
+	}
+	if tag == "!" {
+		tag = ""
+	}
+	switch tag {
+	case "", "!!bool", "!!int", "!!float", "!!null", "!!timestamp":
+	default:
+		return yamlV3Other, nil
+	}
+	text := n.Value
+	kind, value := yamlV3Other, (*big.Int)(nil)
+	switch {
+	case text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL":
+		kind = yamlV3Null
+	case text[0] == '+' || text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
+		plain := strings.ReplaceAll(text, "_", "")
+		if i, err := strconv.ParseInt(plain, 0, 64); err == nil {
+			kind, value = yamlV3Int, big.NewInt(i)
+		} else if u, err := strconv.ParseUint(plain, 0, 64); err == nil {
+			kind, value = yamlV3Int, new(big.Int).SetUint64(u)
+		}
+	}
+	// A tag that names another type (!!float on an integer is a float)
+	// leaves no null and no integer.
+	switch {
+	case tag == "",
+		kind == yamlV3Null && tag == "!!null",
+		kind == yamlV3Int && tag == "!!int":
+		return kind, value
+	}
+	return yamlV3Other, nil
 }
