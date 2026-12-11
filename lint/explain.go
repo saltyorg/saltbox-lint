@@ -95,7 +95,7 @@ func Explain(ctx context.Context, opts Options) (Explanation, error) {
 		}
 	}
 	result.Dependencies = project.Dependencies
-	diagnostics, err := AnalyzeChecked(project, Rules())
+	diagnostics, err := AnalyzeContext(ctx, project, Rules())
 	if err != nil {
 		return result, err
 	}
@@ -159,7 +159,7 @@ func ExplainChanged(ctx context.Context, opts Options) (ChangedExplanation, erro
 		return result, err
 	}
 	result.Root, result.Selection, result.Dependencies = project.Root, project.Selection, project.Dependencies
-	diagnostics, err := AnalyzeChecked(project, Rules())
+	diagnostics, err := AnalyzeContext(ctx, project, Rules())
 	if err != nil {
 		return result, err
 	}

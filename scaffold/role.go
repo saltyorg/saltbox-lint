@@ -109,7 +109,7 @@ func Role(ctx context.Context, options Options) (*Plan, error) {
 		project.Sources[file.Path] = source
 		project.Selected[file.Path] = true
 	}
-	findings, err := lint.AnalyzeChecked(project, lint.Rules())
+	findings, err := lint.AnalyzeContext(ctx, project, lint.Rules())
 	if err != nil {
 		return nil, err
 	}
