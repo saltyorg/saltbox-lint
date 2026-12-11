@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml/token"
 	"gopkg.in/yaml.v3"
@@ -252,6 +253,41 @@ func TestSourceClassification(t *testing.T) {
 	s, ds := Parse("roles/demo/templates/config.j2", []byte("{% if enabled %}\n[config]\n{% endif %}"))
 	if len(ds) != 0 || len(s.Documents) != 0 {
 		t.Fatalf("template parsed as YAML: %#v %v", s, ds)
+	}
+}
+
+// Position by line starts gives what counting the bytes gives, at every
+// offset, for parsed sources and for sources without line starts.
+func TestPositionMatchesCounting(t *testing.T) {
+	counted := func(data []byte, offset int) Position {
+		offset = min(max(offset, 0), len(data))
+		start := bytes.LastIndexByte(data[:offset], '\n') + 1
+		return Position{bytes.Count(data[:offset], []byte{'\n'}) + 1, utf8.RuneCount(data[start:offset]) + 1}
+	}
+	texts := []string{"", "\n", "\n\n", "a", "a\n", "😀: x\r\ny: z\n", "a: 1\nb: é\n\nc: [x,\n  y]", "x: \" \"\n# éé\n"}
+	for _, text := range texts {
+		parsed, _ := Parse("x.yml", []byte(text))
+		excluded := &Source{Data: []byte(text), lineStarts: []int{0}}
+		bare := &Source{Data: []byte(text)}
+		for _, s := range []*Source{parsed, excluded, bare} {
+			for offset := -2; offset <= len(text)+2; offset++ {
+				if got, want := s.Position(offset), counted(s.Data, offset); got != want {
+					t.Errorf("%q, %d line starts: Position(%d) = %+v, want %+v", text, len(s.lineStarts), offset, got, want)
+				}
+			}
+		}
+	}
+	// Many findings in a large file are positioned in time linear in their
+	// count: 20,000 lines, each positioned at its end.
+	var text strings.Builder
+	for range 20_000 {
+		text.WriteString("key: " + strings.Repeat("v", 40) + "\n")
+	}
+	s, _ := Parse("x.yml", []byte(text.String()))
+	for line := range 20_000 {
+		if got := s.Position((line+1)*46 - 1); got != (Position{line + 1, 46}) {
+			t.Fatalf("line %d: %+v", line+1, got)
+		}
 	}
 }
 

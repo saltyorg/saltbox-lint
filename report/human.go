@@ -60,6 +60,7 @@ type humanRenderer struct {
 	prepared                  cachedDisplayDocument
 	proposals                 map[[32]byte]string
 	fixProposals              map[fixProposalIdentity]cachedFixProposal
+	excerpts                  map[excerptKey]string
 }
 
 func human(w io.Writer, p *lint.Project, ds []Diagnostic, opts HumanOptions) error {

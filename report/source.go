@@ -68,7 +68,33 @@ func splitSourceLines(data []byte) []sourceLine {
 	return lines
 }
 
+// renderExcerpt writes a location's source excerpt. Findings at one place,
+// such as a message's repeated Markdown problems, share its rendering:
+// excerpting a long line is costly.
 func (r *humanRenderer) renderExcerpt(b textWriter, location Location) {
+	key := excerptKey{location.Path, location.Span, location.Range.Start.Line}
+	if excerpt, ok := r.excerpts[key]; ok {
+		_, _ = b.WriteString(excerpt)
+		return
+	}
+	var excerpt strings.Builder
+	r.writeExcerpt(&excerpt, location)
+	if r.ctx.Err() == nil {
+		if r.excerpts == nil {
+			r.excerpts = map[excerptKey]string{}
+		}
+		r.excerpts[key] = excerpt.String()
+	}
+	_, _ = b.WriteString(excerpt.String())
+}
+
+type excerptKey struct {
+	path      string
+	span      Span
+	startLine int
+}
+
+func (r *humanRenderer) writeExcerpt(b textWriter, location Location) {
 	lines, ok := r.sourceLines(location.Path)
 	if !ok || len(lines) == 0 {
 		_, _ = b.WriteString("  source unavailable\n")

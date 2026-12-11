@@ -98,13 +98,37 @@ type Diagnostic struct {
 	contract []any
 }
 
-func location(p *lint.Project, path string, span lint.Span) Location {
-	s := p.ReportSource(path)
-	start, end := s.Position(span.Start), s.Position(span.End)
+// positions finds each source offset's position once: findings often share
+// an offset, and on a long line each position costs the line's length.
+type positions map[positionKey]lint.Position
+
+type positionKey struct {
+	path   string
+	offset int
+}
+
+func (known positions) at(p *lint.Project, path string, offset int) lint.Position {
+	key := positionKey{path, offset}
+	position, ok := known[key]
+	if !ok {
+		position = p.ReportSource(path).Position(offset)
+		known[key] = position
+	}
+	return position
+}
+
+func (known positions) location(p *lint.Project, path string, span lint.Span) Location {
+	start, end := known.at(p, path, span.Start), known.at(p, path, span.End)
 	return Location{Path: path, Span: Span{span.Start, span.End}, Range: Range{Position{start.Line, start.Column}, Position{end.Line, end.Column}}}
 }
+
+func location(p *lint.Project, path string, span lint.Span) Location {
+	return positions{}.location(p, path, span)
+}
+
 func diagnostics(p *lint.Project, ds []lint.Diagnostic) []Diagnostic {
 	records := make([]Diagnostic, 0, len(ds))
+	location := positions{}.location
 	type identity struct {
 		path string
 		fix  *lint.Fix

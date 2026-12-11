@@ -295,11 +295,24 @@ func classify(filename string) (Kind, string, string) {
 }
 
 // Position clamps out-of-range offsets and counts code points, not bytes.
+// The line comes from the parse's line starts, by binary search, so
+// positioning many findings in a large file stays linear in their count;
+// a source without them (an excluded snapshot, one built by hand) is
+// counted from its bytes.
 func (s *Source) Position(offset int) Position {
 	if s == nil {
 		return Position{1, 1}
 	}
 	offset = min(max(offset, 0), len(s.Data))
+	if line, ok := slices.BinarySearch(s.lineStarts, offset); len(s.lineStarts) > 0 && s.lineStarts[0] == 0 {
+		if !ok {
+			line--
+		}
+		start := s.lineStarts[line]
+		if start <= offset && (start == 0 || s.Data[start-1] == '\n') && bytes.IndexByte(s.Data[start:offset], '\n') < 0 {
+			return Position{line + 1, utf8.RuneCount(s.Data[start:offset]) + 1}
+		}
+	}
 	start := bytes.LastIndexByte(s.Data[:offset], '\n') + 1
 	return Position{bytes.Count(s.Data[:offset], []byte{'\n'}) + 1, utf8.RuneCount(s.Data[start:offset]) + 1}
 }
