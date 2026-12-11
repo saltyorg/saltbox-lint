@@ -61,6 +61,7 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 	type diagnosticKey struct {
 		path, rule, severity, message, expected string
 		span                                    Span
+		sequence                                int
 	}
 	seen := map[diagnosticKey][]Diagnostic{}
 	result := make([]Diagnostic, 0, len(diagnostics))
@@ -74,7 +75,7 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 		if source := project.Sources[d.Path]; source != nil && source.Kind == Template {
 			d.Fix = nil
 		}
-		key := diagnosticKey{d.Path, d.RuleID, d.Severity, d.Message, d.Expected, d.Span}
+		key := diagnosticKey{d.Path, d.RuleID, d.Severity, d.Message, d.Expected, d.Span, d.sequence}
 		if slices.ContainsFunc(seen[key], func(prior Diagnostic) bool {
 			return sameDiagnosticDetails(prior, d)
 		}) {
@@ -84,7 +85,7 @@ func AnalyzeChecked(project *Project, rules []Rule) ([]Diagnostic, error) {
 		result = append(result, d)
 	}
 	slices.SortStableFunc(result, func(a, b Diagnostic) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Span.Start, b.Span.Start), cmp.Compare(a.Span.End, b.Span.End), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Message, b.Message))
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Span.Start, b.Span.Start), cmp.Compare(a.Span.End, b.Span.End), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.sequence, b.sequence), cmp.Compare(a.Message, b.Message))
 	})
 	return result, nil
 }

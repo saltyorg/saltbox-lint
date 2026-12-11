@@ -12,7 +12,10 @@
     `message`, dates that are not real `YYYY-MM-DD` dates, repeated date and
     title pairs, unknown keys and merge keys in an entry, legacy
     `required_folder` and `required_file` values, and a required migration
-    without a tag.
+    without a tag. Each `message` is read with sb's own Markdown code
+    (pulldown-cmark, compiled into the same WebAssembly module): HTML, which
+    sb shows as text, and reference links to labels the message doesn't
+    define are reported as sb reports them.
   - `announcements-conditions` reports every malformed condition (the first
     problem of each value): kinds, nesting and count limits, value types,
     paths, placeholders and role names. Pattern components are read with

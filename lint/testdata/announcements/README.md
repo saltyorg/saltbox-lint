@@ -18,7 +18,11 @@ Tests run every case through the linter as Saltbox's runner
 (`schema/conformance/run_announcements.py`) runs it through sb, and check that
 the JSON Schema rejects a case's file exactly when an expected problem is one
 whose rule the schema states. The linter itself has no copy of the contract:
-its rules implement it.
+its rules implement it. Every case's every expected problem is compared, with
+no code left out: pattern components (ANN-C030 to ANN-C032, ANN-C040) and
+message Markdown (ANN-E020, ANN-E021) are read by sb's own code, compiled to
+WebAssembly in `internal/annregex`. Whether `migration.tag` names a release
+(ANN-E031) needs sb's tags cache, and no case expects it.
 
 ## Known differences from sb
 

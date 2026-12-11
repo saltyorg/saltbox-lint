@@ -312,6 +312,66 @@ func TestAnnouncementRegexClassifierFailure(t *testing.T) {
 	Analyze(p, Rules())
 }
 
+// A message's Markdown is read by sb's own code (internal/annregex): each
+// problem is a finding at the message, in sb's order and words, two alike
+// included.
+func TestAnnouncementMessageMarkdown(t *testing.T) {
+	label := `entry 1 (2027-01-10, "Example"): `
+	entry := func(message string) string {
+		return "announcements:\n  - date: \"2027-01-10\"\n    title: \"Example\"\n    message: " + message + "\n"
+	}
+	for _, message := range []string{
+		`"Text."`,
+		`"An autolink <https://example.com>, <name@example.com>, an entity &lt;b&gt; and a code span ` + "`<b>`" + `."`,
+		`"See [the guide][guide].\n\n[guide]: https://example.com"`,
+		`"A [shortcut] and a footnote[^1].\n\n[^1]: Note."`,
+		`"Math $a<b$ and ~~struck~~ text."`,
+		"|\n      ```\n      <b>code</b>\n      ```",
+	} {
+		assertAnnouncementProblems(t, entry(message), announcementsEntryRule)
+	}
+	text := entry(`"<b>a</b> <b>b</b> [x][y] [x][y] [STRASSE][]\n\n[straße]: https://example.com"`)
+	want := []string{
+		"ANN-E020 " + label + "`message` has HTML, which sb shows as text: '<b>' [ANN-E020]",
+		"ANN-E020 " + label + "`message` has HTML, which sb shows as text: '</b>' [ANN-E020]",
+		"ANN-E020 " + label + "`message` has HTML, which sb shows as text: '<b>' [ANN-E020]",
+		"ANN-E020 " + label + "`message` has HTML, which sb shows as text: '</b>' [ANN-E020]",
+		"ANN-E021 " + label + "`message` links to '[y]', which it doesn't define [ANN-E021]",
+		"ANN-E021 " + label + "`message` links to '[y]', which it doesn't define [ANN-E021]",
+	}
+	var got []string
+	for _, d := range announcementRuleFindings(t, text, announcementsEntryRule) {
+		if span := text[d.Span.Start:d.Span.End]; !strings.HasPrefix(span, `"<b>a</b>`) {
+			t.Errorf("%s at %q, want the message", d.Code, span)
+		}
+		got = append(got, d.Code+" "+d.Message)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// An HTML block is one problem, quoted by its first line.
+	assertAnnouncementProblems(t, entry("|\n      <div>\n      text\n      </div>"), announcementsEntryRule,
+		announcementExpectation{announcementMessageHTML, "`message` has HTML, which sb shows as text: '<div>' [ANN-E020]", "|\n      <div>\n      text\n      </div>\n"})
+}
+
+// A Markdown check that can't answer fails the analysis instead of
+// reporting a finding.
+func TestAnnouncementMessageCheckerFailure(t *testing.T) {
+	failure := errors.New("module trapped")
+	previous := messageProblems
+	messageProblems = func(string) ([]messageProblem, error) { return nil, failure }
+	t.Cleanup(func() { messageProblems = previous })
+	s, parse := Parse(announcementsPath, []byte(announcementEntryText("")))
+	if len(parse) != 0 {
+		t.Fatal(parse)
+	}
+	p := &Project{Sources: map[string]*Source{announcementsPath: s}, Selected: map[string]bool{announcementsPath: true}}
+	ds, err := AnalyzeChecked(p, Rules())
+	if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), announcementsPath+": ") || ds != nil {
+		t.Fatalf("diagnostics %+v, error %v; want no diagnostics and the checker's error", ds, err)
+	}
+}
+
 func TestAnnouncementLiteralPatternFix(t *testing.T) {
 	before := "# Announcements.\nannouncements:\n  - date: \"2027-01-10\"  # when\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder_match: \"{appdata}/sonarr-uhd\"   # keep\n      - any:\n          - 'file_match': '/srv/a'\n          - {\"folder_match\": \"/srv/b\", }\n      - folder_match: \"/srv/sonarr.*\"\n      - not:\n          !!str file_match: \"/srv/c\"\n"
 	after := "# Announcements.\nannouncements:\n  - date: \"2027-01-10\"  # when\n    title: \"Example\"\n    message: \"Text.\"\n    conditions:\n      - folder: \"{appdata}/sonarr-uhd\"   # keep\n      - any:\n          - 'file': '/srv/a'\n          - {\"folder\": \"/srv/b\", }\n      - folder_match: \"/srv/sonarr.*\"\n      - not:\n          !!str file_match: \"/srv/c\"\n"

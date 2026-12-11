@@ -50,17 +50,6 @@ func (f announcementFound) String() string {
 	return f.Code + " " + where
 }
 
-// announcementCodesPending are codes whose rules this linter doesn't
-// implement yet. Their expectations are left out of the comparison; nothing
-// else is. The message's Markdown (ANN-E020, ANN-E021) is not checked yet.
-func announcementCodesPending(code string) bool {
-	switch code {
-	case "ANN-E020", "ANN-E021":
-		return true
-	}
-	return false
-}
-
 func announcementCases(t *testing.T) map[string]announcementCase {
 	t.Helper()
 	names, err := filepath.Glob(filepath.Join(announcementFixtures, "cases", "*.yml"))
@@ -270,9 +259,7 @@ func TestAnnouncementsConformanceCorpus(t *testing.T) {
 			p := announcementCaseProject(t, c)
 			want := map[announcementFound]int{}
 			for _, expected := range c.Expect {
-				if !announcementCodesPending(expected.Code) {
-					want[expected]++
-				}
+				want[expected]++
 			}
 			got := map[announcementFound]int{}
 			for _, d := range Analyze(p, Rules()) {

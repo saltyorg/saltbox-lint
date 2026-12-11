@@ -18,6 +18,8 @@ const (
 	announcementDuplicateEntry      = "ANN-E003"
 	announcementUnknownKey          = "ANN-E004"
 	announcementLegacyKey           = "ANN-E010"
+	announcementMessageHTML         = "ANN-E020"
+	announcementMessageLink         = "ANN-E021"
 	announcementMigrationTagMissing = "ANN-E030"
 
 	announcementNotAList            = "ANN-C001"
@@ -51,6 +53,8 @@ var announcementEntryHints = map[string]string{
 	announcementDuplicateEntry:      "Give each entry its own date and title: the pair identifies the entry.",
 	announcementUnknownKey:          "Use only the entry keys date, title, message, migration and conditions, and write each one out instead of merging (<<).",
 	announcementLegacyKey:           "Remove required_folder and required_file and say the same with conditions: (folder or file).",
+	announcementMessageHTML:         "Write the message in Markdown without HTML, which sb shows as text; put HTML meant as an example in a code span.",
+	announcementMessageLink:         "Define each label the message references ([label]: https://example.com), or write the link inline: [text](https://example.com).",
 	announcementMigrationTagMissing: "Name the tag the migration runs in migration.tag, bare (without sandbox-), or set required: false.",
 	announcementNotAList:            "Write the conditions, and an any or all, as a list of conditions.",
 	announcementNotAMapping:         "Write each condition as a mapping with exactly one kind: - folder: \"/srv/x\".",
@@ -184,6 +188,18 @@ func checkAnnouncementEntries(p *Project, s *Source) []Diagnostic {
 				text = "`" + announcementShown(name) + "` isn't an entry key; the keys are date, title, message, migration and conditions"
 			}
 			add(announcementUnknownKey, text, key.Span)
+		}
+		if e.message != "" && f.failure == nil {
+			problems, err := messageProblems(e.message)
+			if err != nil {
+				// Not a finding: the analysis fails (announcementsFile.failure).
+				f.failure = err
+			}
+			// sb reports every problem, in its order, two alike included.
+			for i, problem := range problems {
+				add(problem.code, announcementShown(problem.text), f.where(e, "message"))
+				ds[len(ds)-1].sequence = i + 1
+			}
 		}
 		if e.migrationRequired && strings.TrimSpace(e.migrationTag) == "" {
 			span := f.where(e, "migration")

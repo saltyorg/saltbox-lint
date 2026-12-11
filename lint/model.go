@@ -124,7 +124,12 @@ type Preview struct {
 	Edits []Edit
 }
 type Diagnostic struct {
-	fixDecision                               *FixDecision
+	fixDecision *FixDecision
+	// sequence numbers, from 1, the findings a rule reports at one place
+	// more than once, such as a message's Markdown problems: each is kept,
+	// even when two read alike, and they stay in the rule's order. 0 for
+	// every other finding.
+	sequence                                  int
 	Path, RuleID, Severity, Message, Expected string
 	// Code is a contract's stable problem code, such as ANN-C040, for rules
 	// that check a contract with codes of its own. It is left out of the
