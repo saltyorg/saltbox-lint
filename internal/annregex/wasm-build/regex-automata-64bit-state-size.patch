@@ -1,0 +1,27 @@
+--- a/src/nfa/thompson/builder.rs
++++ b/src/nfa/thompson/builder.rs
+@@ -168,6 +168,13 @@
+     }
+ }
+ 
++/// saltbox-lint: `size_of::<State>()` on 64-bit targets (see the
++/// `state_has_small_size` test), used for every target's size accounting.
++const STATE_SIZE_64: usize = 32;
++
++#[cfg(target_pointer_width = "64")]
++const _: () = assert!(mem::size_of::<State>() == STATE_SIZE_64);
++
+ /// An abstraction for building Thompson NFAs by hand.
+ ///
+ /// A builder is what a [`thompson::Compiler`](crate::nfa::thompson::Compiler)
+@@ -1297,7 +1304,9 @@
+     /// its simpler state representation. (For example, using things like
+     /// `Box<[StateID]>` instead of `Vec<StateID>`.)
+     pub fn memory_usage(&self) -> usize {
+-        self.states.len() * mem::size_of::<State>() + self.memory_states
++        // saltbox-lint: each state counts at its size on 64-bit targets, so
++        // a size limit gives a wasm32 build the 64-bit hosts' answer.
++        self.states.len() * STATE_SIZE_64 + self.memory_states
+     }
+ 
+     fn check_size_limit(&self) -> Result<(), BuildError> {

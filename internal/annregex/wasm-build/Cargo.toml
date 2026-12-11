@@ -1,0 +1,35 @@
+[package]
+name = "annregex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Classifies an announcements pattern component as sb does (plain, or a regex that compiles or why not)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The versions and features sb uses (sb-rust's workspace Cargo.toml and
+# Cargo.lock): regex's default features, regex-syntax with std and unicode.
+# Features matter: `(?u)\w` needs regex-syntax's unicode tables, and the meta
+# engine compiles a reverse NFA only with regex's perf-dfa.
+[dependencies]
+regex = "=1.13.1"
+regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+
+# regex-automata 0.4.18 with one change: its NFA builder counts each state at
+# its 64-bit size on every target, so `size_limit` (ANN-C031) gives sb's
+# 64-bit answer in wasm32 too. build.sh fetches the crate, checks its
+# Cargo.lock checksum and applies regex-automata-64bit-state-size.patch
+# before building; see PROVENANCE.md.
+[patch.crates-io]
+regex-automata = { path = "patched/regex-automata" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+incremental = false

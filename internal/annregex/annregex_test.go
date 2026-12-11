@@ -1,0 +1,448 @@
+package annregex
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The conformance corpus's regex components (invalid-regex.yml,
+// valid-regex-limits.yml, invalid-literal-pattern.yml and the patterns of
+// valid-every-kind.yml), sb's own test cases and the contract's examples,
+// each with the answer the contract or sb's tests give.
+func TestComponentsAsTheContractReadsThem(t *testing.T) {
+	stars := func(n int) string { return "a" + strings.Repeat("*", n) }
+	cases := []struct {
+		component string
+		want      Result
+	}{
+		// invalid-regex.yml, with sb's reasons where its tests give them.
+		{"(a", Result{Regex, CodeRegexInvalid, "unclosed group"}},
+		{"a)|(?:.*", Result{Regex, CodeRegexInvalid, "unopened group"}},
+		{"a{2,1}", Result{Regex, CodeRegexInvalid, "invalid repetition count range, the start must be <= the end"}},
+		{`\p{L}+`, Result{Regex, CodeRegexInvalid, "Unicode not allowed here"}},
+		{"a[b", Result{Regex, CodeRegexInvalid, "unclosed character class"}},
+		{".{0,50000}", Result{Regex, CodeRegexTooBig, "it compiles to more than the 65536-byte limit"}},
+		{stars(201), Result{Regex, CodeRegexTooDeep, "exceed the maximum number of nested parentheses/brackets (200)"}},
+		// valid-regex-limits.yml.
+		{"[a-z0-9._-]{1,255}", Result{Kind: Regex}},
+		{stars(200), Result{Kind: Regex}},
+		// invalid-literal-pattern.yml: every component plain but a+.
+		{"sonarr-uhd", Result{Kind: Plain}},
+		{"srv", Result{Kind: Plain}},
+		{"b", Result{Kind: Plain}},
+		{"a+", Result{Kind: Regex}},
+		{"a#b&c~d]e}f", Result{Kind: Plain}},
+		{"café", Result{Kind: Plain}},
+		// valid-every-kind.yml's patterns.
+		{`(delugevpn|qbittorrentvpn)\d*`, Result{Kind: Regex}},
+		{"backups?", Result{Kind: Regex}},
+		{`.*\.txt`, Result{Kind: Regex}},
+		{"logs", Result{Kind: Plain}},
+		{`a\.b`, Result{Kind: Regex}},
+		{"a{2,3}", Result{Kind: Regex}},
+		{`(?i)config\.ya?ml`, Result{Kind: Regex}},
+		// sb's tests and the contract's examples.
+		{"sonarr-4k", Result{Kind: Plain}},
+		{"x+", Result{Kind: Regex}},
+		{`\.\.`, Result{Kind: Regex}},
+		{"(?x)a#c", Result{Kind: Regex}},
+		{`\p{L}`, Result{Regex, CodeRegexInvalid, "Unicode not allowed here"}},
+		{"日本", Result{Kind: Plain}},
+		{"a b", Result{Kind: Plain}},
+		{"a.b", Result{Kind: Regex}},
+	}
+	for _, tc := range cases {
+		got, err := Classify(tc.component)
+		if err != nil {
+			t.Fatalf("Classify(%q): %v", tc.component, err)
+		}
+		if got != tc.want {
+			t.Errorf("Classify(%q) = %+v, want %+v", tc.component, got, tc.want)
+		}
+	}
+}
+
+// regex-syntax's nesting limit counts repetitions, groups and classes
+// together; 201 levels is past it (sb's
+// the_regex_nesting_limit_counts_repetitions_and_classes).
+func TestNestingCountsRepetitionsGroupsAndClasses(t *testing.T) {
+	for _, delimiters := range [][2]string{{"", ""}, {"(", ")"}, {"[", "]"}} {
+		levels := 0
+		if delimiters[0] != "" {
+			levels = 50
+		}
+		for stars, want := range map[int]string{200 - levels: "", 201 - levels: CodeRegexTooDeep} {
+			component := strings.Repeat(delimiters[0], levels) + "a" + strings.Repeat(delimiters[1], levels) + strings.Repeat("*", stars)
+			got, err := Classify(component)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Kind != Regex || got.Code != want {
+				t.Errorf("%q with %d levels and %d stars: %+v, want code %q", delimiters[0], levels, stars, got, want)
+			}
+		}
+	}
+}
+
+// sb runs on 64-bit hosts, where regex-automata counts an NFA state as 32
+// bytes; unpatched, a wasm32 build counts 16 and lets a{2043} to a{4090}
+// compile. The patched module gives the 64-bit answer.
+func TestSizeLimitGivesTheSixtyFourBitAnswer(t *testing.T) {
+	for component, want := range map[string]string{
+		"a{2042}": "",
+		"a{2043}": CodeRegexTooBig,
+		"a{4090}": CodeRegexTooBig,
+	} {
+		got, err := Classify(component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Kind != Regex || got.Code != want {
+			t.Errorf("Classify(%q) = %+v, want code %q", component, got, want)
+		}
+	}
+}
+
+// The module's memory at the start (its 1 MiB stack and static data) and,
+// at most, after every vector, in 64 KiB pages; memoryLimitPages's comment
+// gives both.
+const (
+	startPages  = 22
+	vectorPages = 32
+)
+
+type vector struct {
+	line      int
+	component string
+	want      Result
+	// detail is the recorded detail: its hex, or for a long one its
+	// first bytes, length and FNV-1a hash (see wasm-build/tests/vectors.rs).
+	detail string
+}
+
+func readVectors(t *testing.T) []vector {
+	t.Helper()
+	file, err := os.Open("testdata/vectors.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	var vectors []vector
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, 1<<20)
+	for line := 1; scanner.Scan(); line++ {
+		text := scanner.Text()
+		if strings.HasPrefix(text, "#") {
+			continue
+		}
+		fields := strings.Fields(text)
+		if len(fields) != 3 {
+			t.Fatalf("vectors.txt:%d: want 3 fields, got %q", line, text)
+		}
+		component, err := unhex(fields[1])
+		if err != nil {
+			t.Fatalf("vectors.txt:%d: %v", line, err)
+		}
+		code, err := strconv.Atoi(fields[0])
+		if err != nil {
+			t.Fatalf("vectors.txt:%d: %v", line, err)
+		}
+		want := Result{Kind: Regex}
+		switch code {
+		case resultPlain:
+			want.Kind = Plain
+		case resultRegex:
+		case resultInvalid:
+			want.Code = CodeRegexInvalid
+		case resultTooBig:
+			want.Code = CodeRegexTooBig
+		case resultTooDeep:
+			want.Code = CodeRegexTooDeep
+		default:
+			t.Fatalf("vectors.txt:%d: unknown code %d", line, code)
+		}
+		vectors = append(vectors, vector{line: line, component: component, want: want, detail: fields[2]})
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors) < 1000 {
+		t.Fatalf("only %d vectors", len(vectors))
+	}
+	return vectors
+}
+
+func unhex(field string) (string, error) {
+	if field == "-" {
+		return "", nil
+	}
+	bytes, err := hex.DecodeString(field)
+	return string(bytes), err
+}
+
+// recordedDetail renders detail as vectors.txt records it.
+func recordedDetail(detail string) string {
+	if detail == "" {
+		return "-"
+	}
+	if len(detail) <= 256 {
+		return hex.EncodeToString([]byte(detail))
+	}
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(detail))
+	return fmt.Sprintf("%s~%d~%016x", hex.EncodeToString([]byte(detail[:128])), len(detail), hash.Sum64())
+}
+
+// The module gives the answers the native build of the same Rust code
+// records in testdata/vectors.txt (wasm-build/native-check.sh), with
+// wazero's interpreter and with its compiler. Each engine's vectors are
+// split over shards, each with its own Checker, run in parallel: the
+// interpreter under the race detector takes over a minute for all of them
+// in one goroutine.
+func TestModuleGivesTheNativeAnswers(t *testing.T) {
+	const shards = 8
+	vectors := readVectors(t)
+	ctx := context.Background()
+	for _, engine := range engines {
+		for shard := range shards {
+			t.Run(fmt.Sprintf("%s/%d", engine.name, shard), func(t *testing.T) {
+				t.Parallel()
+				testVectors(t, ctx, engine.interpretFor, vectors, shard, shards)
+			})
+		}
+	}
+}
+
+func testVectors(t *testing.T, ctx context.Context, interpretFor int, vectors []vector, shard, shards int) {
+	checker, err := newChecker(ctx, interpretFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := checker.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	for i, v := range vectors {
+		if i%shards != shard {
+			continue
+		}
+		got, err := checker.Classify(ctx, v.component)
+		if err != nil {
+			t.Fatalf("vectors.txt:%d: %v", v.line, err)
+		}
+		detail := recordedDetail(got.Detail)
+		got.Detail = ""
+		if got != v.want || detail != v.detail {
+			t.Errorf("vectors.txt:%d: Classify(%q) = %+v with detail %s, want %+v with detail %s",
+				v.line, v.component, got, detail, v.want, v.detail)
+		}
+	}
+	pages, ok := checker.engine.inst.module.Memory().Grow(0)
+	if !ok || pages > vectorPages {
+		t.Errorf("memory is %d pages after the vectors, want at most %d", pages, vectorPages)
+	}
+	t.Logf("memory after the vectors: %d pages", pages)
+}
+
+// The interpreter hands over to the compiler after interpretFor calls, and
+// a closed Checker refuses work.
+func TestCheckerCompilesAfterInterpreting(t *testing.T) {
+	ctx := context.Background()
+	checker, err := newChecker(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = checker.Close(ctx) })
+	for call, component := range []string{"a+", "b", "(a", "c"} {
+		got, err := checker.Classify(ctx, component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantNative := call >= 2 && nativeCompiler()
+		if checker.engine.native != wantNative {
+			t.Errorf("call %d: native %v, want %v", call, checker.engine.native, wantNative)
+		}
+		if component == "(a" && got.Code != CodeRegexInvalid {
+			t.Errorf("(a: %+v", got)
+		}
+	}
+	if err := checker.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.Close(ctx); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+	if _, err := checker.Classify(ctx, "a"); err == nil {
+		t.Error("a closed Checker classified")
+	}
+}
+
+func TestCallerErrors(t *testing.T) {
+	if _, err := Classify(strings.Repeat("a", MaxComponentBytes+1)); err == nil {
+		t.Error("a component past MaxComponentBytes was classified")
+	}
+	if got, err := Classify(strings.Repeat("a", MaxComponentBytes)); err != nil || got.Kind != Plain {
+		t.Errorf("a component of MaxComponentBytes: %+v, %v", got, err)
+	}
+	if _, err := Classify("a\xffb"); err == nil {
+		t.Error("a component that isn't UTF-8 was classified")
+	}
+}
+
+// The memory limit holds: an allocation past it traps. A call that fails
+// drops the instance, and the next call gets a fresh one.
+func TestFailedCallDropsTheInstance(t *testing.T) {
+	ctx := context.Background()
+	checker, err := newChecker(ctx, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = checker.Close(ctx) })
+	if _, err := checker.Classify(ctx, "a+"); err != nil {
+		t.Fatal(err)
+	}
+	inst := checker.engine.inst
+	memory := checker.engine.compiled.ExportedMemories()["memory"]
+	if memory == nil {
+		t.Fatal("the module exports no memory")
+	}
+	if memory.Min() != startPages {
+		t.Errorf("the module starts at %d pages, want %d", memory.Min(), startPages)
+	}
+	if _, err := inst.alloc.Call(ctx, memoryLimitPages*65536); err == nil {
+		t.Fatal("an allocation past the memory limit succeeded")
+	}
+	// Whatever state the trap left, a closed module fails every call.
+	if err := inst.module.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checker.Classify(ctx, "b"); err == nil {
+		t.Fatal("a closed instance answered")
+	}
+	if checker.engine.inst != nil {
+		t.Fatal("the failed instance was kept")
+	}
+	if got, err := checker.Classify(ctx, "(a"); err != nil || got.Code != CodeRegexInvalid {
+		t.Errorf("after a failed call: %+v, %v", got, err)
+	}
+}
+
+// Classify is safe for concurrent use, and concurrent callers get the
+// answers a single caller gets (run with -race by make check).
+func TestConcurrentCallers(t *testing.T) {
+	components := []string{"a+", "sonarr-4k", "(a", ".{0,50000}", "a" + strings.Repeat("*", 201), "café", `\p{L}`, "[a-z0-9._-]{1,255}"}
+	want := make([]Result, len(components))
+	for i, component := range components {
+		result, err := Classify(component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[i] = result
+	}
+	var wait sync.WaitGroup
+	errs := make(chan error, 8*len(components)*4)
+	for worker := range 8 {
+		wait.Go(func() {
+			for round := range 4 {
+				for i, component := range components {
+					got, err := Classify(component)
+					if err != nil {
+						errs <- err
+						return
+					}
+					if got != want[i] {
+						errs <- fmt.Errorf("worker %d round %d: Classify(%q) = %+v, want %+v", worker, round, component, got, want[i])
+					}
+				}
+			}
+		})
+	}
+	wait.Wait()
+	close(errs)
+	var all []error
+	for err := range errs {
+		all = append(all, err)
+	}
+	if err := errors.Join(all...); err != nil {
+		t.Error(err)
+	}
+}
+
+// The embedded module is the one wasm-build/PROVENANCE.md records, so a
+// changed module can't land without its provenance (and a rebuild check:
+// wasm-build/build.sh --check).
+func TestEmbeddedModuleMatchesProvenance(t *testing.T) {
+	provenance, err := os.ReadFile("wasm-build/PROVENANCE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile("(?m)^- annregex\\.wasm sha256: `([0-9a-f]{64})`$").FindSubmatch(provenance)
+	if match == nil {
+		t.Fatal("PROVENANCE.md records no annregex.wasm sha256")
+	}
+	sum := sha256.Sum256(moduleBytes)
+	if got := hex.EncodeToString(sum[:]); got != string(match[1]) {
+		t.Errorf("embedded annregex.wasm is %s, PROVENANCE.md records %s", got, match[1])
+	}
+}
+
+var engines = []struct {
+	name         string
+	interpretFor int
+}{{"interpreter", -1}, {"compiler", 0}}
+
+// BenchmarkStartup measures a cold start: preparing the module and its
+// first call, through the interpreter (as Classify starts) and the
+// compiler.
+func BenchmarkStartup(b *testing.B) {
+	ctx := context.Background()
+	for _, engine := range engines {
+		b.Run(engine.name, func(b *testing.B) {
+			for b.Loop() {
+				checker, err := newChecker(ctx, engine.interpretFor)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := checker.Classify(ctx, "a+"); err != nil {
+					b.Fatal(err)
+				}
+				if err := checker.Close(ctx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkClassify measures one call for typical components once started.
+func BenchmarkClassify(b *testing.B) {
+	ctx := context.Background()
+	for _, engine := range engines {
+		for _, component := range []string{"sonarr-4k", `(delugevpn|qbittorrentvpn)\d*`, "[a-z0-9._-]{1,255}"} {
+			b.Run(engine.name+"/"+component, func(b *testing.B) {
+				checker, err := newChecker(ctx, engine.interpretFor)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() { _ = checker.Close(ctx) })
+				for b.Loop() {
+					if _, err := checker.Classify(ctx, component); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

@@ -10,7 +10,7 @@ GORELEASER := $(TOOLS)/goreleaser-$(GORELEASER_VERSION)/goreleaser
 GOVULNCHECK := $(TOOLS)/govulncheck-$(GOVULNCHECK_VERSION)/govulncheck
 VERSION ?= dev
 
-.PHONY: tools catalog check format-check build snapshot extension-check release-artifacts docs-check docs-update rules-update fuzz-check vulnerability-check
+.PHONY: tools catalog check format-check build snapshot extension-check release-artifacts docs-check docs-update rules-update fuzz-check vulnerability-check annregex-wasm-check
 
 tools: $(GOLANGCI) $(GORELEASER) $(GOVULNCHECK)
 
@@ -71,6 +71,12 @@ fuzz-check:
 		package="$${spec%%:*}"; target="$${spec##*:}"; \
 		GOMAXPROCS=2 go test "./$$package" -run '^$$' -fuzz "^$$target$$" -fuzztime=10s -parallel=2 -timeout=1m; \
 	done
+
+# Opt-in: rebuilds internal/annregex/annregex.wasm in its pinned Docker image
+# and fails unless it is bit for bit the committed module. Needs Docker and
+# network access; ordinary checks verify the embedded module's recorded hash.
+annregex-wasm-check:
+	internal/annregex/wasm-build/build.sh --check
 
 build: check
 	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -X main.version=$(VERSION)' -o bin/saltbox-lint .

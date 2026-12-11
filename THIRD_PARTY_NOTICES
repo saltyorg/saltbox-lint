@@ -1,7 +1,8 @@
 THIRD-PARTY SOFTWARE NOTICES
 
-Saltbox Lint embeds third-party syntax grammars, themes, and a WebAssembly
-regular-expression engine for syntax highlighting. The release archive carries
+Saltbox Lint embeds third-party syntax grammars, themes, a WebAssembly
+regular-expression engine for syntax highlighting, and a WebAssembly build of
+Rust's regex crates for announcements patterns. The release archive carries
 the complete applicable notices and license texts at these paths:
 
 - third_party/nuri/LICENSE
@@ -9,6 +10,11 @@ the complete applicable notices and license texts at these paths:
 - third_party/nuri/THIRD-PARTY-NOTICE
   Nuri's complete dependency and embedded-resource notices, including
   Oniguruma, wazero, Go x/term and x/sys, TextMate grammars, and themes.
+- internal/annregex/wasm-build/licenses/
+  MIT license texts of regex 1.13.1, regex-syntax 0.8.11, regex-automata
+  0.4.18 (locally patched), aho-corasick 1.1.5 and memchr 2.8.3, and the
+  Rust 1.100.0 standard library notice (with dlmalloc, hashbrown and the
+  Unicode License v3), all compiled into internal/annregex/annregex.wasm.
 - highlight/assets/licenses/ansible-LICENSE
   Red Hat Ansible extension grammar license.
 - highlight/assets/licenses/jinjahtml-LICENSE
@@ -23,7 +29,9 @@ the complete applicable notices and license texts at these paths:
 Source versions, commit identifiers, hashes, and local Nuri patch descriptions
 are preserved in highlight/ASSETS.md, highlight/assets/SHA256SUMS.json,
 highlight/assets/ansible-sha256.json, and third_party/nuri/{PATCHES.md,
-provenance.lock.json,UPSTREAM-SHA256.json,FORMAT-CHANGES.json}.
+provenance.lock.json,UPSTREAM-SHA256.json,FORMAT-CHANGES.json}. The regex
+crates' versions, checksums, local patch and the module's hash are in
+internal/annregex/wasm-build/PROVENANCE.md.
 
 All distributed CLI archives and VSIXs also include a licenses/ directory with
 complete license/notice texts for vendored Go modules, the Go runtime, Nuri,

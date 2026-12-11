@@ -96,6 +96,19 @@ examples and minimized regressions, never transient fuzz caches or consumer
 source dumps. Successful bounded campaigns supplement the required quality gate
 and CI; they do not prove the absence of defects.
 
+## Announcements regex module
+
+`internal/annregex` embeds `annregex.wasm`, sb's regex component check built
+from Rust's regex crates, and runs it with wazero. `go test` requires the
+module's SHA-256 to match
+[its provenance record](../internal/annregex/wasm-build/PROVENANCE.md) and its
+answers to match the committed test vectors. `make annregex-wasm-check` is an
+opt-in rebuild in the pinned Docker image; it needs Docker and network access
+and fails unless the rebuilt module is bit for bit the committed one. After a
+deliberate change, rebuild with `internal/annregex/wasm-build/build.sh`, update
+the provenance record, and run `internal/annregex/wasm-build/native-check.sh`,
+which needs the pinned Rust toolchain through rustup.
+
 ## Documentation maintenance
 
 Run `make rules-update` after changing rule metadata. It writes only the
