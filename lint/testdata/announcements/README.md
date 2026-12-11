@@ -2,7 +2,7 @@
 
 Byte-exact copies of Saltbox's announcements contract version 1 (GPL-3.0,
 saltyorg/Saltbox branch `feat/role-metadata` at
-110709331304dd7da3d72e05d568a19898f530a2):
+b9d6d50305cb6b6b9055822e1862e2dc693580c3):
 
 - `announcements.v1.schema.json` is `schema/announcements.v1.schema.json`;
 - `cases/*.yml` are the conformance corpus,
@@ -10,7 +10,7 @@ saltyorg/Saltbox branch `feat/role-metadata` at
 
 `SHA256SUMS` records their sha256, and a test checks it. The semantics page
 the corpus belongs to, `schema/announcements.v1.md`, had sha256
-25061322d3c020adff087ddcca7c5f22d4172203724f36c03c8718785560967a at that
+808eea01e727eb8d112323a78fc7141e05068d2ea8a7d7c5fdfff6f815ebeaea at that
 commit; it is not copied. A published contract version is frozen: a change
 upstream is a new version with its own files, which get their own copy here.
 
