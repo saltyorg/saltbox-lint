@@ -10,6 +10,11 @@ import (
 // roleNamePattern is a role's name as role metadata schema 1 names roles.
 var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// variableNamePattern is a variable's name as localhost.yml writes the key
+// (sb's D37): an ASCII letter or _, then ASCII letters, digits, _ and -;
+// announcementMaxName bounds its length in bytes.
+var variableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
 // patternComponent is what a pattern component is (the spec's "Patterns"):
 // plain, joined to the path as it is, or a regex; code and reason say why a
 // regex doesn't compile (ANN-C030 to ANN-C032).
@@ -244,7 +249,7 @@ func (d *conditionsDecoder) decodeCondition(n, node *Node, place string, depth i
 	here := place + "." + kind
 	c := &announcementCondition{kind: kind, place: here, key: key, value: value}
 	switch kind {
-	case "folder", "file", "folder_match", "file_match", "role":
+	case "folder", "file", "folder_match", "file_match", "role", "variable":
 		if value == nil || d.f.null(value) {
 			d.problem(announcementEmpty, here, "is empty", d.at(value, key))
 			return c, false, 0
@@ -262,6 +267,14 @@ func (d *conditionsDecoder) decodeCondition(n, node *Node, place string, depth i
 			ok = false
 		}
 		c.role = text
+		return c, ok, 0
+	case "variable":
+		// A variable names no role: a name no role knows isn't reported.
+		text, ok := d.string(value, here)
+		if ok && (len(text) > announcementMaxName || !variableNamePattern.MatchString(text)) {
+			d.problem(announcementVariableName, here, fmt.Sprintf("`%s` isn't a variable name: an ASCII letter or `_`, then letters, digits, `_` and `-`, at most %d bytes", announcementShown(text), announcementMaxName), value)
+			ok = false
+		}
 		return c, ok, 0
 	case "any", "all":
 		if value == nil || d.f.null(value) {

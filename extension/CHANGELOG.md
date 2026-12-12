@@ -28,6 +28,10 @@
     64 KiB or nests too deep is reported as sb reports it. A `folder_match`
     or `file_match` whose components are all plain is reported, and
     `check --fix` renames it to `folder` or `file`.
+  - A `variable` condition names a variable `localhost.yml` may set. A value
+    that isn't a variable name (an ASCII letter or `_`, then letters, digits,
+    `_` and `-`, at most 255 bytes) is `ANN-C060`; a name no role knows
+    isn't reported.
   - `announcements-role` reports a role named by a condition of Saltbox's or
     Sandbox's own file that has no valid schema 1 metadata, looked up as that
     repository's Ansible finds roles (Sandbox through `--saltbox-root` or

@@ -106,8 +106,8 @@ func TestAnnouncementFixturesMatchTheirChecksums(t *testing.T) {
 			t.Errorf("%s is not in SHA256SUMS", relative)
 		}
 	}
-	if len(listed) != 61 {
-		t.Errorf("SHA256SUMS lists %d files, want the schema and 60 cases", len(listed))
+	if len(listed) != 64 {
+		t.Errorf("SHA256SUMS lists %d files, want the schema and 63 cases", len(listed))
 	}
 }
 
@@ -298,7 +298,7 @@ var announcementSchemaCodes = map[string]bool{
 	"ANN-E001": true, "ANN-E002": true, "ANN-E004": true, "ANN-E010": true, "ANN-E030": true,
 	"ANN-C001": true, "ANN-C002": true, "ANN-C003": true, "ANN-C004": true, "ANN-C005": true, "ANN-C006": true,
 	"ANN-C010": true, "ANN-C020": true, "ANN-C021": true, "ANN-C022": true, "ANN-C023": true, "ANN-C024": true,
-	"ANN-C025": true, "ANN-C026": true, "ANN-C027": true,
+	"ANN-C025": true, "ANN-C026": true, "ANN-C027": true, "ANN-C060": true,
 }
 
 // announcementJSON is a file's data as PyYAML's SafeLoader constructs it, merge

@@ -69,6 +69,8 @@ func TestAnnouncementEntriesValid(t *testing.T) {
 		"plain text":        "announcements:\n  - date: 2027-01-10\n    title: Example\n    message: >\n      Text.\n",
 		"placeholder alone": announcementEntryText("    conditions:\n      - folder: \"{appdata}\"\n      - file: \"{role:x}/{Appdata}/a{2,3}/{}\"\n"),
 		"depth four":        announcementEntryText("    conditions:\n      - not: {any: [{all: [{folder: \"/x\"}]}]}\n"),
+		// A variable name; a name no role knows isn't reported.
+		"variables": announcementEntryText("    conditions:\n      - variable: whisparr_paths_location\n      - variable: \"sonarr-4k_paths_location\"\n      - variable: _x9\n      - variable: \"" + strings.Repeat("a", 255) + "\"\n      - any: [{variable: \"nobody_paths_location\"}, {not: {variable: \"Plex_Name\"}}]\n      - not: {any: [{all: [{variable: \"x\"}]}]}\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, d := range announcementFindings(t, text) {
@@ -148,7 +150,7 @@ func TestAnnouncementConditionsInvalid(t *testing.T) {
 		{"not a mapping", `["/x"]`, []announcementExpectation{{announcementNotAMapping, "conditions[0]: must be a mapping with one kind, not a scalar", `"/x"`}}},
 		{"no kind", `[{}]`, []announcementExpectation{{announcementKindCount, "conditions[0]: has no kind; a condition has exactly one", "{}"}}},
 		{"two kinds", `[{folder: "/x", file: "/y"}]`, []announcementExpectation{{announcementKindCount, "conditions[0]: has 2 kinds (folder, file); a condition has exactly one", `{folder: "/x", file: "/y"}`}}},
-		{"unknown kind", `[{folders: "/x"}]`, []announcementExpectation{{announcementUnknownKind, "conditions[0]: unknown kind `folders`; the kinds are folder, file, folder_match, file_match, role, any, all and not", "folders"}}},
+		{"unknown kind", `[{folders: "/x"}]`, []announcementExpectation{{announcementUnknownKind, "conditions[0]: unknown kind `folders`; the kinds are folder, file, folder_match, file_match, role, variable, any, all and not", "folders"}}},
 		{"empty any", `[{any: []}]`, []announcementExpectation{{announcementEmpty, "conditions[0].any: is empty", "[]"}}},
 		{"null all", `[{all: }]`, []announcementExpectation{{announcementEmpty, "conditions[0].all: is empty", "all"}}},
 		{"null not", `[{not: ~}]`, []announcementExpectation{{announcementEmpty, "conditions[0].not: is empty", "~"}}},
@@ -177,6 +179,22 @@ func TestAnnouncementConditionsInvalid(t *testing.T) {
 		{"value too long", `[{folder: "/` + strings.Repeat("a/", 2048) + `"}]`, []announcementExpectation{{announcementValueTooLong, "conditions[0].folder: the value is longer than 4096 bytes", `"/` + strings.Repeat("a/", 2048) + `"`}}},
 		{"component too long", `[{folder: "/` + long + `"}]`, []announcementExpectation{{announcementComponentTooLong, "has a component longer than 255 bytes", `"/` + long + `"`}}},
 		{"regex", `[{folder_match: "/srv/("}]`, []announcementExpectation{{"ANN-C030", "conditions[0].folder_match: `/srv/(` component `(` doesn't compile: unclosed group", `"/srv/("`}}},
+		// A variable value is a nonempty string (ANN-C005, ANN-C010) before
+		// it is a variable name (ANN-C060), at any depth.
+		{"variable bool", `[{variable: yes}]`, []announcementExpectation{{announcementNotAString, "conditions[0].variable: `yes` must be a string", "yes"}}},
+		{"variable list", `[{variable: [a]}]`, []announcementExpectation{{announcementNotAString, "conditions[0].variable: must be a string, not a sequence", "[a]"}}},
+		{"variable empty", `[{variable: ""}]`, []announcementExpectation{{announcementEmpty, "conditions[0].variable: is empty", `""`}}},
+		{"variable null", `[{variable: }]`, []announcementExpectation{{announcementEmpty, "conditions[0].variable: is empty", "variable"}}},
+		{"variable tilde", `[{variable: ~}]`, []announcementExpectation{{announcementEmpty, "conditions[0].variable: is empty", "~"}}},
+		{"variable digit first", `[{variable: "1abc"}]`, []announcementExpectation{{announcementVariableName, "conditions[0].variable: `1abc` isn't a variable name: an ASCII letter or `_`, then letters, digits, `_` and `-`, at most 255 bytes", `"1abc"`}}},
+		{"variable space", `[{variable: "a b"}]`, []announcementExpectation{{announcementVariableName, "`a b` isn't a variable name", `"a b"`}}},
+		{"variable dot", `[{variable: "a.b"}]`, []announcementExpectation{{announcementVariableName, "`a.b` isn't a variable name", `"a.b"`}}},
+		{"variable hyphen first", `[{variable: "-a"}]`, []announcementExpectation{{announcementVariableName, "`-a` isn't a variable name", `"-a"`}}},
+		{"variable non-ASCII", `[{variable: "été"}]`, []announcementExpectation{{announcementVariableName, "`été` isn't a variable name", `"été"`}}},
+		{"variable braces", `[{variable: "a{b}"}]`, []announcementExpectation{{announcementVariableName, "`a{b}` isn't a variable name", `"a{b}"`}}},
+		{"variable 256 bytes", `[{variable: "` + long + `"}]`, []announcementExpectation{{announcementVariableName, "`" + long + "` isn't a variable name", `"` + long + `"`}}},
+		{"variable nested", `[{any: [{folder: "/srv"}, {not: {variable: "a/b"}}]}]`, []announcementExpectation{{announcementVariableName, "conditions[0].any[1].not.variable: `a/b` isn't a variable name", `"a/b"`}}},
+		{"variable too deep", `[{not: {not: {not: {not: {variable: "x"}}}}}]`, []announcementExpectation{{announcementTooDeep, "conditions[0].not.not.not.not: nested deeper than 4", `{variable: "x"}`}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := announcementEntryText("    conditions: " + tc.conditions + "\n")
@@ -222,6 +240,15 @@ func TestAnnouncementConditionsReportEveryValue(t *testing.T) {
 		announcementExpectation{announcementNotAbsolute, "conditions[33].folder:", `"x"`})
 	nots := strings.Repeat("{not: {folder: \"/x\"}}, ", 16)
 	assertAnnouncementProblems(t, announcementEntryText("    conditions: ["+nots+"]\n"), announcementsConditionsRule)
+	// A variable counts as one condition, like every other kind.
+	variables := strings.Repeat("{not: {variable: \"x\"}}, ", 16)
+	assertAnnouncementProblems(t, announcementEntryText("    conditions: ["+variables+"]\n"), announcementsConditionsRule)
+	assertAnnouncementProblems(t, announcementEntryText("    conditions: ["+variables+"{variable: \"x\"}]\n"), announcementsConditionsRule,
+		announcementExpectation{announcementTooMany, "conditions: has 33 conditions; at most 32", "[" + variables + "{variable: \"x\"}]"})
+	// A variable with a problem is reported among the others, and the count
+	// waits for it.
+	assertAnnouncementProblems(t, announcementEntryText("    conditions: ["+variables+"{variable: \"x.y\"}]\n"), announcementsConditionsRule,
+		announcementExpectation{announcementVariableName, "conditions[16].variable:", `"x.y"`})
 	two := announcementEntryText("    conditions: [{folder: \"x\"}]\n") + "  - date: \"2027-01-11\"\n    title: \"Other\"\n    message: \"Text.\"\n    conditions: [{file: \"y\"}]\n"
 	assertAnnouncementProblems(t, two, announcementsConditionsRule,
 		announcementExpectation{announcementNotAbsolute, `entry 1 (2027-01-10, "Example"): conditions[0].folder:`, `"x"`},

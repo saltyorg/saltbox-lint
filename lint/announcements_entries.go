@@ -40,12 +40,13 @@ const (
 	announcementValueTooLong        = "ANN-C026"
 	announcementComponentTooLong    = "ANN-C027"
 	announcementLiteralPattern      = "ANN-C040"
+	announcementVariableName        = "ANN-C060"
 
 	announcementMaxDepth      = 4
 	announcementMaxConditions = 32
 	announcementMaxPath       = 4096
 	announcementMaxName       = 255
-	announcementKinds         = "folder, file, folder_match, file_match, role, any, all and not"
+	announcementKinds         = "folder, file, folder_match, file_match, role, variable, any, all and not"
 )
 
 var announcementEntryHints = map[string]string{
@@ -61,7 +62,7 @@ var announcementEntryHints = map[string]string{
 	announcementNotAMapping:         "Write each condition as a mapping with exactly one kind: - folder: \"/srv/x\".",
 	announcementKindCount:           "Give each condition exactly one kind; combine several with any or all.",
 	announcementUnknownKind:         "Use one of the kinds " + announcementKinds + ".",
-	announcementEmpty:               "Give the condition a value: a quoted path, pattern or role name, or at least one condition under any, all or not.",
+	announcementEmpty:               "Give the condition a value: a quoted path, pattern, role name or variable name, or at least one condition under any, all or not.",
 	announcementTooDeep:             "Nest any, all and not at most four conditions deep.",
 	announcementTooMany:             "Use at most 32 conditions in an entry, counting any, all and not with their members.",
 	announcementNotAString:          "Write the value as a string in double quotes, so YAML 1.1 and 1.2 readers read it alike.",
@@ -77,6 +78,7 @@ var announcementEntryHints = map[string]string{
 	"ANN-C031":                      "Simplify the regex component so it compiles within 64 KiB, for example with fewer or smaller repetitions.",
 	"ANN-C032":                      "Nest the regex component's groups, classes and repetitions less deeply.",
 	announcementLiteralPattern:      "Use folder for a folder_match, or file for a file_match, whose components have no metacharacters.",
+	announcementVariableName:        "Name the variable as localhost.yml writes its key: an ASCII letter or _, then letters, digits, _ and -, at most 255 bytes.",
 }
 
 // announcementShown is text as a problem line shows it: control characters
