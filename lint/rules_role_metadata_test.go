@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -304,6 +305,8 @@ func TestRoleMetadataOldNamesAcrossRoles(t *testing.T) {
 	const (
 		sonarrPath = "roles/sonarr/meta/saltbox_role.yml"
 		radarrPath = "roles/radarr/meta/saltbox_role.yml"
+		lidarrPath = "roles/lidarr/meta/saltbox_role.yml"
+		lidarr     = "schema: 1\ninstances:\n  multi: [\"lidarr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
 		sonarr     = "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
 		radarr     = "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
 	)
@@ -328,6 +331,13 @@ func TestRoleMetadataOldNamesAcrossRoles(t *testing.T) {
 		}},
 		{"another role's renamed_from key", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_api_key"), radarrPath: radarr + renames("radarr_role_api_key", "radarr_api_key"), "roles/radarr/defaults/main.yml": "radarr_role_api_key: x\n"}, []finding{
 			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_api_key`, which is a key of role `radarr`'s `renamed_from`", "\"radarr_role_api_key\"", radarrPath},
+		}},
+		// Each other role reports once per kind, in role order.
+		{"owned by one role, listed by two", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_paths_location"), radarrPath: radarr, lidarrPath: lidarr + renames("lidarr_role_paths_folder", "radarr_role_paths_location")}, []finding{
+			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
+			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which role `sonarr`'s `renamed_from.sonarr_role_paths_folder` lists too", "\"radarr_role_paths_location\"", sonarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `lidarr`'s `renamed_from.lidarr_role_paths_folder` lists too", "\"radarr_role_paths_location\"", lidarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -390,5 +400,62 @@ func TestRoleMetadataOldNamesReadable(t *testing.T) {
 	}
 	if !roleMetadataReadable(p, catalog.lookup("shared")) {
 		t.Error("a file sb reads is unreadable")
+	}
+}
+
+// A role's old names are looked up in the catalog's indexes, so checking
+// one role costs the same however many roles the project has. Comparing
+// each old name with every role made 2000 roles of ten old names each take
+// over a minute.
+func TestRoleMetadataOldNamesScale(t *testing.T) {
+	catalog := func(roles int, shared string) *roleCatalog {
+		metas := make([]*roleMeta, 0, roles)
+		for i := range roles {
+			role := fmt.Sprintf("role%04d", i)
+			var b strings.Builder
+			fmt.Fprintf(&b, "schema: 1\ninstances:\n  multi: [%q]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nrenamed_from:\n  %s_role_paths_folder:\n", role, role)
+			for j := range 10 {
+				old := fmt.Sprintf("%s_old%d", role, j)
+				if i == roles-1 && j == 9 && shared != "" {
+					old = shared
+				}
+				fmt.Fprintf(&b, "    - {name: %q}\n", old)
+			}
+			source, _ := Parse("roles/"+role+"/meta/saltbox_role.yml", []byte(b.String()))
+			m := parseRoleMeta(source)
+			if m == nil || m.version != 1 || len(m.renamed) != 10 {
+				t.Fatalf("generated metadata for %s didn't parse: %+v", role, m)
+			}
+			metas = append(metas, m)
+		}
+		return newRoleCatalog(metas)
+	}
+	report := func(n *Node, message, expected string) Diagnostic {
+		return Diagnostic{Span: n.Span, Message: message, Expected: expected}
+	}
+	allocations := func(c *roleCatalog) float64 {
+		m := c.live[len(c.live)/2]
+		return testing.AllocsPerRun(10, func() {
+			if ds := metadataOldNamesAcrossRoles(c, m, report); len(ds) != 0 {
+				t.Fatalf("unexpected %+v", ds)
+			}
+		})
+	}
+	small, large := allocations(catalog(20, "")), allocations(catalog(2000, ""))
+	if large > small {
+		t.Fatalf("checking one role allocated %.0f times among 2000 roles, %.0f among 20", large, small)
+	}
+	// The indexes still find a name two roles far apart share.
+	c := catalog(2000, "role0000_old0")
+	for _, tc := range []struct {
+		m    *roleMeta
+		want string
+	}{
+		{c.live[0], "`renamed_from.role0000_role_paths_folder` lists `role0000_old0`, which role `role1999`'s `renamed_from.role1999_role_paths_folder` lists too"},
+		{c.live[1999], "`renamed_from.role1999_role_paths_folder` lists `role0000_old0`, which role `role0000`'s `renamed_from.role0000_role_paths_folder` lists too"},
+	} {
+		if ds := metadataOldNamesAcrossRoles(c, tc.m, report); len(ds) != 1 || ds[0].Message != tc.want {
+			t.Errorf("%s: got %+v, want %q", tc.m.role, ds, tc.want)
+		}
 	}
 }

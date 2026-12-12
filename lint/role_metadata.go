@@ -150,10 +150,20 @@ type roleCatalog struct {
 	// live is every live role the project resolves, each once: the
 	// project's roles, then Saltbox's that the project doesn't shadow.
 	live []*roleMeta
+	// order is each live role's place in live. renamedKeys indexes the
+	// live roles' renamed_from keys by name, in live order like owned.
+	order       map[*roleMeta]int
+	renamedKeys map[string][]renamedKey
+}
+
+// renamedKey is a renamed_from key of a live role.
+type renamedKey struct {
+	meta *roleMeta
+	node *Node
 }
 
 func newRoleCatalog(metas []*roleMeta) *roleCatalog {
-	c := &roleCatalog{local: map[string]*roleMeta{}, localRetired: map[string]*roleMeta{}, external: map[string]*roleMeta{}, externalRetired: map[string]*roleMeta{}, owned: map[string][]ownedKey{}}
+	c := &roleCatalog{local: map[string]*roleMeta{}, localRetired: map[string]*roleMeta{}, external: map[string]*roleMeta{}, externalRetired: map[string]*roleMeta{}, owned: map[string][]ownedKey{}, order: map[*roleMeta]int{}, renamedKeys: map[string][]renamedKey{}}
 	// roles/ is read before resources/roles/, so sort the paths with that
 	// order before taking the first file per role.
 	slices.SortFunc(metas, func(a, b *roleMeta) int { return compareMetadataPaths(a.source.Path, b.source.Path) })
@@ -176,9 +186,20 @@ func newRoleCatalog(metas []*roleMeta) *roleCatalog {
 			if live[role].external && c.local[role] != nil {
 				continue
 			}
+			c.order[live[role]] = len(c.live)
 			c.live = append(c.live, live[role])
 			for _, key := range live[role].ownedKeys() {
 				c.owned[key.name] = append(c.owned[key.name], key)
+			}
+			if live[role].version != 1 {
+				continue
+			}
+			for _, name := range live[role].renamed {
+				keys := c.renamedKeys[name.key]
+				// A key holds several old names; index it once per role.
+				if len(keys) == 0 || keys[len(keys)-1].meta != live[role] {
+					c.renamedKeys[name.key] = append(keys, renamedKey{meta: live[role], node: name.keyNode})
+				}
 			}
 		}
 	}

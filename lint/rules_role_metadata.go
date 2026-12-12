@@ -523,41 +523,72 @@ func metadataOldNamesAcrossRoles(catalog *roleCatalog, m *roleMeta, report func(
 		}
 		return d
 	}
+	// use is what one other role does with an old name.
+	type use struct {
+		owned  []ownedKey
+		key    *Node
+		listed *ownedKey
+	}
+	own := m.ownedKeys()
 	for _, name := range m.renamed {
 		at := "renamed_from." + name.key
 		// An old name that is also a key of this renamed_from is
 		// metadataOldNames' case.
-		for _, key := range m.ownedKeys() {
+		for _, key := range own {
 			if !key.old && key.name == name.old && !slices.ContainsFunc(m.renamed, func(r renamedName) bool { return r.key == name.old }) {
 				ds = append(ds, report(name.node, fmt.Sprintf("`%s` lists `%s`, which this role's metadata owns", at, name.old), current))
 			}
 		}
-		for _, other := range catalog.live {
-			if other.role == m.role || other.version != 1 {
+		// The catalog indexes every live role's owned names, old names and
+		// renamed_from keys, so an old name costs two lookups however many
+		// roles the project has.
+		var others []*roleMeta
+		var uses map[*roleMeta]*use
+		find := func(other *roleMeta) *use {
+			if uses == nil {
+				uses = map[*roleMeta]*use{}
+			}
+			u := uses[other]
+			if u == nil {
+				u = &use{}
+				uses[other] = u
+				others = append(others, other)
+			}
+			return u
+		}
+		for _, key := range catalog.owned[name.old] {
+			if key.meta.role == m.role {
 				continue
 			}
+			u := find(key.meta)
+			if !key.old {
+				u.owned = append(u.owned, key)
+			} else if u.listed == nil {
+				u.listed = &key
+			}
+		}
+		for _, key := range catalog.renamedKeys[name.old] {
+			if key.meta.role != m.role {
+				if u := find(key.meta); u.key == nil {
+					u.key = key.node
+				}
+			}
+		}
+		slices.SortFunc(others, func(a, b *roleMeta) int { return catalog.order[a] - catalog.order[b] })
+		for _, other := range others {
+			u := uses[other]
 			who := fmt.Sprintf("role `%s`", other.role)
 			if other.external {
 				who = "Saltbox's " + who
 			}
-			owned := false
-			for _, key := range other.ownedKeys() {
-				if !key.old && key.name == name.old {
-					owned = true
-					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's metadata owns", at, name.old, who), current), other, key.node, "the metadata owns it here"))
-				}
+			for _, key := range u.owned {
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's metadata owns", at, name.old, who), current), other, key.node, "the metadata owns it here"))
 			}
-			for _, theirs := range other.renamed {
-				if !owned && theirs.key == name.old {
-					owned = true
-					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is a key of %s's `renamed_from`", at, name.old, who), current), other, theirs.keyNode, "renamed_from keeps the variable here"))
-				}
+			if len(u.owned) == 0 && u.key != nil {
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is a key of %s's `renamed_from`", at, name.old, who), current), other, u.key, "renamed_from keeps the variable here"))
 			}
-			for _, theirs := range other.renamed {
-				if theirs.old == name.old {
-					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's `renamed_from.%s` lists too", at, name.old, who, theirs.key), "An old name stands for one variable of one role: list it in only one role's renamed_from."), other, theirs.node, "renamed_from lists the old name here too"))
-					break
-				}
+			if u.listed != nil {
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's `renamed_from.%s` lists too", at, name.old, who, u.listed.replacement), "An old name stands for one variable of one role: list it in only one role's renamed_from."), other, u.listed.node, "renamed_from lists the old name here too"))
 			}
 		}
 	}
