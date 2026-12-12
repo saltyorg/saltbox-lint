@@ -106,8 +106,8 @@ func TestAnnouncementFixturesMatchTheirChecksums(t *testing.T) {
 			t.Errorf("%s is not in SHA256SUMS", relative)
 		}
 	}
-	if len(listed) != 59 {
-		t.Errorf("SHA256SUMS lists %d files, want the schema and 58 cases", len(listed))
+	if len(listed) != 61 {
+		t.Errorf("SHA256SUMS lists %d files, want the schema and 60 cases", len(listed))
 	}
 }
 

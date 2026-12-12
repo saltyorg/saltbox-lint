@@ -2,7 +2,7 @@
 
 Byte-exact copies of Saltbox's announcements contract version 1 (GPL-3.0,
 saltyorg/Saltbox branch `feat/role-metadata` at
-b9d6d50305cb6b6b9055822e1862e2dc693580c3):
+79729130a3e351b8466feff38f6045476e5bd65e):
 
 - `announcements.v1.schema.json` is `schema/announcements.v1.schema.json`;
 - `cases/*.yml` are the conformance corpus,
@@ -10,7 +10,7 @@ b9d6d50305cb6b6b9055822e1862e2dc693580c3):
 
 `SHA256SUMS` records their sha256, and a test checks it. The semantics page
 the corpus belongs to, `schema/announcements.v1.md`, had sha256
-808eea01e727eb8d112323a78fc7141e05068d2ea8a7d7c5fdfff6f815ebeaea at that
+5cdd297ac84a918da5c0c041228554c31d1dbabbf7c290c17b9289c86437852e at that
 commit; it is not copied. A published contract version is frozen: a change
 upstream is a new version with its own files, which get their own copy here.
 
@@ -24,11 +24,12 @@ message Markdown (ANN-E020, ANN-E021) are read by sb's own code, compiled to
 WebAssembly in `internal/annregex`. Whether `migration.tag` names a release
 (ANN-E031) needs sb's tags cache, and no case expects it.
 
-The contract's YAML rules are its own, sb's, frozen at version 1, with YAML
-1.1 typing. The maintainer decided this on 2026-12-12, and a wording patch
-to the contract's "Reading the file" section is to follow. Where this README
-mentions Ansible's YAML loader, that is background: what it agrees with,
-and where it differs.
+The contract states its YAML rules as sb's own, fixed for version 1
+("Reading the file"): one document that libyaml 0.2.5 parses, no collection
+as a mapping key, no duplicate keys, the listed tags, sb's four reader
+limits, and YAML 1.1 typing. They were drawn from what ansible-core
+2.22.0's loader accepts. Where this README mentions Ansible's YAML loader,
+that is background: what it agrees with, and where it differs.
 
 ## Aliases
 
@@ -58,8 +59,11 @@ An alias inside its own anchor's collection, at any depth (`x: &a [*a]`,
 `x: &a [&b [*a]]`), is ANN-F001, "syntax error: an alias inside its own
 anchor", at the alias's `*`, wherever it is: a value, a field, a condition,
 a merge key's value or list, an `!!omap` or `!!pairs` item, or a key sb
-never reads. Only the first is reported, as the file's one problem. This
-is sb's decision D35 (the maintainer, 2026-12-12): saphyr records an anchor
+never reads. Only the first is reported, as the file's one problem. The
+contract states it as sb's fourth reader limit, and the cases
+invalid-limit-self-alias (`loop: &loop [*loop]` in a key sb ignores) and
+invalid-limit-self-alias-key (`loop: &loop {? *loop : "x"}`) expect
+ANN-F001. This is sb's decision D35 (the maintainer, 2026-12-12): saphyr records an anchor
 when its collection ends, so such an alias reads as a bad value, and
 Ansible's loader builds a structure that holds itself or, as an `!!omap`
 or `!!pairs` item or in a merge key's list, refuses it. sb refuses it after
@@ -112,8 +116,8 @@ Some cases that loader refuses go unreported (known differences):
 
 sb's D35 commit is sb-rust 7d1868c9 ("fix(ops): refuse an alias inside
 its own anchor in announcements files"), published on origin/main. These
-files were compared with a build of it. The conformance cases for D35 come
-with the contract's next Saltbox commit.
+files were compared with a build of it. The contract added the rule and
+its two cases in Saltbox d46a4f8a.
 
 An alias has no tag or anchor of its own. `message: !!str *a`, `!foo *a`,
 `&b *a`, and a property on the line before the alias, in block or flow
