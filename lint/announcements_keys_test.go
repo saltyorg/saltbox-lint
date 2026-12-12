@@ -31,6 +31,30 @@ func TestAnnouncementsCollectionKeys(t *testing.T) {
 			t.Errorf("%q: %+v, want no problem", text, ds)
 		}
 	}
+	// sb's first pass refuses such a key in the first document before it
+	// reaches a second document or content past the end marker.
+	for _, text := range []string{
+		"x: &b {? *b : v}\nannouncements: []\n---\ny: 1\n",
+		"l: &b [1]\nx: {*b : v}\nannouncements: []\n---\ny: 1\n",
+		"l: &b [1]\nx: {*b : v}\nannouncements: []\n---\n",
+		"x: &b\n  *b : v\nannouncements: []\n---\ny: 1\n",
+		"x: &b {? *b : v}\nannouncements: []\n...\ny: 1\n",
+	} {
+		d := assertAnnouncement(t, text, announcementYAMLSyntax, yamlCollectionKeyMessage+" [ANN-F001]", "*")
+		if want := strings.Index(text, "*b"); d.Span.Start != want || d.Expected != yamlCollectionKeyHint {
+			t.Errorf("%q: at %d with hint %q, want %d", text, d.Span.Start, d.Expected, want)
+		}
+	}
+	// The marker comes first when the key is past it, and refusals sb's
+	// first pass leaves for later don't precede it.
+	for _, text := range []string{
+		"announcements: []\n---\nl: &b [1]\nx: {*b : v}\n",
+		"s: &b a\nx: {*b : v}\nannouncements: []\n---\ny: 1\n",
+		"x: &b [*b]\nannouncements: []\n---\ny: 1\n",
+		"x: !foo 1\nannouncements: []\n---\ny: 1\n",
+	} {
+		assertAnnouncement(t, text, announcementYAMLSyntax, "syntax error: a second document", "---")
+	}
 	// sb reports whichever comes first. The linter finds nesting past the
 	// limits in the text before it parses, so the nesting wins even after
 	// such a key: a known difference (the fixtures' README).

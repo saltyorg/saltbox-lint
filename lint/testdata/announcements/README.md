@@ -67,7 +67,8 @@ isn't a mapping.
 As a mapping key such an alias is a collection key: ANN-F001, "a mapping
 key must be a scalar, not a collection", at the alias, in document order
 with the first pass's other refusals (`x: &k {? *k : v}`; `x: &k` then
-`  *k : v`). Ansible's loader refuses it too ("found unhashable key").
+`  *k : v`), so also before a second document or content after the `...`
+that follows it. Ansible's loader refuses it too ("found unhashable key").
 
 sb's build for D35 isn't committed yet: these files were compared with a
 build of sb-rust's working tree of 2026-12-12, which names no commit
