@@ -1,0 +1,17 @@
+---
+example_name: example
+
+################################
+# Paths
+################################
+
+example_role_paths_folder: "{{ example_name }}"
+example_role_paths_config_location: &location "{{ lookup('role_var', '_paths_location', role='example') }}/config"
+# An alias carries the anchored own-location call into the location, into
+# an instance folder, and through a second anchor into the instance location.
+example_role_paths_location: *location
+example_paths_folder:
+  - *location
+example_role_paths_wrapped: &wrapped
+  - *location
+example_paths_location: *wrapped

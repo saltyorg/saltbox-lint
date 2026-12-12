@@ -49,8 +49,10 @@
 - `paths-role-var` allows a role's own per-instance location in its defaults'
   Paths section, written as
   `lookup('role_var', '_paths_location', role='<role>')`, so derived paths
-  follow a moved instance. Every other `role_var` call there is still
-  reported.
+  follow a moved instance. The role's own location and folder keys can't
+  use it, since `role_var` resolves the location through them, either
+  directly or through an alias to an anchored value that holds it; the
+  alias is reported. Every other `role_var` call there is still reported.
 - `explain` and `scaffold` stop when the command is cancelled.
 - Human output shows a 2,000-byte window of a long source line in each
   excerpt instead of the whole line.

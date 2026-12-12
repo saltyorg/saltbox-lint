@@ -2,9 +2,11 @@ package lint
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 )
 
@@ -246,13 +248,43 @@ func checkDefaultsSections(_ *Project, source *Source) []Diagnostic {
 	return diagnostics
 }
 
-func checkPathsRoleVar(_ *Project, source *Source) []Diagnostic {
+func checkPathsRoleVar(p *Project, source *Source) []Diagnostic {
+	ctx := context.Background()
+	if p != nil && p.analysis != nil {
+		ctx = p.analysis.context()
+	}
 	lines := sourceLines(source.Data)
 	banners := sectionBanners(source, lines)
-	if !slices.ContainsFunc(banners, func(banner sectionBanner) bool { return banner.Name == "Paths" }) {
+	if !slices.ContainsFunc(banners, func(banner sectionBanner) bool { return banner.Name == "Paths" }) || ctx.Err() != nil {
 		return nil
 	}
 	reads := sourceRoleReferences(source)
+	isRoleVar := func(read RoleReference) bool {
+		return (read.LookupKind == "role_var" || strings.HasSuffix(read.LookupKind, ".role_var")) && !slices.Contains(read.Reasons, "local-callee-binding")
+	}
+	// role_var resolves the role's own location through the instance's
+	// <role>_paths_location, then <role>_role_paths_location, so those keys
+	// and the folders the location derives from can't read it.
+	r := source.Role
+	selfKeys := []string{r + "_role_paths_location", r + "_role_paths_folder", r + "_paths_location", r + "_paths_folder"}
+	selfHint := func(holder string) string {
+		return fmt.Sprintf("Derive %s from direct role-default references: role_var resolves the role's own location through %s_paths_location, then %s_role_paths_location, which the folder and location define, so here the lookup would refer to itself.", holder, r, r)
+	}
+	var own []RoleReference
+	for _, read := range reads {
+		if isRoleVar(read) && ownPathsLocation(read, r) {
+			own = append(own, read)
+		}
+	}
+	// One pass resolves every alias and finds the anchored values that bring
+	// an own-location call along.
+	var reach *aliasReach
+	if len(own) > 0 {
+		var err error
+		if reach, err = newAliasReach(ctx, source, own); err != nil {
+			return nil
+		}
+	}
 	var diagnostics []Diagnostic
 	for index, banner := range banners {
 		if banner.Name != "Paths" {
@@ -267,17 +299,53 @@ func checkPathsRoleVar(_ *Project, source *Source) []Diagnostic {
 				end = boundary.Start
 			}
 		}
+		section := RelatedLocation{Path: source.Path, Span: banner.Title.Span, Message: "Paths section starts here"}
 		for _, read := range reads {
 			span := Span(read.Location.Span)
-			if span.Start < start || span.Start >= end || (read.LookupKind != "role_var" && !strings.HasSuffix(read.LookupKind, ".role_var")) || slices.Contains(read.Reasons, "local-callee-binding") || ownPathsLocation(read, source.Role) {
+			if span.Start < start || span.Start >= end || !isRoleVar(read) {
 				continue
+			}
+			expected := fmt.Sprintf("Use direct role-default references in Paths so the path set derives from the instance name; the one lookup allowed is the role's own per-instance location, lookup('role_var', '_paths_location', role='%s'). Resolve other role_var reads at consumers outside this section; no automatic rewrite is safe.", cmp.Or(r, "<role>"))
+			if ownPathsLocation(read, r) {
+				holder := pathsValueHolder(source, span.Start)
+				if !slices.Contains(selfKeys, holder) {
+					continue
+				}
+				expected = selfHint(holder)
 			}
 			diagnostics = append(diagnostics, Diagnostic{
 				Path: source.Path, RuleID: "paths-role-var", Severity: "error", Span: span,
 				Message:  "role_var lookup appears in the defaults Paths section",
-				Expected: fmt.Sprintf("Use direct role-default references in Paths so the path set derives from the instance name; the one lookup allowed is the role's own per-instance location, lookup('role_var', '_paths_location', role='%s'). Resolve other role_var reads at consumers outside this section; no automatic rewrite is safe.", cmp.Or(source.Role, "<role>")),
-				Related:  []RelatedLocation{{Path: source.Path, Span: banner.Title.Span, Message: "Paths section starts here"}},
+				Expected: expected,
+				Related:  []RelatedLocation{section},
 			})
+		}
+		// An alias in one of those keys brings its anchored value along, and
+		// with it any own-location call the value holds.
+		for _, document := range source.Documents {
+			if document == nil || document.Kind != "mapping" || reach == nil {
+				continue
+			}
+			for _, entry := range document.Entries {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if entry.Key == nil || entry.Key.Kind != "string" || entry.Key.Span.Start < start || entry.Key.Span.Start >= end || !slices.Contains(selfKeys, entry.Key.Value) {
+					continue
+				}
+				for _, alias := range aliasNodes(entry.Value, nil) {
+					call, found := reach.witness[reach.target[alias]]
+					if !found {
+						continue
+					}
+					diagnostics = append(diagnostics, Diagnostic{
+						Path: source.Path, RuleID: "paths-role-var", Severity: "error", Span: alias.Span,
+						Message:  fmt.Sprintf("alias brings the role's own location lookup into %s", entry.Key.Value),
+						Expected: selfHint(entry.Key.Value),
+						Related:  []RelatedLocation{{Path: source.Path, Span: Span(call.Location.Span), Message: "the aliased value reads the role's own location here"}, section},
+					})
+				}
+			}
 		}
 	}
 	return diagnostics
@@ -300,6 +368,187 @@ func ownPathsLocation(read RoleReference, role string) bool {
 	suffix, suffixOK := jinjaStringLiteral(args[1].Tokens)
 	target, targetOK := jinjaStringLiteral(args[2].Tokens)
 	return pluginOK && suffixOK && targetOK && plugin == "role_var" && suffix == "_paths_location" && target == role
+}
+
+// pathsValueHolder is the top-level key whose value holds offset. A call in
+// a key, or under a key that isn't a string, has no holder. Children are
+// in source order, so each level is a binary search.
+func pathsValueHolder(source *Source, offset int) string {
+	within := func(n *Node) bool { return n != nil && offset >= n.Span.Start && offset < n.Span.End }
+	for _, document := range source.Documents {
+		if document == nil || document.Kind != "mapping" || !within(document) {
+			continue
+		}
+		entry, ok := entryAt(document, offset)
+		if !ok || !within(entry.Value) {
+			continue
+		}
+		if entry.Key == nil || entry.Key.Kind != "string" {
+			return ""
+		}
+		for n := entry.Value; ; {
+			var next *Node
+			if child, ok := entryAt(n, offset); ok {
+				if within(child.Key) {
+					return ""
+				}
+				if within(child.Value) {
+					next = child.Value
+				}
+			}
+			if i := sort.Search(len(n.Items), func(i int) bool { return n.Items[i] != nil && n.Items[i].Span.Start > offset }) - 1; i >= 0 && within(n.Items[i]) {
+				next = n.Items[i]
+			}
+			if next == nil {
+				return entry.Key.Value
+			}
+			n = next
+		}
+	}
+	return ""
+}
+
+// entryAt is n's last entry that starts at or before offset.
+func entryAt(n *Node, offset int) (Entry, bool) {
+	start := func(entry Entry) int {
+		switch {
+		case entry.Key != nil:
+			return entry.Key.Span.Start
+		case entry.Value != nil:
+			return entry.Value.Span.Start
+		}
+		return -1
+	}
+	i := sort.Search(len(n.Entries), func(i int) bool { return start(n.Entries[i]) > offset }) - 1
+	if i < 0 {
+		return Entry{}, false
+	}
+	return n.Entries[i], true
+}
+
+// aliasNodes appends the aliases within n in source order.
+func aliasNodes(n *Node, nodes []*Node) []*Node {
+	if n == nil {
+		return nodes
+	}
+	if n.Kind == "alias" {
+		return append(nodes, n)
+	}
+	for _, entry := range n.Entries {
+		nodes = aliasNodes(entry.Value, aliasNodes(entry.Key, nodes))
+	}
+	for _, item := range n.Items {
+		nodes = aliasNodes(item, nodes)
+	}
+	return nodes
+}
+
+// aliasReach resolves a source's aliases and finds the anchored values that
+// bring one of a set of calls along.
+type aliasReach struct {
+	// target is the anchored node each alias names: the last node with its
+	// anchor before the alias in the same document.
+	target map[*Node]*Node
+	// witness holds, for each anchored node that holds one of the calls, or
+	// holds an alias to or a nested anchored node that brings one along, one
+	// such call.
+	witness map[*Node]RoleReference
+}
+
+// newAliasReach walks each document once in source order, resolving every
+// alias as it goes, then spreads each call from the anchored nodes that
+// hold it to the nodes that bring those along, each node once. It stops
+// with ctx's error when ctx is done.
+func newAliasReach(ctx context.Context, source *Source, calls []RoleReference) (*aliasReach, error) {
+	r := &aliasReach{target: map[*Node]*Node{}, witness: map[*Node]RoleReference{}}
+	sorted := slices.SortedFunc(slices.Values(calls), func(a, b RoleReference) int { return cmp.Compare(a.Location.Span.Start, b.Location.Span.Start) })
+	// holders[n] are the anchored nodes that bring n along: the innermost
+	// anchored node around n, or around an alias to n.
+	holders := map[*Node][]*Node{}
+	var anchored []*Node
+	steps := 0
+	tick := func() error {
+		if steps++; steps%1024 == 0 {
+			return ctx.Err()
+		}
+		return nil
+	}
+	for _, document := range source.Documents {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		latest := map[string]*Node{}
+		var open []*Node
+		var walk func(n *Node) error
+		walk = func(n *Node) error {
+			if n == nil {
+				return nil
+			}
+			if err := tick(); err != nil {
+				return err
+			}
+			if n.Kind == "alias" {
+				if target := latest[n.Value]; target != nil {
+					r.target[n] = target
+					if len(open) > 0 {
+						holders[target] = append(holders[target], open[len(open)-1])
+					}
+				}
+				return nil
+			}
+			if n.Anchor != "" {
+				// The anchor names n from here on, inside n too.
+				latest[n.Anchor] = n
+				if len(open) > 0 {
+					holders[n] = append(holders[n], open[len(open)-1])
+				}
+				anchored = append(anchored, n)
+				open = append(open, n)
+			}
+			for _, entry := range n.Entries {
+				if err := walk(entry.Key); err != nil {
+					return err
+				}
+				if err := walk(entry.Value); err != nil {
+					return err
+				}
+			}
+			for _, item := range n.Items {
+				if err := walk(item); err != nil {
+					return err
+				}
+			}
+			if n.Anchor != "" {
+				open = open[:len(open)-1]
+			}
+			return nil
+		}
+		if err := walk(document); err != nil {
+			return nil, err
+		}
+	}
+	var queue []*Node
+	for _, n := range anchored {
+		i, _ := slices.BinarySearchFunc(sorted, n.Span.Start, func(call RoleReference, start int) int { return cmp.Compare(call.Location.Span.Start, start) })
+		if i < len(sorted) && sorted[i].Location.Span.Start < n.Span.End {
+			r.witness[n] = sorted[i]
+			queue = append(queue, n)
+		}
+	}
+	for len(queue) > 0 {
+		if err := tick(); err != nil {
+			return nil, err
+		}
+		n := queue[0]
+		queue = queue[1:]
+		for _, holder := range holders[n] {
+			if _, found := r.witness[holder]; !found {
+				r.witness[holder] = r.witness[n]
+				queue = append(queue, holder)
+			}
+		}
+	}
+	return r, nil
 }
 
 func precedingPhysicalLine(source *Source, offset int) string {

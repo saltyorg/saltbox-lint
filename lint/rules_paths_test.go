@@ -2,6 +2,9 @@ package lint
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,15 +135,146 @@ func TestPathsRoleVarOwnLocation(t *testing.T) {
 		"lookup('role_var', '_paths_' ~ 'location', role='example')",
 		"lookup('role_var', '_paths_location', role=example_name)",
 		"lookup('role_var', '_paths_location', role='Example')",
+		"lookup('role_var', '_paths_location', role='example')",
+		"lookup('role_var', '_paths_location', role='example')",
+		"lookup('role_var', '_paths_location', role='example')",
+		"lookup('role_var', '_paths_location', role='example')",
 	)
-	// The own role is the file's: another role's defaults may not read it.
+	// The hint says why the own location is refused there.
+	_, bad := pathsDiagnostics(t, "roles/example/defaults/main.yml", pathsFixture(t, "own-location.bad.yml"))
+	for i, want := range map[int]string{
+		11: "Derive example_role_paths_location from direct role-default references: role_var resolves the role's own location through example_paths_location, then example_role_paths_location",
+		12: "Derive example_role_paths_folder from",
+		13: "Derive example_paths_location from",
+		14: "Derive example_paths_folder from",
+	} {
+		if len(bad) != 15 || !strings.Contains(bad[i].Expected, want) {
+			t.Fatalf("diagnostic %d doesn't say %q: %+v", i, want, bad)
+		}
+	}
+	// An alias in those keys brings the anchored call along: it is reported
+	// at the alias, related to the call. The same anchor aliased only into
+	// a derived path, or never aliased, is in the good fixture.
 	const call = "lookup('role_var', '_paths_location', role='example')"
+	input := pathsFixture(t, "own-location-alias.bad.yml")
+	assertPathsDiagnostics(t, "roles/example/defaults/main.yml", input, "*location", "*location", "*wrapped")
+	_, aliased := pathsDiagnostics(t, "roles/example/defaults/main.yml", input)
+	for i, key := range []string{"example_role_paths_location", "example_paths_folder", "example_paths_location"} {
+		d := aliased[i]
+		if d.Message != "alias brings the role's own location lookup into "+key || !strings.Contains(d.Expected, "Derive "+key+" from") || len(d.Related) != 2 || input[d.Related[0].Span.Start:d.Related[0].Span.End] != call || d.Related[1].Message != "Paths section starts here" {
+			t.Errorf("alias %d: %+v", i, d)
+		}
+	}
+	// The own role is the file's: another role's defaults may not read it.
 	for _, path := range []string{"roles/other/defaults/main.yml", "resources/roles/other/defaults/main.yml"} {
 		assertPathsDiagnostics(t, path, pathsBanner+"other_role_paths_config: \"{{ "+call+" }}/config\"\n", call)
 	}
 	_, diagnostics := pathsDiagnostics(t, "roles/other/defaults/main.yml", pathsBanner+"other_role_paths_config: \"{{ "+call+" }}\"\n")
 	if len(diagnostics) != 1 || !strings.Contains(diagnostics[0].Expected, "lookup('role_var', '_paths_location', role='other')") {
 		t.Fatalf("hint doesn't give the allowed form: %+v", diagnostics)
+	}
+}
+
+// pathsAliasChain is a Paths section with an own-location call in a derived
+// path, n anchored values each holding an alias to the one before, and an
+// instance location of aliases to the last of them. hit puts the call in
+// the first anchored value too.
+func pathsAliasChain(n, aliases int, hit bool) string {
+	const own = "\"{{ lookup('role_var', '_paths_location', role='example') }}\""
+	var b strings.Builder
+	b.WriteString(pathsBanner + "example_role_paths_config: " + strings.TrimSuffix(own, "\"") + "/c\"\n")
+	first := "x"
+	if hit {
+		first = own
+	}
+	fmt.Fprintf(&b, "example_role_paths_c0: &c0 [%s]\n", first)
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "example_role_paths_c%d: &c%d [*c%d]\n", i, i, i-1)
+	}
+	b.WriteString("example_paths_location: [")
+	for i := range aliases {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "*c%d", n-1)
+	}
+	b.WriteString("]\n")
+	return b.String()
+}
+
+// Aliases are resolved in one pass and each anchored value is visited once,
+// so more aliases to a long chain cost nothing more, and a longer chain
+// costs in proportion. Resolving each alias by scanning every anchor took
+// 52 s for 10,000 anchors and 100 aliases.
+func TestPathsRoleVarAliasScale(t *testing.T) {
+	const path = "roles/example/defaults/main.yml"
+	allocations := func(n, aliases int) float64 {
+		project, _ := pathsDiagnostics(t, path, pathsAliasChain(n, aliases, false))
+		source := project.Sources[path]
+		return testing.AllocsPerRun(1, func() {
+			if ds := checkPathsRoleVar(project, source); len(ds) != 0 {
+				t.Fatalf("unexpected %+v", ds)
+			}
+		})
+	}
+	one, hundred, short := allocations(10000, 1), allocations(10000, 100), allocations(1000, 100)
+	if hundred > one+10 || hundred > 12*short {
+		t.Fatalf("allocations: 10,000 anchors with 1 alias %.0f, with 100 aliases %.0f; 1,000 anchors with 100 aliases %.0f", one, hundred, short)
+	}
+	// Every alias to the chain still brings the call in its first value along.
+	input := pathsAliasChain(10000, 100, true)
+	_, ds := pathsDiagnostics(t, path, input)
+	if len(ds) != 100 {
+		t.Fatalf("got %d findings, want 100", len(ds))
+	}
+	for _, d := range ds {
+		if input[d.Span.Start:d.Span.End] != "*c9999" || len(d.Related) != 2 || input[d.Related[0].Span.Start:d.Related[0].Span.End] != "lookup('role_var', '_paths_location', role='example')" || d.Related[0].Span.Start < strings.Index(input, "&c0 [") || d.Related[0].Span.Start > strings.Index(input, "&c1 [") {
+			t.Fatalf("unexpected %+v", d)
+		}
+	}
+}
+
+// cancelAfter is a context whose Err reports cancellation after left calls,
+// counting the calls after that.
+type cancelAfter struct {
+	context.Context
+	left, after int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.left > 0 {
+		c.left--
+		return nil
+	}
+	c.after++
+	return context.Canceled
+}
+
+// The check stops at the first sign of cancellation, wherever it is: before
+// the reads, while resolving aliases, or between keys.
+func TestPathsRoleVarAliasCancellation(t *testing.T) {
+	const path = "roles/example/defaults/main.yml"
+	project, ds := pathsDiagnostics(t, path, pathsAliasChain(10000, 100, true))
+	if len(ds) != 100 {
+		t.Fatalf("got %d findings, want 100", len(ds))
+	}
+	source := project.Sources[path]
+	project.analysis = newAnalysis(project, sortedKeys(project.Sources))
+	count := &cancelAfter{Context: context.Background(), left: math.MaxInt}
+	project.analysis.ctx = count
+	if got := checkPathsRoleVar(project, source); len(got) != 100 {
+		t.Fatalf("uncancelled check found %d, want 100", len(got))
+	}
+	checks := math.MaxInt - count.left
+	if checks < 100 {
+		t.Fatalf("only %d cancellation checks", checks)
+	}
+	for _, left := range []int{0, 1, 2, 5, 20, checks / 2, checks - 1} {
+		ctx := &cancelAfter{Context: context.Background(), left: left}
+		project.analysis.ctx = ctx
+		if got := checkPathsRoleVar(project, source); got != nil || ctx.after != 1 {
+			t.Errorf("cancelled after %d of %d checks: %d findings, %d checks after cancellation", left, checks, len(got), ctx.after)
+		}
 	}
 }
 

@@ -16,3 +16,10 @@ example_role_paths_collection: "{{ lookup('saltbox.role_var', '_paths_location',
 example_role_paths_computed_suffix: "{{ lookup('role_var', '_paths_' ~ 'location', role='example') }}"
 example_role_paths_computed_role: "{{ lookup('role_var', '_paths_location', role=example_name) }}"
 example_role_paths_case: "{{ lookup('role_var', '_paths_location', role='Example') }}"
+# role_var resolves the own location through these keys, so each would
+# refer to itself.
+example_role_paths_location: "{{ lookup('role_var', '_paths_location', role='example') }}"
+example_role_paths_folder: "{{ lookup('role_var', '_paths_location', role='example') | basename }}"
+example_paths_location:
+  - "{{ lookup('role_var', '_paths_location', role='example') }}"
+example_paths_folder: "{{ lookup('role_var', '_paths_location', role='example') }}"

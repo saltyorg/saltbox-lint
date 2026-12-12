@@ -20,3 +20,9 @@ example_role_paths_import: >-
        'role_var',
        '_paths_location',
        role='example') }}/import
+example_role_paths_location_backup: "{{ lookup('role_var', '_paths_location', role='example') }}/backup"
+# Anchored and aliased only into a derived path.
+example_role_paths_anchored: &anchored "{{ lookup('role_var', '_paths_location', role='example') }}/anchored"
+example_role_paths_aliased: *anchored
+# Anchored and never aliased.
+example_role_paths_unused: &unused "{{ lookup('role_var', '_paths_location', role='example') }}/unused"
