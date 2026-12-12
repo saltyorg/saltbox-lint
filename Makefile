@@ -61,7 +61,7 @@ check: tools format-check extension-check docs-check vulnerability-check
 	node tools/go-check.mjs go vet
 	node tools/go-check.mjs '$(GOLANGCI)' run
 	node tools/go-check.mjs go test -race
-	go -C third_party/nuri test -race . ./internal/grammar ./internal/tokenizer
+	go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer
 	$(GORELEASER) check
 
 # Opt-in qualification: fixed per-target budgets, separate minimizable properties.

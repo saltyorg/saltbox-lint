@@ -32,6 +32,7 @@ type instance struct {
 	textPtr   uint32
 	textCap   uint32
 	resultPtr uint32
+	textGen   uint64 // counts uploads, which retire cached long-text searches
 	callStack [8]uint64
 
 	fnMalloc        api.Function
@@ -84,6 +85,16 @@ var hashPatternSet = func(patterns [][]byte) uint64 {
 // the instance; callers must not Close it. Cached scanners live until the
 // instance itself is closed (or poison-swapped out of the pool).
 func (inst *instance) GetOrCreateScannerCtx(ctx context.Context, patterns [][]byte) (OnigScanner, error) {
+	scanner, err := inst.getOrCreateScanner(ctx, patterns)
+	if err != nil {
+		return nil, err
+	}
+	return scanner, nil
+}
+
+// getOrCreateScanner is GetOrCreateScannerCtx's cache, returning the
+// concrete scanner (Scanner.searchCached reuses its single-pattern ones).
+func (inst *instance) getOrCreateScanner(ctx context.Context, patterns [][]byte) (*Scanner, error) {
 	key := hashPatternSet(patterns)
 	for i := range inst.scanners[key] {
 		if inst.scanners[key][i].matches(patterns) {
@@ -206,9 +217,14 @@ func (inst *instance) NewScanner(ctx context.Context, patterns [][]byte) (*Scann
 		return nil, fmt.Errorf("oniguruma: create_onig_scanner failed: %s", errMsg)
 	}
 
+	sources := make([][]byte, len(patterns))
+	for i, p := range patterns {
+		sources[i] = bytes.Clone(p)
+	}
 	return &Scanner{
-		inst: inst,
-		ptr:  scannerPtr,
+		inst:     inst,
+		ptr:      scannerPtr,
+		patterns: sources,
 	}, nil
 }
 

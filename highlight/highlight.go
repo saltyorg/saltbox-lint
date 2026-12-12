@@ -7,10 +7,16 @@ import (
 	"github.com/frostybee/nuri"
 	"github.com/saltyorg/saltbox-lint/highlight/catalog"
 	"path"
+	"sync"
 )
 
 //go:embed assets
 var assets embed.FS
+
+// sharedCatalog decodes the embedded module catalog (25 MB of JSON) once per
+// process. Highlighters only read it: semantics resolves module names
+// through Catalog.Resolve, and nothing else holds it.
+var sharedCatalog = sync.OnceValues(catalog.Load)
 
 type Highlighter struct {
 	engine         *nuri.Highlighter
@@ -36,7 +42,7 @@ func newHighlighter(ctx context.Context, lineCacheBytes int) (*Highlighter, erro
 }
 
 func newHighlighterWithPoolSize(ctx context.Context, lineCacheBytes, poolSize int) (*Highlighter, error) {
-	snapshot, err := catalog.Load()
+	snapshot, err := sharedCatalog()
 	if err != nil {
 		return nil, err
 	}

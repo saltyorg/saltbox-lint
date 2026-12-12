@@ -87,6 +87,40 @@ collisions, theme identity, within-result reuse, between-result theme mutation,
 and multi-theme output. `result_style_benchmark_test.go` measures repeated-scope
 result construction independently of TextMate tokenization.
 
+Saltbox Lint also adds vscode-oniguruma's per-pattern search cache for long
+text, recorded in `search-cache.patch` (`internal/oniguruma/instance.go` and
+`scanner.go`). The embedded WASM is unchanged:
+
+- Upstream `find_next_match` runs `onig_search` for every pattern of a scanner
+  from the position to the end of the line, on every call. A TextMate
+  tokenizer calls it once per token, so a line with many tokens costs time
+  quadratic in its length: a 9.6 KB YAML flow sequence took 10.7 s to highlight.
+- For text of 1000 bytes or more, `Scanner.FindNextMatch` now does what
+  vscode-oniguruma's `findNextOnigScannerMatch` and `searchOnigRegExp` do
+  (`src/onig.cc`). It searches each pattern on its own, through a
+  single-pattern scanner from the instance's scanner cache. It reuses a
+  pattern's last result when that search used the same text, length and
+  options from the same or an earlier position, and either found nothing or
+  found a match starting at or after the position. The leftmost match wins,
+  the lowest pattern index among equals, and a match at the position ends the
+  loop. Patterns containing `\G` (vscode-oniguruma's byte scan) are searched
+  every time. Shorter text keeps the single `find_next_match` call.
+- Text identity is the upload generation: every upload of a new slice retires
+  every cached result. The existing pin rule (a caller doesn't change a slice's
+  bytes while passing it) covers reuse within a generation. Callers get their
+  own copy of the captures.
+- `find_next_match` reads a search error (such as Oniguruma's match stack limit)
+  as no match, and this result is reused as vscode-oniguruma reuses a failed
+  search. Only there can a cached result differ from a fresh full search.
+
+`internal/oniguruma/search_cache_test.go` compares the cached search with the
+full `find_next_match` at every step of seeded tokenizer-like walks: positions
+forward and back, all four option sets, prefixes sharing the text's bytes,
+other texts in between, and scanners sharing patterns. It also covers the
+threshold, `\G`, and each key separately: options with `\A`, length with `$`,
+and the text generation. Each of eight mutations of the reuse rule, the loop
+end and the tie order fails these tests.
+
 Ten other imported production files have formatting-only changes from
 `gofmt` with Go 1.27.1, required by the repository's non-mutating format gate.
 `FORMAT-CHANGES.json` lists each file and its before/after SHA256. The original
@@ -126,6 +160,6 @@ Run the local dependency regression with:
 
 ```sh
 go test ./internal/grammar
-go test -race . ./internal/tokenizer
+go test -race . ./internal/oniguruma ./internal/tokenizer
 go test -run '^$' -bench '^BenchmarkBuildResultRepeatedScopes$' -benchmem
 ```

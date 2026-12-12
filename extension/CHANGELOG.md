@@ -60,6 +60,9 @@
 - `explain` and `scaffold` stop when the command is cancelled.
 - Human output shows a 2,000-byte window of a long source line in each
   excerpt instead of the whole line.
+- Coloring a long line with many tokens, such as a long YAML flow sequence,
+  takes time linear in its length: a 9.6 KB flow sequence took about 10 s
+  and now takes 0.1 s. The colors are unchanged.
 - Building from source needs Go 1.27.5.
 
 ## 0.3.1 (2026-12-10)

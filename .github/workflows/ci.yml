@@ -201,7 +201,7 @@ jobs:
         run: node tools/go-check.mjs go test
       - name: Native patched Nuri tests
         id: nuri_tests
-        run: go -C third_party/nuri test . ./internal/grammar ./internal/tokenizer
+        run: go -C third_party/nuri test . ./internal/grammar ./internal/oniguruma ./internal/tokenizer
       - name: Native Go race tests on supported targets
         id: go_race
         if: matrix.race
@@ -209,7 +209,7 @@ jobs:
       - name: Native patched Nuri race tests on supported targets
         id: nuri_race
         if: matrix.race
-        run: go -C third_party/nuri test -race . ./internal/grammar ./internal/tokenizer
+        run: go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer
       - name: Native vet and lint
         id: vet_lint
         shell: bash
