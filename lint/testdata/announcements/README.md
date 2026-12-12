@@ -65,11 +65,17 @@ is the merge's ANN-F004 at `*a` in `y`, the list holding an alias that
 isn't a mapping.
 
 As a mapping key such an alias is a collection key: ANN-F001, "a mapping
-key must be a scalar, not a collection", at the alias, in document order
-with the first pass's other refusals (`x: &k {? *k : v}`; `x: &k` then
-`  *k : v`), so also before a second document or content after the `...`
-that follows it. Ansible's loader refuses it too ("found unhashable key"),
-except as the key of an `!!omap` or `!!pairs` item, which it doesn't hash;
+key must be a scalar, not a collection", at the alias (`x: &k {? *k : v}`;
+`x: &k` then `  *k : v`). It is reported in document order with most of the
+first pass's other refusals, such as an alias to no anchor before it, and so
+before a second document or content after the `...` that follows it. An
+anchor defined twice in the first document also comes before a second
+document or such content. sb reports that anchor before such a key even
+when the key comes first (`l: &l [1]`, `z: {*l : 1}`, `x: &a 1`,
+`y: &a 2`: sb at `&a` in `y`); the linter reports the key, a known
+difference. Ansible's loader refuses such a key too
+("found unhashable key"), except as the key of an `!!omap` or `!!pairs`
+item, which it doesn't hash;
 sb refuses it there as well, and so does the linter in announcements.yml.
 In other YAML files the linter follows Ansible's loader there. It reports
 only the item keys that loader refuses:

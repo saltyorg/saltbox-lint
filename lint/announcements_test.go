@@ -231,6 +231,20 @@ func TestAnnouncementsDocumentMarkers(t *testing.T) {
 			t.Errorf("%q: %+v", text, ds)
 		}
 	}
+	// sb's first pass refuses an anchor defined twice and an alias to no
+	// anchor before the marker it reaches later.
+	for _, tc := range []struct{ text, message, span string }{
+		{"x: &a 1\ny: &a 2\nannouncements: []\n---\ny: 1\n", "the anchor `&a` is defined twice", "&a 2"},
+		{"x: &a [1]\ny: &a [2]\nannouncements: []\n---\ny: 1\n", "the anchor `&a` is defined twice", "&a [2]"},
+		{"l: &l [1]\nm: &l s\nx: {*l : v}\nannouncements: []\n---\ny: 1\n", "the anchor `&l` is defined twice", "&l s"},
+		{"x: *nope\nannouncements: []\n---\ny: 1\n", "the alias `*nope` names no anchor", "*nope"},
+		{"x: &a 1\ny: &a 2\nannouncements: []\n...\ny: 1\n", "the anchor `&a` is defined twice", "&a 2"},
+	} {
+		assertAnnouncement(t, tc.text, announcementYAMLSyntax, tc.message, tc.span)
+	}
+	// Past the marker, the marker comes first.
+	assertAnnouncement(t, "announcements: []\n---\nx: &a 1\ny: &a 2\n", announcementYAMLSyntax, second, "---")
+	assertAnnouncement(t, "announcements: []\n---\nx: *nope\n", announcementYAMLSyntax, second, "---")
 	// A syntax error before the marker is the parser's.
 	if ds := announcementFindings(t, "a: [\n---\n"); len(ds) != 1 || strings.Contains(ds[0].Message, "document") {
 		t.Errorf("a syntax error before a second document: %+v", ds)

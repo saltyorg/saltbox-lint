@@ -170,13 +170,13 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 				s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
 			}
 		}
-	} else if documentProblem != "" && !yamlKeyBefore(s.Documents, documentAt) {
+	} else if documentProblem != "" && !yamlFirstPassBefore(s.Documents, documentAt) {
 		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
 		s.Documents = nil
 	} else if documentProblem != "" {
-		// sb's first pass refuses a collection-alias key in the first
-		// document before it reaches the marker; loadAnnouncements reports
-		// it in order with the nesting limits (yamlTreeTooDeep).
+		// sb's first pass refuses a collection-alias key or an anchor
+		// mistake in the first document before it reaches the marker;
+		// loadAnnouncements reports it in order with the nesting limits.
 		s.Documents = s.Documents[:1]
 	} else if key := yamlCollectionAliasKey(s.Documents, false); key != nil && !announcements {
 		// announcements.yml refuses it in document order with its nesting
@@ -603,15 +603,22 @@ func yamlLiteralCollectionKey(tokens token.Tokens, failed *token.Token, message 
 	return nil
 }
 
-// yamlKeyBefore reports whether the first document has a mapping key that
-// is an alias to a list or a mapping before at, a document marker or
-// content past the document's end that announcements.yml refuses.
-func yamlKeyBefore(documents []*Node, at Span) bool {
+// yamlFirstPassBefore reports whether the first document, before at (a
+// document marker or content past the document's end that announcements.yml
+// refuses), has something sb refuses before reaching at: a mapping key that
+// is an alias to a list or a mapping, an anchor defined twice, or an alias
+// to no anchor defined before it. Which of those is reported is
+// loadAnnouncements' choice, in document order; sb reports an anchor defined
+// twice before an earlier such key (a known difference).
+func yamlFirstPassBefore(documents []*Node, at Span) bool {
 	if len(documents) == 0 {
 		return false
 	}
-	key := yamlCollectionAliasKey(documents[:1], true)
-	return key != nil && key.Span.Start < at.Start
+	if key := yamlCollectionAliasKey(documents[:1], true); key != nil && key.Span.Start < at.Start {
+		return true
+	}
+	_, _, _, refusal := yamlAnchors(documents[0])
+	return refusal != nil && refusal.node.Span.Start < at.Start
 }
 
 // yamlCollectionAliasKey is the first mapping key, in document order, that
