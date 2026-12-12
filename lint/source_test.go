@@ -246,6 +246,16 @@ func TestParseRefusesCollectionAliasKeys(t *testing.T) {
 		"- &k {a: 1}\n- {*k : 1}\n",
 		"a: 1\n---\nl: &l []\nx: {*l : v}\n",
 		"l: &l [1]\nx: &k\n  *k : v\ny:\n  ? *l\n  : v\n",
+		// Ansible's loader (ansible-core 2.22.0) refuses these in an
+		// !!omap or !!pairs item too.
+		"o: &o !!omap [{*o : 1}]\n",
+		"o: &o !!pairs [{*o : 1}]\n",
+		"o: &o !!omap [{k: 1}, {*o : 1}]\n",
+		"x: &x !!pairs [{k: !!omap [{*x : 1}]}]\n",
+		"o: !!omap [&i {*i : 1}]\n",
+		"o: !!omap\n  - &i\n    *i : 1\n",
+		"l: &l [1]\no: !!omap [{k: {*l : 1}}]\n",
+		"l: &l [1]\no: [{*l : 1}]\n",
 	} {
 		s, ds := Parse("roles/demo/defaults/main.yml", []byte(data))
 		at := strings.Index(data, "*")
@@ -263,6 +273,21 @@ func TestParseRefusesCollectionAliasKeys(t *testing.T) {
 		"l: &l [1]\nx: {k: *l}\n",
 		"n: &n\nx: {*n : v}\n",
 		"l: &l [1]\n---\nl: &l a\nx: {*l : v}\n",
+		// Ansible's loader keeps an !!omap or !!pairs item's key in a pair
+		// without hashing it.
+		"l: &l [1]\no: !!omap [{*l : 1}]\n",
+		"l: &l [1]\no: !!pairs [{*l : 1}]\n",
+		"l: &l [1]\no: !!omap\n  - *l : 1\n",
+		"l: &l [1]\no: !!pairs\n  - *l : 1\n",
+		"m: &m {a: 1}\no: !!omap [{*m : 1}]\n",
+		"l: &l [1]\no: !<tag:yaml.org,2002:omap> [{*l : 1}]\n",
+		"l: &l [1]\no: !!pairs [{*l : 1}, {*l : 2}]\n",
+		"o: !!omap [&i {k: 1}, {*i : 1}]\n",
+		"o: &o !!omap [{a: 1}]\np: !!omap [{*o : 1}]\n",
+		"x: &x {o: !!omap [{*x : 1}]}\n",
+		"x: &x [!!pairs [{*x : 1}]]\n",
+		"o: !!omap [&i {k: !!omap [{*i : 1}]}]\n",
+		"o: !!omap [{k: &v [!!omap [{*v : 1}]]}]\n",
 	} {
 		if _, ds := Parse("roles/demo/defaults/main.yml", []byte(data)); len(ds) != 0 {
 			t.Errorf("%q: %+v, want no problem", data, ds)

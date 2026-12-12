@@ -178,7 +178,7 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 		// document before it reaches the marker; loadAnnouncements reports
 		// it in order with the nesting limits (yamlTreeTooDeep).
 		s.Documents = s.Documents[:1]
-	} else if key := yamlCollectionAliasKey(s.Documents); key != nil && !announcements {
+	} else if key := yamlCollectionAliasKey(s.Documents, false); key != nil && !announcements {
 		// announcements.yml refuses it in document order with its nesting
 		// limits (yamlTreeTooDeep).
 		s.parseDiagnostics = []Diagnostic{{Path: s.Path, RuleID: "yaml-syntax", Severity: "error", Message: strings.TrimPrefix(yamlCollectionKeyMessage, "syntax error: "), Span: Span{key.Span.Start, key.Span.Start + 1}}}
@@ -610,7 +610,7 @@ func yamlKeyBefore(documents []*Node, at Span) bool {
 	if len(documents) == 0 {
 		return false
 	}
-	key := yamlCollectionAliasKey(documents[:1])
+	key := yamlCollectionAliasKey(documents[:1], true)
 	return key != nil && key.Span.Start < at.Start
 }
 
@@ -618,12 +618,23 @@ func yamlKeyBefore(documents []*Node, at Span) bool {
 // is an alias to a list or a mapping, one that has ended or one still open
 // around the alias (`x: &k {? *k : v}`), or nil. Ansible's loader refuses
 // such a key ("found unhashable key"), and so does sb's reader of every
-// config file. Each document has its own anchors.
-func yamlCollectionAliasKey(documents []*Node) *Node {
+// config file. The key of an `!!omap` or `!!pairs` item is the exception
+// unless ordered (announcements.yml, which follows sb): Ansible's loader
+// keeps it in a pair without hashing it, and refuses only an alias to the
+// item itself, which it then builds as a mapping, or to an `!!omap` or
+// `!!pairs` still open around it ("found unconstructable recursive node").
+// Each document has its own anchors.
+func yamlCollectionAliasKey(documents []*Node, ordered bool) *Node {
 	var found *Node
 	var defined map[string]*Node
-	var walk func(n *Node)
-	walk = func(n *Node) {
+	open := map[*Node]bool{}
+	pairs := func(n *Node) bool {
+		return yamlTag(n) == yamlCoreTag+"omap" || yamlTag(n) == yamlCoreTag+"pairs"
+	}
+	// walk checks n's keys; item is whether n is an !!omap or !!pairs item
+	// whose keys Ansible's loader doesn't hash.
+	var walk func(n *Node, item bool)
+	walk = func(n *Node, item bool) {
 		if n == nil || found != nil {
 			return
 		}
@@ -632,23 +643,28 @@ func yamlCollectionAliasKey(documents []*Node) *Node {
 			// node names it too.
 			defined[n.Anchor] = n
 		}
+		open[n] = true
+		defer delete(open, n)
 		for _, entry := range n.Entries {
 			if key := entry.Key; key != nil && key.Kind == "alias" {
-				if target := defined[key.Value]; target != nil && (target.Kind == "mapping" || target.Kind == "sequence") {
+				target := defined[key.Value]
+				if target != nil && (target.Kind == "mapping" || target.Kind == "sequence") &&
+					(!item || target == n || open[target] && pairs(target)) {
 					found = key
 					return
 				}
 			}
-			walk(entry.Key)
-			walk(entry.Value)
+			walk(entry.Key, false)
+			walk(entry.Value, false)
 		}
-		for _, item := range n.Items {
-			walk(item)
+		items := !ordered && pairs(n)
+		for _, each := range n.Items {
+			walk(each, items)
 		}
 	}
 	for _, document := range documents {
 		defined = map[string]*Node{}
-		walk(document)
+		walk(document, false)
 	}
 	return found
 }

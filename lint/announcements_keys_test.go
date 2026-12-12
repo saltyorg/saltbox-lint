@@ -16,6 +16,10 @@ func TestAnnouncementsCollectionKeys(t *testing.T) {
 		{"in an entry", "a: &b [1]\nannouncements:\n  - date: \"2027-01-10\"\n    title: T\n    message: m\n    *b : 1\n"},
 		{"in a condition", "a: &b [1]\nannouncements:\n  - date: \"2027-01-10\"\n    title: T\n    message: m\n    conditions:\n      - *b : x\n"},
 		{"a key inside its own anchor", "x: &b\n  *b : 1\nannouncements: []\n"},
+		// sb refuses it as an !!omap or !!pairs item's key too, which
+		// Ansible's loader doesn't hash.
+		{"an omap item's key", "a: &b [1]\no: !!omap [{*b : 1}]\nannouncements: []\n"},
+		{"a pairs item's key", "a: &b [1]\no: !!pairs\n  - *b : 1\nannouncements: []\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := assertAnnouncement(t, c.text, announcementYAMLSyntax, yamlCollectionKeyMessage+" [ANN-F001]", "*")

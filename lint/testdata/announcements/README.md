@@ -68,7 +68,12 @@ As a mapping key such an alias is a collection key: ANN-F001, "a mapping
 key must be a scalar, not a collection", at the alias, in document order
 with the first pass's other refusals (`x: &k {? *k : v}`; `x: &k` then
 `  *k : v`), so also before a second document or content after the `...`
-that follows it. Ansible's loader refuses it too ("found unhashable key").
+that follows it. Ansible's loader refuses it too ("found unhashable key"),
+except as the key of an `!!omap` or `!!pairs` item, which it doesn't hash;
+sb refuses it there as well, and so does the linter in announcements.yml.
+In other YAML files the linter follows Ansible's loader there and reports
+only an alias to the item itself or to an `!!omap` or `!!pairs` still open
+around it, which that loader refuses.
 
 sb's build for D35 isn't committed yet: these files were compared with a
 build of sb-rust's working tree of 2026-12-12, which names no commit
