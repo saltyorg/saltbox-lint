@@ -481,6 +481,43 @@ func TestEmbeddedModuleMatchesProvenance(t *testing.T) {
 	}
 }
 
+// The build's toolchain is named in four places, which change together: the
+// Dockerfile's image, rust-toolchain.toml, PROVENANCE.md (toolchain and
+// image) and the standard library notice. A dependency update of only some
+// of them, or of both build files without a rebuild, fails here, since CI
+// doesn't rebuild the module.
+func TestBuildToolchainMatchesProvenance(t *testing.T) {
+	read := func(name string) string {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	find := func(name, text, pattern string) []string {
+		match := regexp.MustCompile(pattern).FindStringSubmatch(text)
+		if match == nil {
+			t.Fatalf("%s has no match for %s", name, pattern)
+		}
+		return match
+	}
+	image := find("Dockerfile", read("wasm-build/Dockerfile"), `(?m)^FROM (rust:([0-9.]+)-[a-z-]+@sha256:[0-9a-f]{64}) AS build$`)
+	channel := find("rust-toolchain.toml", read("wasm-build/rust-toolchain.toml"), `(?m)^channel = "([0-9.]+)"$`)[1]
+	provenance := read("wasm-build/PROVENANCE.md")
+	toolchain := find("PROVENANCE.md", provenance, "(?m)^- Toolchain: Rust ([0-9.]+) \\(`rustc ([0-9.]+) ")
+	recorded := find("PROVENANCE.md", provenance, "(?m)^- Image: `([^`]+)`")[1]
+	if image[2] != channel || toolchain[1] != channel || toolchain[2] != channel {
+		t.Errorf("Rust %s in the Dockerfile, %s in rust-toolchain.toml, %s and %s in PROVENANCE.md", image[2], channel, toolchain[1], toolchain[2])
+	}
+	if recorded != image[1] {
+		t.Errorf("PROVENANCE.md records image %s, the Dockerfile builds in %s", recorded, image[1])
+	}
+	notice := "wasm-build/licenses/rust-std-" + channel + "-NOTICE"
+	if !strings.HasPrefix(read(notice), "The Rust standard library, Rust "+channel+"\n") {
+		t.Errorf("%s doesn't name Rust %s", notice, channel)
+	}
+}
+
 var engines = []struct {
 	name         string
 	interpretFor int

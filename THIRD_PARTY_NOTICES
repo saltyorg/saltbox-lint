@@ -15,7 +15,7 @@ at these paths:
   MIT license texts of regex 1.13.1, regex-syntax 0.8.11, regex-automata
   0.4.18 (locally patched), aho-corasick 1.1.5, memchr 2.8.3, pulldown-cmark
   0.13.6, unicase 2.10.0, bitflags 2.13.2, anstyle-parse 1.0.0 and utf8parse
-  0.2.2, and the Rust 1.100.0 standard library notice (with dlmalloc,
+  0.2.2, and the Rust 1.100.1 standard library notice (with dlmalloc,
   hashbrown and the Unicode License v3), all compiled into
   internal/annregex/annregex.wasm. The module also carries code copied from
   sb-rust (https://github.com/saltyorg/sb-rust), GPL-3.0-only like Saltbox

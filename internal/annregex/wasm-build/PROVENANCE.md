@@ -34,13 +34,16 @@ this copy, over every message in `../testdata/markdown-vectors.txt` and
 200,000 random escape- and control-character pieces, found no difference
 (recorded with the release B verification notes, outside the repository).
 
-- annregex.wasm sha256: `29fbfac741682f6f981539289333a02fcfdd0fce5e84cf457dd8b31c45d000bd`
-- annregex.wasm size: 1,134,785 bytes
-- Toolchain: Rust 1.100.0 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, commit
-  `0ef1bc386059596dada8fb65b50425aab2ea637a`, LLVM 23.1.5; cargo 1.100.0
+- annregex.wasm sha256: `3fc83b001d4bb9c460ef0b5526d62f8c3ca5fbb744bef456b33f8a91fc905908`
+- annregex.wasm size: 1,134,287 bytes
+- Toolchain: Rust 1.100.1 (`rustc 1.100.1 (20ddd0171 2026-11-25)`, commit
+  `20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, LLVM 23.1.5; cargo 1.100.1
   `3acc79c0c`), target `wasm32-unknown-unknown`, edition 2024, as
-  `rust-toolchain.toml` pins and sb-rust uses
-- Image: `rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67`
+  `rust-toolchain.toml` pins
+- Image: `rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578`,
+  which must carry the toolchain `rust-toolchain.toml` names: the
+  Dockerfile installs that file's toolchain and target and stops if the
+  image's Rust differs
 - Profile: release, `opt-level = "s"`, fat LTO, one codegen unit,
   `panic = "abort"`, stripped; `--remap-path-prefix` for the build directory
   and `CARGO_HOME`

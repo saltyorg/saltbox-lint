@@ -1,8 +1,8 @@
-The Rust standard library, Rust 1.100.0
+The Rust standard library, Rust 1.100.1
 ========================================
 
 annregex.wasm contains parts of the Rust standard library (core, alloc and
-std) of Rust 1.100.0, built for wasm32-unknown-unknown, and two of its
+std) of Rust 1.100.1, built for wasm32-unknown-unknown, and two of its
 dependencies, dlmalloc 0.2.14 and hashbrown 0.17.1. The toolchain's
 share/doc/rust/COPYRIGHT-library.html gives their full notices. Each is
 licensed under the Apache License 2.0 or the MIT license, at the user's
