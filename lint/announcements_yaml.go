@@ -8,14 +8,16 @@ import (
 	"time"
 )
 
-// Announcement files are read by the contract's own YAML rules, sb's, frozen
-// at version 1 (Saltbox's schema/announcements.v1.md, "Reading the file"):
-// YAML 1.1 implicit types and the tags it constructs. Those rules agree with
-// Ansible's YAML loader, PyYAML's SafeLoader plus Ansible's !unsafe and
-// !vault, which is where they come from. The source parser supplies the
-// syntax tree; this file decides what the loader would construct from it,
-// as sb's port of PyYAML's resolver.py and constructor.py and ansible-core's
-// constructor (sb-rust crates/cli-core/src/config/yaml/construct.rs) does.
+// Announcement files are read by the contract's own YAML rules, sb's, fixed
+// for version 1 (Saltbox's schema/announcements.v1.md, "Reading the file"):
+// one document libyaml 0.2.5 parses, YAML 1.1 implicit types and the tags it
+// lists. They were drawn from what ansible-core 2.22.0's loader (PyYAML's
+// SafeLoader plus Ansible's !unsafe and !vault) accepts, and differ from it
+// chiefly in duplicate keys and sb's reader limits. The source parser
+// supplies the syntax tree; this file decides what would be constructed from
+// it, as sb's port of PyYAML's resolver.py and constructor.py and
+// ansible-core's constructor (sb-rust crates/cli-core/src/config/yaml/
+// construct.rs) does.
 
 const yamlCoreTag = "tag:yaml.org,2002:"
 
