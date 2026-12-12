@@ -11,7 +11,7 @@ at these paths:
 - third_party/nuri/THIRD-PARTY-NOTICE
   Nuri's complete dependency and embedded-resource notices, including
   Oniguruma, wazero, Go x/term and x/sys, TextMate grammars, and themes.
-- internal/annregex/wasm-build/licenses/
+- licenses/annregex/ (internal/annregex/wasm-build/licenses/ in the source)
   MIT license texts of regex 1.13.1, regex-syntax 0.8.11, regex-automata
   0.4.18 (locally patched), aho-corasick 1.1.5, memchr 2.8.3, pulldown-cmark
   0.13.6, unicase 2.10.0, bitflags 2.13.2, anstyle-parse 1.0.0 and utf8parse

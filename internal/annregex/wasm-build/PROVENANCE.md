@@ -7,9 +7,8 @@ crates, versions and features sb's `Cargo.lock` pins:
 - How sb reads one component of a `folder_match` or `file_match` pattern
   (contract `announcements.v1.md`, "Patterns" and "Limits"). `src/lib.rs`
   holds sb's own `parse`, `build` and the plain test of `compile` (sb-rust
-  `crates/ops/src/announcements/conditions.rs` at `c6690e1d`, a local
-  sb-rust commit not yet on GitHub; `origin/main` at `4f29915d` has no
-  `conditions.rs`).
+  `crates/ops/src/announcements/conditions.rs` at
+  `c6690e1d38e5920700a41251edc903cc016c8685`, on `main`).
 - The Markdown problems of a message (`ANN-E020` HTML, `ANN-E021` an
   undefined reference link). `src/markdown.rs` holds sb's `problems`,
   `snippet`, `sanitized` and `Problem` with its wording (sb-rust
@@ -31,8 +30,7 @@ breaks of `execute`, since `sanitized` splits each line at its tabs before
 calling and puts the tabs and newlines back itself. A differential run of
 sb's own `sb_tui::markdown::problems` and `DisplayText::from_bytes` against
 this copy, over every message in `../testdata/markdown-vectors.txt` and
-200,000 random escape- and control-character pieces, found no difference
-(recorded with the release B verification notes, outside the repository).
+200,000 random escape- and control-character pieces, found no difference.
 
 - annregex.wasm sha256: `3fc83b001d4bb9c460ef0b5526d62f8c3ca5fbb744bef456b33f8a91fc905908`
 - annregex.wasm size: 1,134,287 bytes

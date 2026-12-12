@@ -161,8 +161,8 @@ as the contract says. A metadata file excluded from linting (by
 above it) also stops the lookup, unjudged: the linter never reads its bytes,
 and sb does. So does reaching Saltbox's folders from Sandbox without a Saltbox
 checkout. A metadata file with an empty document after the first (`---` at
-the end) or a `...` before any document is ANN-C050 as in sb, though the
-role-metadata rules read it as one document.
+the end) or a `...` before any document is ANN-C050 as in sb, and
+role-metadata-schema reports the file itself.
 
 ## Documents
 
@@ -222,11 +222,9 @@ The wrong-kind tags the parser doesn't resolve itself (`!!pairs`,
 ANN-F004 as in sb. A refusal stops the file either way, so only the code and
 message differ for the syntax-error rows.
 
-Apart from the parser, one difference follows the contract's words where
-sb's build of sb-rust 355a407d reads more loosely: a first component with a
-`}` inside its argument, such as `{role:a}b}/x` or `{appdata:x}y}`, isn't of a
-placeholder's shape (`\{[a-z_]+(?::[^}]*)?\}`), so it is ANN-C020, where sb
-reports ANN-C025 or ANN-C023.
+A first component with a `}` inside its argument, such as `{role:a}b}/x` or
+`{appdata:x}y}`, isn't of a placeholder's shape (`\{[a-z_]+(?::[^}]*)?\}`),
+so it is ANN-C020, in sb and the linter alike.
 
 Against Ansible itself (not sb), `!vault "x": x` and `!vault-encrypted x: x`
 keys load only with a vault secrets context; sb and the linter take them.
