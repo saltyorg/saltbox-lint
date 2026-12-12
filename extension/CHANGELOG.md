@@ -4,10 +4,14 @@
 
 - Check `announcements.yml` at the root of Saltbox and Sandbox against
   Saltbox's announcements contract version 1 (`schema/announcements.v1.md`):
-  - `announcements-file` reports what Ansible's YAML loader refuses
+  - `announcements-file` reports what the contract's YAML rules refuse
     (impossible dates, `0b_`, unknown tags, plain `<<` and `=` values,
-    duplicate keys), a root that is not a mapping, fields of the wrong type,
-    files that are not UTF-8 or exceed 1 MiB, and a `schema:` other than 1.
+    duplicate keys, a list or mapping as a key, a second document), a root
+    that is not a mapping, fields of the wrong type, files that are not UTF-8
+    or exceed 1 MiB, and a `schema:` other than 1.
+  - It also reports sb's reader limits: more than 100,000 nodes copied
+    through aliases, nesting deeper than 23,000 levels or 255 brackets, and
+    an alias inside its own anchor (`x: &a [*a]`).
   - `announcements-entry` reports missing or blank `date`, `title` and
     `message`, dates that are not real `YYYY-MM-DD` dates, repeated date and
     title pairs, unknown keys and merge keys in an entry, legacy
@@ -33,6 +37,15 @@
     left to `sb announcements check`, which reads Saltbox's tags cache.
   - Each message ends with the contract's problem code, such as
     `[ANN-F010]`; SARIF results also carry it as the `code` property.
+- `role-metadata-schema` reports a role metadata file with more than one
+  YAML document, which sb refuses.
+- In other YAML files, a mapping key that is an alias to a list or a mapping
+  is a `yaml-syntax` error, as Ansible's loader refuses it (an `!!omap` or
+  `!!pairs` item's own key aside).
+- `explain` and `scaffold` stop when the command is cancelled.
+- Human output shows a 2,000-byte window of a long source line in each
+  excerpt instead of the whole line.
+- Building from source needs Go 1.27.5.
 
 ## 0.3.1 (2026-12-10)
 
