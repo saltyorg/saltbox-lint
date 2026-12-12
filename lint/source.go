@@ -173,6 +173,11 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 	} else if documentProblem != "" {
 		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
 		s.Documents = nil
+	} else if key := yamlCollectionAliasKey(s.Documents); key != nil && !announcements {
+		// announcements.yml refuses it in document order with its nesting
+		// limits (yamlTreeTooDeep).
+		s.parseDiagnostics = []Diagnostic{{Path: s.Path, RuleID: "yaml-syntax", Severity: "error", Message: strings.TrimPrefix(yamlCollectionKeyMessage, "syntax error: "), Span: Span{key.Span.Start, key.Span.Start + 1}}}
+		s.Documents = nil
 	} else if announcements && len(s.Documents) > 1 {
 		// Ansible's loader reads one document per file.
 		s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: a second document (Ansible reads one document per file)", s.Documents[1].Span)}
@@ -591,6 +596,45 @@ func yamlLiteralCollectionKey(tokens token.Tokens, failed *token.Token, message 
 		}
 	}
 	return nil
+}
+
+// yamlCollectionAliasKey is the first mapping key, in document order, that
+// is an alias to a list or a mapping, one that has ended or one still open
+// around the alias (`x: &k {? *k : v}`), or nil. Ansible's loader refuses
+// such a key ("found unhashable key"), and so does sb's reader of every
+// config file. Each document has its own anchors.
+func yamlCollectionAliasKey(documents []*Node) *Node {
+	var found *Node
+	var defined map[string]*Node
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil || found != nil {
+			return
+		}
+		if n.Anchor != "" {
+			// An anchor names its node from its start: an alias inside the
+			// node names it too.
+			defined[n.Anchor] = n
+		}
+		for _, entry := range n.Entries {
+			if key := entry.Key; key != nil && key.Kind == "alias" {
+				if target := defined[key.Value]; target != nil && (target.Kind == "mapping" || target.Kind == "sequence") {
+					found = key
+					return
+				}
+			}
+			walk(entry.Key)
+			walk(entry.Value)
+		}
+		for _, item := range n.Items {
+			walk(item)
+		}
+	}
+	for _, document := range documents {
+		defined = map[string]*Node{}
+		walk(document)
+	}
+	return found
 }
 
 // aliasPropertyError is a tag or an anchor on an alias, which YAML doesn't

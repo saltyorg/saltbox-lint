@@ -232,6 +232,44 @@ func TestParseErrorsAreLocated(t *testing.T) {
 	}
 }
 
+// A mapping key that is an alias to a list or a mapping, ended or still
+// open around it, is refused in any YAML, as Ansible's loader refuses it
+// ("found unhashable key") and sb's reader of every config file: at the
+// alias, the first in document order.
+func TestParseRefusesCollectionAliasKeys(t *testing.T) {
+	for _, data := range []string{
+		"x: &k {? *k : v}\n",
+		"x: &k\n  *k : v\n",
+		"x: &k [{? *k : v}]\n",
+		"l: &l [1]\nx:\n  ? *l\n  : v\n",
+		"m: &m {a: 1}\nx: {*m : v}\n",
+		"- &k {a: 1}\n- {*k : 1}\n",
+		"a: 1\n---\nl: &l []\nx: {*l : v}\n",
+		"l: &l [1]\nx: &k\n  *k : v\ny:\n  ? *l\n  : v\n",
+	} {
+		s, ds := Parse("roles/demo/defaults/main.yml", []byte(data))
+		at := strings.Index(data, "*")
+		if len(ds) != 1 || ds[0].RuleID != "yaml-syntax" || ds[0].Message != "a mapping key must be a scalar, not a collection" || ds[0].Span != (Span{at, at + 1}) {
+			t.Errorf("%q: %+v, want one yaml-syntax error at %d", data, ds, at)
+		}
+		if len(s.Documents) != 0 {
+			t.Errorf("%q: invalid input exposed as parsed documents", data)
+		}
+	}
+	for _, data := range []string{
+		"s: &s a\nx: {*s : v}\n",
+		"x: &a [*a]\n",
+		"x: &a {k: *a}\n",
+		"l: &l [1]\nx: {k: *l}\n",
+		"n: &n\nx: {*n : v}\n",
+		"l: &l [1]\n---\nl: &l a\nx: {*l : v}\n",
+	} {
+		if _, ds := Parse("roles/demo/defaults/main.yml", []byte(data)); len(ds) != 0 {
+			t.Errorf("%q: %+v, want no problem", data, ds)
+		}
+	}
+}
+
 func TestSourceClassification(t *testing.T) {
 	for _, tt := range []struct {
 		path string
