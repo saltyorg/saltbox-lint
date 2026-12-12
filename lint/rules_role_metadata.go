@@ -577,18 +577,20 @@ func metadataOldNamesAcrossRoles(catalog *roleCatalog, m *roleMeta, report func(
 		slices.SortFunc(others, func(a, b *roleMeta) int { return catalog.order[a] - catalog.order[b] })
 		for _, other := range others {
 			u := uses[other]
-			who := fmt.Sprintf("role `%s`", other.role)
+			// Saltbox's files have no related location in the project, so the
+			// message names the file.
+			who, in := fmt.Sprintf("role `%s`", other.role), ""
 			if other.external {
-				who = "Saltbox's " + who
+				who, in = fmt.Sprintf("the Saltbox role `%s`", other.role), fmt.Sprintf(" (%s)", other.describe())
 			}
 			for _, key := range u.owned {
-				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's metadata owns", at, name.old, who), current), other, key.node, "the metadata owns it here"))
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which the metadata of %s owns%s", at, name.old, who, in), current), other, key.node, "the metadata owns it here"))
 			}
 			if len(u.owned) == 0 && u.key != nil {
-				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is a key of %s's `renamed_from`", at, name.old, who), current), other, u.key, "renamed_from keeps the variable here"))
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is a key of `renamed_from` in %s%s", at, name.old, who, in), current), other, u.key, "renamed_from keeps the variable here"))
 			}
 			if u.listed != nil {
-				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's `renamed_from.%s` lists too", at, name.old, who, u.listed.replacement), "An old name stands for one variable of one role: list it in only one role's renamed_from."), other, u.listed.node, "renamed_from lists the old name here too"))
+				ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is also listed in `renamed_from.%s` of %s%s", at, name.old, u.listed.replacement, who, in), "An old name stands for one variable of one role: list it in only one role's renamed_from."), other, u.listed.node, "renamed_from lists the old name here too"))
 			}
 		}
 	}

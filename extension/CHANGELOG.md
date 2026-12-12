@@ -41,7 +41,8 @@
   YAML document, which sb refuses.
 - `role-metadata-schema` reports a `renamed_from` old name that another key
   or another live role also lists, or that is a variable in use: a key a
-  role's metadata owns or a `renamed_from` key.
+  role's metadata owns, the listing role's own included, or a `renamed_from`
+  key. A message about a Saltbox role names its metadata file.
 - In other YAML files, a mapping key that is an alias to a list or a mapping
   is a `yaml-syntax` error, as Ansible's loader refuses it (an `!!omap` or
   `!!pairs` item's own key aside).

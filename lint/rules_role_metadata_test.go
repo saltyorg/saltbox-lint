@@ -323,21 +323,22 @@ func TestRoleMetadataOldNamesAcrossRoles(t *testing.T) {
 		// A retired role neither owns nor lists anything.
 		{"retired roles", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "gone_name"), radarrPath: radarr + renames("radarr_role_paths_folder", "gone_old"), "roles_retired/gone.yml": "schema: 1\nretired: \"2026-01-01\"\ninstances:\n  single: \"gone\"\n" + renames("gone_name", "gone_old")}, nil},
 		{"listed by two roles", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "arr_old"), radarrPath: radarr + renames("radarr_role_paths_folder", "arr_old")}, []finding{
-			{radarrPath, "`renamed_from.radarr_role_paths_folder` lists `arr_old`, which role `sonarr`'s `renamed_from.sonarr_role_paths_folder` lists too", "\"arr_old\"", sonarrPath},
-			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `arr_old`, which role `radarr`'s `renamed_from.radarr_role_paths_folder` lists too", "\"arr_old\"", radarrPath},
+			{radarrPath, "`renamed_from.radarr_role_paths_folder` lists `arr_old`, which is also listed in `renamed_from.sonarr_role_paths_folder` of role `sonarr`", "\"arr_old\"", sonarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `arr_old`, which is also listed in `renamed_from.radarr_role_paths_folder` of role `radarr`", "\"arr_old\"", radarrPath},
 		}},
 		{"another role's owned key", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_paths_location"), radarrPath: radarr}, []finding{
-			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which the metadata of role `radarr` owns", "\"radarr_role_paths_location\"", radarrPath},
 		}},
 		{"another role's renamed_from key", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_api_key"), radarrPath: radarr + renames("radarr_role_api_key", "radarr_api_key"), "roles/radarr/defaults/main.yml": "radarr_role_api_key: x\n"}, []finding{
-			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_api_key`, which is a key of role `radarr`'s `renamed_from`", "\"radarr_role_api_key\"", radarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_api_key`, which is a key of `renamed_from` in role `radarr`", "\"radarr_role_api_key\"", radarrPath},
 		}},
-		// Each other role reports once per kind, in role order.
+		// Each other role reports once per kind; findings at one place sort by
+		// message.
 		{"owned by one role, listed by two", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_paths_location"), radarrPath: radarr, lidarrPath: lidarr + renames("lidarr_role_paths_folder", "radarr_role_paths_location")}, []finding{
-			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
-			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which role `sonarr`'s `renamed_from.sonarr_role_paths_folder` lists too", "\"radarr_role_paths_location\"", sonarrPath},
-			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `lidarr`'s `renamed_from.lidarr_role_paths_folder` lists too", "\"radarr_role_paths_location\"", lidarrPath},
-			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
+			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which is also listed in `renamed_from.sonarr_role_paths_folder` of role `sonarr`", "\"radarr_role_paths_location\"", sonarrPath},
+			{lidarrPath, "`renamed_from.lidarr_role_paths_folder` lists `radarr_role_paths_location`, which the metadata of role `radarr` owns", "\"radarr_role_paths_location\"", radarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which is also listed in `renamed_from.lidarr_role_paths_folder` of role `lidarr`", "\"radarr_role_paths_location\"", lidarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which the metadata of role `radarr` owns", "\"radarr_role_paths_location\"", radarrPath},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,15 +358,15 @@ func TestRoleMetadataOldNamesAcrossRoles(t *testing.T) {
 }
 
 // Sandbox's roles and Saltbox's are one namespace. Only Sandbox's file is
-// in the project, so only it reports, naming Saltbox's role without a
-// related location outside the project.
+// in the project, so only it reports. Saltbox's file is outside the project
+// and gets no related location, so the message names it.
 func TestRoleMetadataOldNamesWithSaltbox(t *testing.T) {
 	sandbox, saltbox := t.TempDir(), t.TempDir()
 	putFile(t, sandbox, "sandbox.yml", "- hosts: all\n")
-	putFile(t, sandbox, "roles/tool/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"tool\"\nrenamed_from:\n  tool_name:\n    - {name: \"plex_old\"}\n    - {name: \"plex_name\"}\n")
+	putFile(t, sandbox, "roles/tool/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"tool\"\nrenamed_from:\n  tool_name:\n    - {name: \"plex_old\"}\n    - {name: \"plex_name\"}\n    - {name: \"plex_role_api_key\"}\n")
 	putFile(t, saltbox, "saltbox.yml", "- hosts: all\n")
 	putFile(t, saltbox, metadataSchemaPath, string(metadataSchemaFixture(t)))
-	putFile(t, saltbox, "roles/plex/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"plex\"\nrenamed_from:\n  plex_name:\n    - {name: \"plex_old\"}\n")
+	putFile(t, saltbox, "roles/plex/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"plex\"\nrenamed_from:\n  plex_name:\n    - {name: \"plex_old\"}\n  plex_role_api_key:\n    - {name: \"plex_api\"}\n")
 	p, err := Load(t.Context(), Options{Paths: []string{sandbox}, SaltboxRoot: saltbox, SaltboxRootRequired: true})
 	if err != nil {
 		t.Fatal(err)
@@ -378,8 +379,9 @@ func TestRoleMetadataOldNamesWithSaltbox(t *testing.T) {
 		got = append(got, d.Message)
 	}
 	want := []string{
-		"`renamed_from.tool_name` lists `plex_old`, which Saltbox's role `plex`'s `renamed_from.plex_name` lists too",
-		"`renamed_from.tool_name` lists `plex_name`, which Saltbox's role `plex`'s metadata owns",
+		"`renamed_from.tool_name` lists `plex_old`, which is also listed in `renamed_from.plex_name` of the Saltbox role `plex` (Saltbox's roles/plex/meta/saltbox_role.yml)",
+		"`renamed_from.tool_name` lists `plex_name`, which the metadata of the Saltbox role `plex` owns (Saltbox's roles/plex/meta/saltbox_role.yml)",
+		"`renamed_from.tool_name` lists `plex_role_api_key`, which is a key of `renamed_from` in the Saltbox role `plex` (Saltbox's roles/plex/meta/saltbox_role.yml)",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
@@ -451,8 +453,8 @@ func TestRoleMetadataOldNamesScale(t *testing.T) {
 		m    *roleMeta
 		want string
 	}{
-		{c.live[0], "`renamed_from.role0000_role_paths_folder` lists `role0000_old0`, which role `role1999`'s `renamed_from.role1999_role_paths_folder` lists too"},
-		{c.live[1999], "`renamed_from.role1999_role_paths_folder` lists `role0000_old0`, which role `role0000`'s `renamed_from.role0000_role_paths_folder` lists too"},
+		{c.live[0], "`renamed_from.role0000_role_paths_folder` lists `role0000_old0`, which is also listed in `renamed_from.role1999_role_paths_folder` of role `role1999`"},
+		{c.live[1999], "`renamed_from.role1999_role_paths_folder` lists `role0000_old0`, which is also listed in `renamed_from.role0000_role_paths_folder` of role `role0000`"},
 	} {
 		if ds := metadataOldNamesAcrossRoles(c, tc.m, report); len(ds) != 1 || ds[0].Message != tc.want {
 			t.Errorf("%s: got %+v, want %q", tc.m.role, ds, tc.want)
