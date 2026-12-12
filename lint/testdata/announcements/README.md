@@ -134,11 +134,14 @@ into the ordinary tests.
 | `!!seq` or `!!omap` on a mapping or a scalar, `!!map` or `!!set` on a sequence or a scalar, in flow or block style | ANN-F004 | ANN-F001: the parser's syntax error |
 | `!!str`, `!!int`, `!!float`, `!!bool`, `!!binary`, `!!null` or `!!timestamp` on a sequence or a mapping, in flow or block style | ANN-F004 | ANN-F001: the parser's syntax error |
 | `x: !!merge a` | ANN-F001, no constructor | ANN-F001, the parser's "could not find merge key" |
-| An empty value with a core scalar tag followed by a sibling (`x: !!str` then `y: 1`; `- !!str` then another item) | no problem | ANN-F001: the parser's syntax error |
+| An empty value with a core scalar tag followed by a sibling (`x: !!str` or `x: !!null` then `y: 1`; `- !!str` then another item) | no problem | ANN-F001: the parser's syntax error |
+| An anchor on an empty value in flow style (`[&a , *a]`, `{a: &x , b: *x}`) | no problem | ANN-F001: the parser's "unexpected scalar value type" |
+| An anchor on an empty explicit key (`? &k` then `: v`) | no problem | ANN-F001: the parser's "could not find anchor value" |
 | A byte order mark, then `---` | no problem | ANN-F001: the parser's "unexpected key name" |
 | A byte order mark, then `...` | ANN-F001: a `...` with no document before it | ANN-F003: the mark and `...` are read as a scalar |
 | An alias as a block mapping's first key with a key after it (`x:` then `  *s : 1` and `  b: 2`) | no problem | ANN-F001: the parser's "mapping value is not allowed in this context" |
 | A verbatim tag with a comma, such as `!<tag:yaml.org,2002:str>`, in flow style (`x: [!<tag:yaml.org,2002:str> a]`) | no problem | ANN-F001: the parser's "unexpected scalar value type", at the comma |
+| A tab inside a double-quoted scalar followed by a key or flow content (`title: "a<TAB>b"` then `message: m`; `x: ["a<TAB>b"]`), or after a comma in a flow mapping (`{a: 1,<TAB>b: 2}`) | no problem | ANN-F001: the parser's "value is not allowed in this context" at the next key, or "cannot locate original YAML token" at the file's start; role files get the same `yaml-syntax` error |
 
 One difference is in the order, not the parser. sb refuses a mapping key
 that is an alias to a list or a mapping (ANN-F001, "a mapping key must be a

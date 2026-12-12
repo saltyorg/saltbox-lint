@@ -435,6 +435,11 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 		{"empty str before a key", "x: !!str\ny: 1\n", "", announcementYAMLSyntax, "syntax error: "},
 		{"empty null before a key", "schema: !!null\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: "},
 		{"empty str before an item", "x:\n  - !!str\n  - a\n", "", announcementYAMLSyntax, "syntax error: "},
+		// An anchor on an empty value in flow style, or on an empty
+		// explicit key.
+		{"empty anchored flow item", "s: [&a , *a]\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
+		{"empty anchored flow value", "m: {a: &x , b: *x}\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
+		{"empty anchored explicit key", "z: &z 1\n? &k\n: *z\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: could not find anchor value"},
 		// A byte order mark is read as text before a document marker.
 		{"byte order mark before ---", "\ufeff---\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected key name"},
 		{"byte order mark before ...", "\ufeff...\n", announcementYAMLSyntax, announcementRootNotMapping, "not a scalar"},
@@ -443,6 +448,11 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 		// A verbatim tag holding a comma, in flow style.
 		{"verbatim tag in a flow list", "x: [!<tag:yaml.org,2002:str> a]\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
 		{"verbatim tag in a flow mapping", "x: {k: !<tag:yaml.org,2002:str> a}\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: unexpected scalar value type"},
+		// A tab in a double-quoted scalar, or as a separator in flow style.
+		{"tab in a double-quoted value before a key", "x: \"a\tb\"\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: value is not allowed in this context. map key-value is pre-defined"},
+		{"tab in a double-quoted title", "announcements:\n  - date: \"2027-01-10\"\n    title: \"a\tb\"\n    message: m\n", "", announcementYAMLSyntax, "syntax error: value is not allowed in this context. map key-value is pre-defined"},
+		{"tab in a double-quoted flow item", "x: [\"a\tb\"]\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: cannot locate original YAML token"},
+		{"tab after a comma in a flow mapping", "x: {a: 1,\tb: 2}\nannouncements: []\n", "", announcementYAMLSyntax, "syntax error: cannot locate original YAML token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ds := announcementFindings(t, tc.text)
@@ -456,6 +466,13 @@ func TestAnnouncementsKnownParserDifferences(t *testing.T) {
 				t.Fatalf("%q: %+v, want %s with %q today (sb: %q)", tc.text, ds, tc.code, tc.message, tc.sb)
 			}
 		})
+	}
+	// The tab problem is the parser's, so role files have it too, though
+	// Ansible's loader takes them.
+	for _, text := range []string{"x: \"a\tb\"\ny: 1\n", "x: {a: 1,\tb: 2}\n"} {
+		if _, ds := Parse("roles/demo/defaults/main.yml", []byte(text)); len(ds) != 1 || ds[0].RuleID != "yaml-syntax" {
+			t.Errorf("%q: %+v, want the parser's yaml-syntax error today", text, ds)
+		}
 	}
 }
 

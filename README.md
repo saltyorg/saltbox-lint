@@ -452,7 +452,11 @@ Comparisons show two unchanged context lines around each hunk and label gaps;
 excerpts show one context line around marked spans. An excerpt line longer
 than 2,000 bytes shows 2,000 bytes of it, starting 500 bytes before the marked
 span's start where it can, with a `… N bytes not shown` row for each part it
-leaves out; the marked span is marked to the window's edge. Wrapped rows use `↪` and
+leaves out; the marked span is marked to the window's edge. Known limits: a
+tab in such a window is expanded to the next tab stop counted from the
+window's start, not the line's, and comparisons aren't windowed, so a
+suggestion for a very long line shows the whole line (once, when findings
+share it). Wrapped rows use `↪` and
 blank line-number cells, keeping the `+`/`-` marker. Whitespace and grapheme
 boundaries are preserved; control and bidirectional formatting characters are
 shown as visible escapes. Fix guidance is separated from code by a blank
@@ -557,6 +561,9 @@ UTF-16 locations, related locations, and versioned finding fingerprints. It
 keeps the same findings and exit statuses as JSON. See the
 [SARIF guide](https://github.com/saltyorg/saltbox-lint/blob/main/docs/sarif.md)
 for local generation, identity behavior, and the optional upload example.
+A known limit: once the analysis is done, an interrupt doesn't stop SARIF
+rendering, which finishes the log before the command exits; human output
+stops.
 
 `saltbox-lint rules` keeps its compact one-rule-per-line listing.
 `saltbox-lint rules RULE_ID` uses the same destination-aware width and color
