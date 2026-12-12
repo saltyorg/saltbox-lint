@@ -21,7 +21,7 @@ regex-syntax = { version = "=0.8.11", default-features = false, features = ["std
 # a binary and an HTML writer, not parsing), anstyle-parse with its default
 # utf8 feature.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-anstyle-parse = "=1.0.0"
+anstyle-parse = "=1.0.1"
 
 # regex-automata 0.4.18 with one change: its NFA builder counts each state at
 # its 64-bit size on every target, so `size_limit` (ANN-C031) gives sb's
