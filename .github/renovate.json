@@ -25,6 +25,12 @@
       "automerge": false
     },
     {
+      "description": "The Rust image and rust-toolchain.toml build annregex.wasm: they change together in one pull request, which needs the module rebuilt and PROVENANCE.md and the std notice updated by hand",
+      "matchPackageNames": ["rust"],
+      "groupName": "rust toolchain",
+      "automerge": false
+    },
+    {
       "description": "The VS Code API floor is the minimum supported editor and is raised deliberately",
       "matchPackageNames": ["@types/vscode", "vscode"],
       "enabled": false
