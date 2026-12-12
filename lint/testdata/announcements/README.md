@@ -71,9 +71,32 @@ with the first pass's other refusals (`x: &k {? *k : v}`; `x: &k` then
 that follows it. Ansible's loader refuses it too ("found unhashable key"),
 except as the key of an `!!omap` or `!!pairs` item, which it doesn't hash;
 sb refuses it there as well, and so does the linter in announcements.yml.
-In other YAML files the linter follows Ansible's loader there and reports
-only an alias to the item itself or to an `!!omap` or `!!pairs` still open
-around it, which that loader refuses.
+In other YAML files the linter follows Ansible's loader there. It reports
+only the item keys that loader refuses:
+- an alias to the item itself;
+- an alias to an `!!omap` or `!!pairs` the loader is still building
+  ("found unconstructable recursive node").
+
+The loader builds an `!!omap` or `!!pairs` at once, together with its items'
+keys and values and any `!!omap` or `!!pairs` among them. It fills a plain
+mapping or list later. So `o: &o !!omap [{k: !!pairs [{*o : 1}]}]` is
+refused, while `o: &o !!omap [{k: [!!pairs [{*o : 1}]]}]` loads.
+
+Some cases that loader refuses go unreported (known differences):
+- An anchored item with such a key that is reused elsewhere, for example
+  `l: &l [1]`, then `o: !!omap [&i {*l : 1}]`, then `y: *i`, `y: [*i]`
+  or `y: {<<: *i}`. Reused that way, the item is built as a mapping, and
+  its key is hashed.
+- A value that aliases an `!!omap` or `!!pairs` the loader is still
+  building, for example `o: &o !!omap [{k: *o}]`.
+- An `!!omap` or `!!pairs` defined where the loader fills it later, then
+  aliased from where it builds at once while the outer one is still being
+  built. The alias can be a value (`o: &o !!omap [{k: [&q !!omap [{*o :
+  1}]]}, {j: *q}]`, or `{k: {x: &q !!pairs [{*o : 1}]}}` as the first
+  item) or a key (`{? *q : 1}` as the second item). The loader builds the
+  inner one at the alias, and reaches the outer one inside it.
+- A merge key in an item (`b: &b {x: 1}` then `o: !!omap [{<<: *b}]`).
+  The loader has no constructor for the merge tag there.
 
 sb's build for D35 isn't committed yet: these files were compared with a
 build of sb-rust's working tree of 2026-12-12, which names no commit

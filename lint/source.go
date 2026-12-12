@@ -620,18 +620,31 @@ func yamlKeyBefore(documents []*Node, at Span) bool {
 // such a key ("found unhashable key"), and so does sb's reader of every
 // config file. The key of an `!!omap` or `!!pairs` item is the exception
 // unless ordered (announcements.yml, which follows sb): Ansible's loader
-// keeps it in a pair without hashing it, and refuses only an alias to the
+// keeps it in a pair without hashing it. It refuses only an alias to the
 // item itself, which it then builds as a mapping, or to an `!!omap` or
-// `!!pairs` still open around it ("found unconstructable recursive node").
+// `!!pairs` it is still building ("found unconstructable recursive node").
+// That loader builds an `!!omap` or `!!pairs`, its items' keys and values,
+// and any `!!omap` or `!!pairs` among them at once, but fills a plain
+// mapping or list later, after the enclosing one is built: so such an
+// `!!omap` counts only on a path of those, not past a plain collection.
 // Each document has its own anchors.
 func yamlCollectionAliasKey(documents []*Node, ordered bool) *Node {
 	var found *Node
 	var defined map[string]*Node
-	open := map[*Node]bool{}
 	pairs := func(n *Node) bool {
-		return yamlTag(n) == yamlCoreTag+"omap" || yamlTag(n) == yamlCoreTag+"pairs"
+		return n.Kind == "sequence" && (yamlTag(n) == yamlCoreTag+"omap" || yamlTag(n) == yamlCoreTag+"pairs")
 	}
-	// walk checks n's keys; item is whether n is an !!omap or !!pairs item
+	// The !!omap and !!pairs nodes around the walk are numbered by their
+	// nesting (open, depth). Those numbered eager or more are the ones the
+	// loader is building at once around the node being walked: a plain
+	// mapping or list raises eager past every one around it.
+	open := map[*Node]int{}
+	depth, eager := 0, 0
+	building := func(target *Node) bool {
+		at, ok := open[target]
+		return ok && at >= eager
+	}
+	// walk checks n's keys. item is whether n is an !!omap or !!pairs item,
 	// whose keys Ansible's loader doesn't hash.
 	var walk func(n *Node, item bool)
 	walk = func(n *Node, item bool) {
@@ -643,13 +656,25 @@ func yamlCollectionAliasKey(documents []*Node, ordered bool) *Node {
 			// node names it too.
 			defined[n.Anchor] = n
 		}
-		open[n] = true
-		defer delete(open, n)
+		// An item's key and value are built with its !!omap or !!pairs; a
+		// plain mapping's or list's contents later, on their own.
+		if pairs(n) {
+			open[n] = depth
+			depth++
+			defer func() {
+				depth--
+				delete(open, n)
+			}()
+		} else if !item {
+			saved := eager
+			eager = depth
+			defer func() { eager = saved }()
+		}
 		for _, entry := range n.Entries {
 			if key := entry.Key; key != nil && key.Kind == "alias" {
 				target := defined[key.Value]
 				if target != nil && (target.Kind == "mapping" || target.Kind == "sequence") &&
-					(!item || target == n || open[target] && pairs(target)) {
+					(!item || target == n || building(target)) {
 					found = key
 					return
 				}

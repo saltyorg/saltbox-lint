@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -236,6 +237,34 @@ func TestParseErrorsAreLocated(t *testing.T) {
 // open around it, is refused in any YAML, as Ansible's loader refuses it
 // ("found unhashable key") and sb's reader of every config file: at the
 // alias, the first in document order.
+// The !!omap and !!pairs nodes being built are kept once, not copied at each
+// level: 20,000 nested !!omap once took 1.7 GB to check.
+func TestCollectionAliasKeyNestedOmapAllocation(t *testing.T) {
+	const depth = 20_000
+	data := "l: &l [1]\no: " + strings.Repeat("!!omap [{k: ", depth) + "!!omap [{*l : 1}]" + strings.Repeat("}]", depth) + "\n"
+	s, ds := Parse("roles/demo/vars/main.yml", []byte(data))
+	if len(ds) != 0 || len(s.Documents) != 1 {
+		t.Fatalf("%d problems, %d documents, want none and one: %+v", len(ds), len(s.Documents), ds)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	key := yamlCollectionAliasKey(s.Documents, false)
+	runtime.ReadMemStats(&after)
+	if key != nil {
+		t.Fatalf("key at %d, want none: Ansible's loader keeps it in a pair", key.Span.Start)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32<<20 {
+		t.Errorf("checking alias keys allocated %d bytes, want at most 32 MiB", allocated)
+	}
+	// The same nesting with the alias to the outermost !!omap, which the
+	// loader is still building.
+	data = "o: &o " + strings.Repeat("!!omap [{k: ", depth) + "!!omap [{*o : 1}]" + strings.Repeat("}]", depth) + "\n"
+	if _, ds = Parse("roles/demo/vars/main.yml", []byte(data)); len(ds) != 1 || ds[0].Span.Start != strings.Index(data, "*") {
+		t.Errorf("%d problems, want one at the alias: %+v", len(ds), ds)
+	}
+}
+
 func TestParseRefusesCollectionAliasKeys(t *testing.T) {
 	for _, data := range []string{
 		"x: &k {? *k : v}\n",
@@ -256,6 +285,13 @@ func TestParseRefusesCollectionAliasKeys(t *testing.T) {
 		"o: !!omap\n  - &i\n    *i : 1\n",
 		"l: &l [1]\no: !!omap [{k: {*l : 1}}]\n",
 		"l: &l [1]\no: [{*l : 1}]\n",
+		// The loader is still building the !!omap or !!pairs: the path
+		// passes only items, their keys and values, and nested ones.
+		"o: &o !!omap [{k: !!omap [{j: !!pairs [{*o : 1}]}]}]\n",
+		"o: !!omap [{k: &p !!pairs [{*p : 1}]}]\n",
+		"o: &o !!omap [!!map {k: !!omap [{*o : 1}]}]\n",
+		"o: &o !!omap [{k: [{j: 1}]}, {*o : 2}]\n",
+		"o: &o !!omap [&i {*o : 1}]\n",
 	} {
 		s, ds := Parse("roles/demo/defaults/main.yml", []byte(data))
 		at := strings.Index(data, "*")
@@ -288,6 +324,13 @@ func TestParseRefusesCollectionAliasKeys(t *testing.T) {
 		"x: &x [!!pairs [{*x : 1}]]\n",
 		"o: !!omap [&i {k: !!omap [{*i : 1}]}]\n",
 		"o: !!omap [{k: &v [!!omap [{*v : 1}]]}]\n",
+		// A plain mapping or list on the path is filled after the !!omap
+		// or !!pairs around it is built.
+		"o: &o !!omap [{k: {j: !!omap [{*o : 1}]}}]\n",
+		"o: &o !!omap [{k: [!!pairs [{*o : 1}]]}]\n",
+		"o: &o !!omap\n  - k:\n      - !!omap\n        - *o : 1\n",
+		"o: !!omap [{k: [&p !!omap [{j: [!!omap [{*p : 1}]]}]]}]\n",
+		"o: &o !!pairs [{k: [!!omap [{*o : 1}]]}]\n",
 	} {
 		if _, ds := Parse("roles/demo/defaults/main.yml", []byte(data)); len(ds) != 0 {
 			t.Errorf("%q: %+v, want no problem", data, ds)
