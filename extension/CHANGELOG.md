@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-13)
 
 - Check `announcements.yml` at the root of Saltbox and Sandbox against
   Saltbox's announcements contract version 1 (`schema/announcements.v1.md`):
