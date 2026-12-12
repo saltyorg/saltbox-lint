@@ -98,9 +98,10 @@ type conditionsDecoder struct {
 	lists      map[decodedKey]decoded
 	reported   map[problemKey]bool
 	// open are the nodes being decoded, from the entry's conditions down.
-	// What an alias copies (yamlCopies) never holds the alias, so none is
-	// met again inside itself; should one be, it is read as sb reads an
-	// alias inside its own anchor, a yamlBadValue.
+	// A file with an alias inside its own anchor is refused before its
+	// conditions are read (yamlSelfAliasMessage), so none is met again
+	// inside itself; should one be, it is read as a scalar, so decoding
+	// always ends.
 	open map[*Node]bool
 }
 

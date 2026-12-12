@@ -34,10 +34,13 @@ const yamlCollectionKeyHint = "Use a scalar as the key: Ansible's loader can't u
 // sb reads, and sb's words for it: deeper than limit, counted as sb counts,
 // each open collection and an alias as the height of what it names, or
 // brackets deeper than flowLimit. sb's same pass over the document refuses
-// a mapping key that is a collection, or an alias to a finished one, there
-// too, whichever comes first. It is nil when the document has neither.
+// a mapping key that is a collection, or an alias to one, finished or still
+// open around the alias, there too, whichever comes first. It is nil when
+// the document has neither.
 func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, flowLimit int) (*Node, string) {
 	heights := map[*Node]int{}
+	// walking are the collections open around the node being walked.
+	walking := map[*Node]bool{}
 	var stop *Node
 	message := ""
 	// height walks n, open collections and flow brackets deep, and returns
@@ -49,9 +52,9 @@ func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, fl
 		}
 		switch n.Kind {
 		case "alias":
-			// A node's height is recorded when its walk ends: what an alias
-			// copies has ended (yamlCopies), and a yamlBadValue, or a node
-			// still being walked, has none.
+			// A node's height is recorded when its walk ends. An alias
+			// inside its own anchor's collection, still being walked, adds
+			// none, as sb counts it.
 			h := heights[anchors[n]]
 			if open+h > limit {
 				stop, message = n, yamlTooDeepMessage
@@ -73,12 +76,14 @@ func yamlTreeTooDeep(root *Node, anchors map[*Node]*Node, data []byte, limit, fl
 			stop, message = n, yamlTooDeepMessage
 			return 0
 		}
+		walking[n] = true
+		defer delete(walking, n)
 		tallest := 0
 		for _, entry := range n.Entries {
 			if key := entry.Key; key != nil && stop == nil {
 				switch {
 				case key.Kind == "mapping", key.Kind == "sequence",
-					key.Kind == "alias" && heights[anchors[key]] > 0:
+					key.Kind == "alias" && (heights[anchors[key]] > 0 || walking[anchors[key]]):
 					stop, message = key, yamlCollectionKeyMessage
 					return 0
 				}

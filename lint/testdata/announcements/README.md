@@ -48,17 +48,31 @@ same; Ansible's loader, which shares what an alias names, has none. The
 cases valid-limit-aliases and invalid-limit-aliases hold 1,000 and 1,001
 aliases of a 100-node list.
 
-An alias inside the collection its anchor names, such as `x: &a [*a]`, is
-read as sb reads it. saphyr records an anchor when its collection ends, so
-there the alias names nothing yet: a BadValue, which costs nothing, counts
-as one node in a later copy of the collection, and which sb calls a scalar
-of no type a field takes. In a field it is ANN-F004 ("must be a string, not
-a scalar"), in conditions ANN-C001, ANN-C002 or ANN-C010, at the alias. As
-an entry key it isn't reported, and elsewhere it isn't read. Ansible's
-loader builds a collection that holds itself instead, and accepts all of
-these but one used as a mapping key, which it can't hash; sb accepts that
-too, and so does the linter. Each such file was compared with sb, and
-following aliases never meets the same node again inside itself.
+An alias inside its own anchor's collection, at any depth (`x: &a [*a]`,
+`x: &a [&b [*a]]`), is ANN-F001, "syntax error: an alias inside its own
+anchor", at the alias's `*`, wherever it is: a value, a field, a condition,
+a merge key's value or list, an `!!omap` or `!!pairs` item, or a key sb
+never reads. Only the first is reported, as the file's one problem. This
+is sb's decision D35 (the maintainer, 2026-12-12): saphyr records an anchor
+when its collection ends, so such an alias reads as a bad value, and
+Ansible's loader builds a structure that holds itself or, as an `!!omap`
+or `!!pairs` item or in a merge key's list, refuses it. sb refuses it after
+what its first pass over the stream refuses (a syntax error, a collection
+key, nesting past its limits, and the first node Ansible's constructor
+refuses, anywhere in the file) and before what its loader finds (duplicate
+keys, the alias budget, the fields). So `x: &a [*a]` then `y: {<<: *a}`
+is the merge's ANN-F004 at `*a` in `y`, the list holding an alias that
+isn't a mapping.
+
+As a mapping key such an alias is a collection key: ANN-F001, "a mapping
+key must be a scalar, not a collection", at the alias, in document order
+with the first pass's other refusals (`x: &k {? *k : v}`; `x: &k` then
+`  *k : v`). Ansible's loader refuses it too ("found unhashable key").
+
+sb's build for D35 isn't committed yet: these files were compared with a
+build of sb-rust's working tree of 2026-12-12, which names no commit
+(sha256 09f803e0...), and the conformance cases for D35 come with the
+contract's next Saltbox commit.
 
 An alias has no tag or anchor of its own. `message: !!str *a`, `!foo *a`,
 `&b *a`, and a property on the line before the alias, in block or flow

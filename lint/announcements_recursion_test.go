@@ -2,98 +2,100 @@ package lint
 
 import (
 	"fmt"
-	"maps"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// An alias inside the collection its anchor names is read as sb reads it:
-// saphyr 0.3.3's loader records an anchor when its collection ends, so the
-// alias names nothing yet and becomes a BadValue, which sb calls a scalar.
-// Ansible's loader builds a collection holding itself instead, and accepts
-// each of these files. Each row is the unverified sb build of 355a407d's
-// answer, at its position where sb gives one; the conditions problems, for
-// which sb gives none, are at the alias.
+// An alias inside its own anchor's collection, at any depth, is ANN-F001
+// wherever it is, at its `*` (sb's decision D35): Ansible's loader builds a
+// structure that holds itself, saphyr a bad value, and sb refuses the file.
+// As a mapping key it is a collection key, which sb's pre-pass refuses in
+// document order with the nesting limits. Only the first is reported.
 func TestAnnouncementsRecursiveAliases(t *testing.T) {
 	entry := "announcements:\n  - &e\n    date: \"2027-01-10\"\n    title: T\n    message: m\n"
-	for _, c := range []struct {
-		name, text, code, message, span string
-	}{
-		{"a list holding itself", "x: &a [*a]\nannouncements: []\n", "", "", ""},
-		{"a mapping holding itself", "x: &a {k: *a}\nannouncements: []\n", "", "", ""},
-		{"block list", "x: &a\n  - *a\nannouncements: []\n", "", "", ""},
-		{"block mapping", "x: &a\n  k: *a\nannouncements: []\n", "", "", ""},
-		{"through an inner anchor", "x: &a [&b [*a]]\nannouncements: []\n", "", "", ""},
-		{"to the inner anchor", "x: &a [&b [*b]]\nannouncements: []\n", "", "", ""},
-		{"then aliased whole", "x: &a [1, *a, 2]\ny: *a\nannouncements: []\n", "", "", ""},
-		{"as its own key", "x: &a {*a : 1}\nannouncements: []\n", "", "", ""},
-		{"merged into itself", "x: &a {<<: *a}\nannouncements: []\n", "", "", ""},
-		{"merged in a list", "x: &a [{<<: *a}]\nannouncements: []\n", "", "", ""},
-		{"a root key holding the root", "root: &r\n  announcements: *r\n", "", "", ""},
-		{"an entry in its conditions", "announcements:\n  - &e\n    date: \"2027-01-10\"\n    title: T\n    message: m\n    conditions:\n      - any: [*e]\n",
-			announcementNotAMapping, "conditions[0].any[0]: must be a mapping with one kind, not a scalar", "*e"},
-		{"conditions in themselves", "announcements:\n  - date: \"2027-01-10\"\n    title: T\n    message: m\n    conditions: &c\n      - any: *c\n",
-			announcementNotAList, "conditions[0].any: must be a list, not a scalar", "*c"},
-		{"an entry's conditions", entry + "    conditions: *e\n", announcementNotAList, "conditions: must be a list, not a scalar", "*e"},
-		{"a folder", entry + "    conditions:\n      - folder: *e\n", announcementNotAString, "conditions[0].folder: must be a string, not a scalar", "*e"},
-		{"a date", "announcements:\n  - &e\n    date: *e\n    title: T\n    message: m\n", announcementFieldType, "announcements[0].date: must be a string, not a scalar", "*e"},
-		{"a title", "announcements:\n  - &e\n    date: \"2027-01-10\"\n    title: *e\n    message: m\n", announcementFieldType, "announcements[0].title: must be a string, not a scalar", "*e"},
-		{"a message", "announcements:\n  - &e\n    date: \"2027-01-10\"\n    title: T\n    message: *e\n", announcementFieldType, "announcements[0].message: must be a string, not a scalar", "*e"},
-		{"a legacy field", entry + "    required_folder: *e\n", announcementFieldType, "announcements[0].required_folder: must be a string, not a scalar", "*e"},
-		{"a migration", entry + "    migration: *e\n", announcementFieldType, "announcements[0].migration: must be a mapping, not a scalar", "*e"},
-		{"migration.required", entry + "    migration:\n      required: *e\n      tag: v1\n", announcementFieldType, "announcements[0].migration.required: must be a bool, not a scalar", "*e"},
-		{"the entry list in itself", "announcements: &l\n  - *l\n", announcementFieldType, "announcements[0]: must be a mapping, not a scalar", "*l"},
-		{"the root in an entry", "&r\nannouncements: [*r]\n", announcementFieldType, "announcements[0]: must be a mapping, not a scalar", "*r"},
-		// sb's entry has no key for it; Ansible's loader refuses a
-		// collection as a key ("found unhashable key"), sb doesn't.
-		{"an entry key", entry + "    *e : 1\n", "", "", ""},
+	for _, c := range []struct{ name, text, at string }{
+		{"a list holding itself", "x: &a [*a]\nannouncements: []\n", "*a]"},
+		{"a mapping holding itself", "x: &a {k: *a}\nannouncements: []\n", "*a}"},
+		{"block list", "x: &a\n  - *a\nannouncements: []\n", "*a\n"},
+		{"block mapping", "x: &a\n  k: *a\nannouncements: []\n", "*a\n"},
+		{"through an inner anchor", "x: &a [&b [*a]]\nannouncements: []\n", "*a]"},
+		{"to the inner anchor", "x: &a [&b [*b], *a]\nannouncements: []\n", "*b]"},
+		{"deep inside", "x: &a {k: [{j: [*a]}]}\nannouncements: []\n", "*a]"},
+		{"then aliased whole", "x: &a [1, *a, 2]\ny: *a\nannouncements: []\n", "*a, 2"},
+		{"the first of two", "x: &a [*a]\ny: &b [*b]\nannouncements: []\n", "*a]"},
+		{"on a later line", "x: &a [\n*a]\nannouncements: []\n", "*a]"},
+		{"merged into itself", "x: &a {b: 1, <<: *a}\nannouncements: []\n", "*a}"},
+		{"merged in a list", "x: &a [1, {<<: *a}]\nannouncements: []\n", "*a}"},
+		{"merged as a list item", "x: &a [{<<: [*a]}]\nannouncements: []\n", "*a]"},
+		{"an omap item", "x: &a !!omap [*a]\nannouncements: []\n", "*a]"},
+		{"in an omap item", "x: &a !!omap [{k: *a}]\nannouncements: []\n", "*a}"},
+		{"a pairs item", "x: &a !!pairs [{k: 1}, *a]\nannouncements: []\n", "*a]"},
+		{"a root key holding the root", "root: &r\n  announcements: *r\n", "*r"},
+		{"the root in an entry", "&r\nannouncements: [*r]\n", "*r"},
+		{"the entry list in itself", "announcements: &l\n  - *l\n", "*l"},
+		{"an entry in its conditions", entry + "    conditions:\n      - any: [*e]\n", "*e"},
+		{"a condition in itself", "announcements:\n  - date: \"2027-01-10\"\n    title: T\n    message: m\n    conditions:\n      - &c {any: [*c]}\n", "*c"},
+		{"conditions in themselves", "announcements:\n  - date: \"2027-01-10\"\n    title: T\n    message: m\n    conditions: &c\n      - any: *c\n", "*c"},
+		{"a field", "announcements:\n  - &e\n    date: \"2027-01-10\"\n    title: T\n    message: *e\n", "*e"},
+		{"a migration", entry + "    migration: *e\n", "*e"},
+		// sb's pre-pass refuses neither before it; its loader's problems
+		// come after.
+		{"before a duplicate key", "x: &a [*a]\nx: 1\nannouncements: []\n", "*a]"},
+		{"after a duplicate key", "x: 1\nx: &a [*a]\nannouncements: []\n", "*a]"},
+		{"before an entry's problem", "announcements:\n  - date: 5\n    title: T\n    message: m\nx: &a [*a]\n", "*a]"},
+		{"in a root list", "&a [*a]\n", "*a]"},
+		{"before the alias budget", "a: &a [x, x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\ne: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]\nf: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e, *e]\nx: &s [*s]\nannouncements: []\n", "*s]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.code == "" {
-				if ds := announcementFindings(t, c.text); len(ds) != 0 {
-					t.Errorf("%q: %+v, want no problem", c.text, ds)
-				}
-				return
-			}
-			d := assertAnnouncement(t, c.text, c.code, c.message, c.span)
-			if want := strings.LastIndex(c.text, c.span); d.Span.Start != want {
-				t.Errorf("%q: at %d, want the last %s at %d", c.text, d.Span.Start, c.span, want)
+			d := assertAnnouncement(t, c.text, announcementYAMLSyntax, yamlSelfAliasMessage+" [ANN-F001]", c.at[:2])
+			if want := strings.Index(c.text, c.at); d.Span.Start != want || d.Expected != yamlSelfAliasHint {
+				t.Errorf("at %d with hint %q, want %d", d.Span.Start, d.Expected, want)
 			}
 		})
 	}
-}
-
-// An alias inside its own anchor copies nothing and costs nothing; a later
-// copy of the anchor holds it as one node. With [*b, "v0" .. "v97"], 100
-// nodes, 1,000 aliases pass and 1,001 fail at the last, as in sb.
-func TestAnnouncementsRecursiveAliasBudget(t *testing.T) {
-	items := "*b"
-	for i := range 98 {
-		items += fmt.Sprintf(", \"v%d\"", i)
+	// As a mapping key it is a collection key, which comes first in
+	// document order with the other pre-pass refusals.
+	for _, c := range []struct{ name, text, at string }{
+		{"a flow key", "x: &k {? *k : v}\nannouncements: []\n", "*k"},
+		{"a block key", "x: &k\n  *k : v\nannouncements: []\n", "*k"},
+		{"a key inside", "x: &k [{? *k : v}]\nannouncements: []\n", "*k"},
+		{"a set item", "x: &a !!set {? *a}\nannouncements: []\n", "*a"},
+		{"an entry key", entry + "    *e : 1\n", "*e"},
+		{"after a self-alias value", "x: &a [*a]\ny: &k {? *k : v}\nannouncements: []\n", "*k"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := assertAnnouncement(t, c.text, announcementYAMLSyntax, yamlCollectionKeyMessage+" [ANN-F001]", "*")
+			if want := strings.LastIndex(c.text, c.at); d.Span.Start != want {
+				t.Errorf("at %d, want %d", d.Span.Start, want)
+			}
+		})
 	}
-	text := func(n int) string {
-		return "base: &b [" + items + "]\nx: [" + strings.TrimSuffix(strings.Repeat("*b, ", n), ", ") + "]\nannouncements: []\n"
+	// What sb's pre-pass refuses comes first: its constructor's refusals,
+	// a later collection key, a second document, an anchor defined twice.
+	for _, c := range []struct{ name, text, code, message, span string }{
+		{"an unknown tag after", "x: &a [*a]\ny: !foo 1\nannouncements: []\n", announcementYAMLSyntax, "no constructor", "!foo 1"},
+		{"a merge of the list after", "x: &a [*a]\ny: {<<: *a}\nannouncements: []\n", announcementFieldType, "not a list of other nodes", "*a"},
+		{"a merge scalar after", "x: &a [*a]\ny: {<<: 1}\nannouncements: []\n", announcementFieldType, "not a scalar", "1"},
+		{"a collection key after", "x: &a [*a]\ny: {[1]: 2}\nannouncements: []\n", announcementYAMLSyntax, yamlCollectionKeyMessage, "["},
+		{"a second document", "x: &a [*a]\nannouncements: []\n---\nb: 1\n", announcementYAMLSyntax, "a second document", "---"},
+		{"an anchor defined twice after", "x: &a [*a]\ny: &a 1\nannouncements: []\n", announcementYAMLSyntax, "defined twice", "&a 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			assertAnnouncement(t, c.text, c.code, c.message, c.span)
+		})
 	}
-	if ds := announcementFindings(t, text(1000)); len(ds) != 0 {
-		t.Errorf("1,000 aliases: %+v", ds)
-	}
-	ds := announcementFindings(t, text(1001))
-	if len(ds) != 1 || ds[0].Message != yamlAliasBudgetMessage+" [ANN-F001]" || ds[0].Span.Start != strings.LastIndex(text(1001), "*b") {
-		t.Errorf("1,001 aliases: %+v, want the budget at the last alias", ds)
-	}
-	// The recursive alias alone costs nothing, however many there are.
-	s, parse := Parse(announcementsPath, []byte("x: &a ["+strings.TrimSuffix(strings.Repeat("*a, ", 50), ", ")+"]\n"))
-	if len(parse) != 0 {
-		t.Fatal(parse)
-	}
-	copies, refusal := yamlConstructRefusal(s.Documents[0])
-	if refusal != nil {
-		t.Fatal(refusal)
-	}
-	if at := yamlAliasBudget(s.Documents[0], copies, 0); at != nil {
-		t.Errorf("aliases inside their anchor spent the budget at %+v", at.Span)
+	// An alias to a collection that has ended, or to a scalar, isn't one.
+	for _, text := range []string{
+		"x: &a [1]\ny: [*a]\nz: {k: *a}\nannouncements: []\n",
+		"x: &a [1, &b [2]]\ny: *b\nz: *a\nannouncements: []\n",
+		"x: [&a 1, *a]\nannouncements: []\n",
+		"x: &a\ny: *a\nannouncements: []\n",
+		"x: &a [1, &b 2, *b]\nannouncements: []\n",
+	} {
+		if ds := announcementFindings(t, text); len(ds) != 0 {
+			t.Errorf("%q: %+v, want no problem", text, ds)
+		}
 	}
 }
 
@@ -129,7 +131,7 @@ func TestAnnouncementsGeneratedAliasFiles(t *testing.T) {
 		s, parse := Parse(announcementsPath, []byte(text))
 		if len(parse) == 0 && len(s.Documents) > 0 {
 			parsed++
-			if _, aliasesInside, _ := yamlAnchors(s.Documents[0]); slices.Contains(slices.Collect(maps.Values(aliasesInside)), true) {
+			if _, _, first, _ := yamlAnchors(s.Documents[0]); first != nil {
 				recursive++
 			}
 		}

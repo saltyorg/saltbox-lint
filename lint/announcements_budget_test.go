@@ -60,7 +60,7 @@ func TestAnnouncementsAliasBudgetCounting(t *testing.T) {
 		if len(parse) != 0 {
 			t.Fatalf("%s: %v", c.name, parse)
 		}
-		anchors, refusal := yamlConstructRefusal(s.Documents[0])
+		anchors, _, refusal := yamlConstructRefusal(s.Documents[0])
 		if refusal != nil {
 			t.Fatalf("%s: %+v", c.name, refusal)
 		}

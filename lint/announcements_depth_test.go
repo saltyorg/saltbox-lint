@@ -134,7 +134,7 @@ func TestAnnouncementsDepthOfTheTree(t *testing.T) {
 	if len(parse) != 0 {
 		t.Fatal(parse)
 	}
-	anchors, _ := yamlConstructRefusal(s.Documents[0])
+	anchors, _, _ := yamlConstructRefusal(s.Documents[0])
 	// The root, b's sequence and mapping, and *a's two sequences: 5.
 	if at := treeStop(s, anchors, 5); at != nil {
 		t.Errorf("refused at %q within 5", text[at.Span.Start:at.Span.End])
@@ -232,7 +232,7 @@ func TestAnnouncementsDepthScanMatchesTheTree(t *testing.T) {
 			continue
 		}
 		checked++
-		anchors, _ := yamlConstructRefusal(s.Documents[0])
+		anchors, _, _ := yamlConstructRefusal(s.Documents[0])
 		tree := depthBy(func(limit int) bool { return treeStop(s, anchors, limit) == nil })
 		scan := depthBy(func(limit int) bool { return scanStop([]byte(text), limit) < 0 })
 		if scan != tree {

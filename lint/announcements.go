@@ -149,7 +149,7 @@ func loadAnnouncements(s *Source) *announcementsFile {
 		return f
 	}
 	root := s.Documents[0]
-	anchors, refusal := yamlConstructRefusal(root)
+	anchors, selfAlias, refusal := yamlConstructRefusal(root)
 	f.anchors = anchors
 	// The parse's pre-scan (yamlTooDeepOffset) found no nesting past sb's
 	// limits; the parsed tree is counted too. sb refuses it before anything
@@ -164,6 +164,12 @@ func loadAnnouncements(s *Source) *announcementsFile {
 	}
 	if refusal != nil {
 		f.fileProblem(refusal.code, refusal.message, refusal.node)
+		return f
+	}
+	// sb refuses the file for its first alias inside its own anchor, after
+	// its pre-pass and before its loader (decision D35).
+	if selfAlias != nil {
+		f.problems = append(f.problems, announcementProblem{code: announcementYAMLSyntax, text: yamlSelfAliasMessage, expected: yamlSelfAliasHint, span: selfAlias.Span})
 		return f
 	}
 	f.duplicateKeys(root)
@@ -367,10 +373,6 @@ func (f *announcementsFile) decodeEntry(n *Node, path string, number int) *annou
 		key := f.deref(field.Key)
 		identity := ""
 		switch {
-		case key != nil && key.Kind == yamlBadValue:
-			// sb's entry has no key for it: a key that is an alias inside
-			// its own anchor is not reported.
-			continue
 		case key != nil && yamlNodeKind(key) == "scalar" && announcementMergeKey(key):
 			identity = "<<merge"
 		case key != nil && yamlNodeKind(key) == "scalar":
