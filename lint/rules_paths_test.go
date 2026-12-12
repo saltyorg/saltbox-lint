@@ -217,9 +217,17 @@ func TestPathsRoleVarAliasScale(t *testing.T) {
 			}
 		})
 	}
+	// The 99 added aliases cost 7 allocations (map entries and the holder
+	// list growing) with the collector off. Otherwise each count can be 2
+	// higher when a collection runs during the call, and under the race
+	// detector 3 higher when sync.Pool has dropped fmt's printer on
+	// purpose, so over 200 race runs the difference went from 2 to 12. A
+	// bound of one allocation per added alias leaves room for that;
+	// rescanning the anchors for each alias costs thousands per alias. A
+	// ten times longer chain costs ten times as much, not a hundred.
 	one, hundred, short := allocations(10000, 1), allocations(10000, 100), allocations(1000, 100)
-	if hundred > one+10 || hundred > 12*short {
-		t.Fatalf("allocations: 10,000 anchors with 1 alias %.0f, with 100 aliases %.0f; 1,000 anchors with 100 aliases %.0f", one, hundred, short)
+	if perAlias := (hundred - one) / 99; perAlias > 1 || hundred > 12*short {
+		t.Fatalf("allocations: 10,000 anchors with 1 alias %.0f, with 100 aliases %.0f (%.2f for each added alias, at most 1); 1,000 anchors with 100 aliases %.0f (more than a twelfth of 10,000's: %t)", one, hundred, perAlias, short, hundred > 12*short)
 	}
 	// Every alias to the chain still brings the call in its first value along.
 	input := pathsAliasChain(10000, 100, true)

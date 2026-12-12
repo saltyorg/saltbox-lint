@@ -443,9 +443,15 @@ func TestRoleMetadataOldNamesScale(t *testing.T) {
 			}
 		})
 	}
+	// Both counts were 28 in each of 400 runs, race and not, but the
+	// runtime can add a few: a collection, or under the race detector a
+	// sync.Pool item dropped on purpose. AllocsPerRun averages 10 calls,
+	// rounding down, so those rarely show. A bound of one allocation per
+	// 100 added roles leaves room for them; comparing with every role costs
+	// about 100 per role.
 	small, large := allocations(catalog(20, "")), allocations(catalog(2000, ""))
-	if large > small {
-		t.Fatalf("checking one role allocated %.0f times among 2000 roles, %.0f among 20", large, small)
+	if perRole := (large - small) / (2000 - 20); perRole > 0.01 {
+		t.Fatalf("checking one role allocated %.0f times among 2000 roles, %.0f among 20 (%.3f for each added role, at most 0.01)", large, small, perRole)
 	}
 	// The indexes still find a name two roles far apart share.
 	c := catalog(2000, "role0000_old0")
