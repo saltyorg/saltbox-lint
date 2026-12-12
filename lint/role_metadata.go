@@ -147,6 +147,9 @@ type roleCatalog struct {
 	local, localRetired       map[string]*roleMeta
 	external, externalRetired map[string]*roleMeta
 	owned                     map[string][]ownedKey
+	// live is every live role the project resolves, each once: the
+	// project's roles, then Saltbox's that the project doesn't shadow.
+	live []*roleMeta
 }
 
 func newRoleCatalog(metas []*roleMeta) *roleCatalog {
@@ -173,6 +176,7 @@ func newRoleCatalog(metas []*roleMeta) *roleCatalog {
 			if live[role].external && c.local[role] != nil {
 				continue
 			}
+			c.live = append(c.live, live[role])
 			for _, key := range live[role].ownedKeys() {
 				c.owned[key.name] = append(c.owned[key.name], key)
 			}

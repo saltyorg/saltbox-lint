@@ -39,6 +39,9 @@
     `[ANN-F010]`; SARIF results also carry it as the `code` property.
 - `role-metadata-schema` reports a role metadata file with more than one
   YAML document, which sb refuses.
+- `role-metadata-schema` reports a `renamed_from` old name that another key
+  or another live role also lists, or that is a variable in use: a key a
+  role's metadata owns or a `renamed_from` key.
 - In other YAML files, a mapping key that is an alias to a list or a mapping
   is a `yaml-syntax` error, as Ansible's loader refuses it (an `!!omap` or
   `!!pairs` item's own key aside).

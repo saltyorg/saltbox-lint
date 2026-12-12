@@ -597,3 +597,51 @@ func TestChangedTemplateDependenciesAndExclusions(t *testing.T) {
 		t.Fatalf("excluded template selected: %+v", p.Selection)
 	}
 }
+
+// A role's old names depend on every other live role's metadata: when only
+// another role's file changes, --changed-since selects this role's file
+// again and reports on both, as a full run does. The editor re-checks from
+// the same record, which observes the metadata directories.
+func TestChangedRoleMetadataOldNames(t *testing.T) {
+	const (
+		sonarrPath = "roles/sonarr/meta/saltbox_role.yml"
+		radarrPath = "roles/radarr/meta/saltbox_role.yml"
+		paths      = "paths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	)
+	root := changedFixture(t)
+	putFile(t, root, "saltbox.yml", "- hosts: localhost\n")
+	putFile(t, root, metadataSchemaPath, string(metadataSchemaFixture(t)))
+	putFile(t, root, sonarrPath, "schema: 1\ninstances:\n  multi: [\"sonarr\"]\n"+paths+"renamed_from:\n  sonarr_role_paths_folder:\n    - {name: \"arr_old\"}\n")
+	putFile(t, root, radarrPath, "schema: 1\ninstances:\n  multi: [\"radarr\"]\n"+paths)
+	commitChangedFixture(t, root)
+	putFile(t, root, radarrPath, "schema: 1\ninstances:\n  multi: [\"radarr\"]\n"+paths+"renamed_from:\n  radarr_role_paths_folder:\n    - {name: \"arr_old\"}\n")
+	p := loadChangedTest(t, root, "HEAD")
+	if !p.Selected[sonarrPath] || !p.Selected[radarrPath] {
+		t.Fatalf("selection=%+v", p.Selection)
+	}
+	var reported []string
+	for _, d := range Analyze(p, Rules()) {
+		if d.RuleID == "role-metadata-schema" && strings.Contains(d.Message, "lists `arr_old`") {
+			reported = append(reported, d.Path)
+		}
+	}
+	if !slices.Equal(reported, []string{radarrPath, sonarrPath}) {
+		t.Fatalf("reported in %q", reported)
+	}
+	for _, source := range p.Dependencies.Sources {
+		if source.Path != sonarrPath {
+			continue
+		}
+		var dirs []string
+		for _, d := range source.Directories {
+			if d.MetadataOnly {
+				dirs = append(dirs, d.Path)
+			}
+		}
+		if !slices.Equal(dirs, []string{"resources/roles", "roles", "roles_retired"}) {
+			t.Fatalf("metadata context %v", dirs)
+		}
+		return
+	}
+	t.Fatal("no dependency record for sonarr's metadata")
+}

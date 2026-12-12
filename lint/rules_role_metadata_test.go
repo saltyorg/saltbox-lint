@@ -2,6 +2,7 @@ package lint
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,11 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"retired without date", "roles_retired/gone.yml", "schema: 1\ninstances:\n  single: \"gone\"\n", "needs retired", "", nil},
 		{"retired in live role", immichPath, base + "retired: \"2026-01-01\"\n", "only allowed in roles_retired", "\"2026-01-01\"", nil},
 		{"live and retired", "roles_retired/immich.yml", "schema: 1\ninstances:\n  single: \"immich\"\nretired: \"2026-01-01\"\n", "both live and retired", "", map[string]string{immichPath: base}},
+		// sb's two rules for one file (sb-rust d42a0aa9 metadata.rs), at the
+		// later old name, in sb's words.
+		{"old name under two keys", immichPath, validImmich + "renamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_old\"}\n  immich_role_paths_location:\n    - {name: \"immich_x\"}\n    - {name: \"immich_old\"}\n", "`renamed_from.immich_role_paths_location` lists `immich_old`, which `renamed_from.immich_role_paths_folder` lists too", "\"immich_old\"", nil},
+		{"old name that is a renamed_from key", immichPath, validImmich + "renamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_role_paths_location\"}\n  immich_role_paths_location:\n    - {name: \"immich_x\"}\n", "`renamed_from.immich_role_paths_folder` lists `immich_role_paths_location`, which is also a key of `renamed_from`", "\"immich_role_paths_location\"", nil},
+		{"old name the role owns", immichPath, validImmich + "renamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_instances\"}\n", "`renamed_from.immich_role_paths_folder` lists `immich_instances`, which this role's metadata owns", "\"immich_instances\"", nil},
 		{"renamed bare string", immichPath, base + "renamed_from:\n  immich_role_x:\n    - \"immich_x\"\n", "want object", "\"immich_x\"", nil},
 		{"renamed empty mapping", immichPath, base + "renamed_from:\n  immich_role_x:\n    - {}\n", "missing property 'name'", "{}", nil},
 		{"empty renamed_from", immichPath, base + "renamed_from: {}\n", "minProperties", "{}", nil},
@@ -278,5 +284,101 @@ func TestRoleRenamedReference(t *testing.T) {
 				t.Fatalf("unexpected %+v", ds)
 			}
 		})
+	}
+}
+
+// An old name keeps one meaning across the live roles: no two roles list it,
+// and it is no role's current variable. Both roles' files report a name they
+// share, each related to the other; retired roles take no part.
+func TestRoleMetadataOldNamesAcrossRoles(t *testing.T) {
+	const (
+		sonarrPath = "roles/sonarr/meta/saltbox_role.yml"
+		radarrPath = "roles/radarr/meta/saltbox_role.yml"
+		sonarr     = "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+		radarr     = "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"
+	)
+	renames := func(key, old string) string {
+		return "renamed_from:\n  " + key + ":\n    - {name: \"" + old + "\"}\n"
+	}
+	type finding struct{ path, message, span, related string }
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []finding
+	}{
+		{"distinct old names", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "sonarr_old"), radarrPath: radarr + renames("radarr_role_paths_folder", "radarr_old")}, nil},
+		// A retired role neither owns nor lists anything.
+		{"retired roles", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "gone_name"), radarrPath: radarr + renames("radarr_role_paths_folder", "gone_old"), "roles_retired/gone.yml": "schema: 1\nretired: \"2026-01-01\"\ninstances:\n  single: \"gone\"\n" + renames("gone_name", "gone_old")}, nil},
+		{"listed by two roles", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "arr_old"), radarrPath: radarr + renames("radarr_role_paths_folder", "arr_old")}, []finding{
+			{radarrPath, "`renamed_from.radarr_role_paths_folder` lists `arr_old`, which role `sonarr`'s `renamed_from.sonarr_role_paths_folder` lists too", "\"arr_old\"", sonarrPath},
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `arr_old`, which role `radarr`'s `renamed_from.radarr_role_paths_folder` lists too", "\"arr_old\"", radarrPath},
+		}},
+		{"another role's owned key", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_paths_location"), radarrPath: radarr}, []finding{
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_paths_location`, which role `radarr`'s metadata owns", "\"radarr_role_paths_location\"", radarrPath},
+		}},
+		{"another role's renamed_from key", map[string]string{sonarrPath: sonarr + renames("sonarr_role_paths_folder", "radarr_role_api_key"), radarrPath: radarr + renames("radarr_role_api_key", "radarr_api_key"), "roles/radarr/defaults/main.yml": "radarr_role_api_key: x\n"}, []finding{
+			{sonarrPath, "`renamed_from.sonarr_role_paths_folder` lists `radarr_role_api_key`, which is a key of role `radarr`'s `renamed_from`", "\"radarr_role_api_key\"", radarrPath},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := metadataFindings(t, metadataProject(t, tc.files))
+			if len(ds) != len(tc.want) {
+				t.Fatalf("got %+v, want %+v", ds, tc.want)
+			}
+			for i, want := range tc.want {
+				d := ds[i]
+				data := tc.files[d.Path]
+				if d.Path != want.path || d.Message != want.message || data[d.Span.Start:d.Span.End] != want.span || len(d.Related) != 1 || d.Related[0].Path != want.related {
+					t.Errorf("finding %d=%+v, want %+v", i, d, want)
+				}
+			}
+		})
+	}
+}
+
+// Sandbox's roles and Saltbox's are one namespace. Only Sandbox's file is
+// in the project, so only it reports, naming Saltbox's role without a
+// related location outside the project.
+func TestRoleMetadataOldNamesWithSaltbox(t *testing.T) {
+	sandbox, saltbox := t.TempDir(), t.TempDir()
+	putFile(t, sandbox, "sandbox.yml", "- hosts: all\n")
+	putFile(t, sandbox, "roles/tool/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"tool\"\nrenamed_from:\n  tool_name:\n    - {name: \"plex_old\"}\n    - {name: \"plex_name\"}\n")
+	putFile(t, saltbox, "saltbox.yml", "- hosts: all\n")
+	putFile(t, saltbox, metadataSchemaPath, string(metadataSchemaFixture(t)))
+	putFile(t, saltbox, "roles/plex/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"plex\"\nrenamed_from:\n  plex_name:\n    - {name: \"plex_old\"}\n")
+	p, err := Load(t.Context(), Options{Paths: []string{sandbox}, SaltboxRoot: saltbox, SaltboxRootRequired: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range metadataFindings(t, p) {
+		if d.Path != "roles/tool/meta/saltbox_role.yml" || len(d.Related) != 0 {
+			t.Errorf("unexpected %+v", d)
+		}
+		got = append(got, d.Message)
+	}
+	want := []string{
+		"`renamed_from.tool_name` lists `plex_old`, which Saltbox's role `plex`'s `renamed_from.plex_name` lists too",
+		"`renamed_from.tool_name` lists `plex_name`, which Saltbox's role `plex`'s metadata owns",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// sb refuses a file that breaks its own two rules, so announcements-role
+// gives the role ANN-C050; a name another role shares leaves the file
+// readable, as sb reads it.
+func TestRoleMetadataOldNamesReadable(t *testing.T) {
+	p := metadataProject(t, map[string]string{
+		"roles/twice/meta/saltbox_role.yml":  "schema: 1\ninstances:\n  single: \"twice\"\nrenamed_from:\n  twice_name:\n    - {name: \"twice_old\"}\n  twice_role_x:\n    - {name: \"twice_old\"}\n",
+		"roles/shared/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"shared\"\nrenamed_from:\n  shared_name:\n    - {name: \"twice_old\"}\n",
+	})
+	catalog := projectRoleCatalog(p)
+	if roleMetadataReadable(p, catalog.lookup("twice")) {
+		t.Error("a file sb refuses is readable")
+	}
+	if !roleMetadataReadable(p, catalog.lookup("shared")) {
+		t.Error("a file sb reads is unreadable")
 	}
 }

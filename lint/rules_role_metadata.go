@@ -313,6 +313,7 @@ func roleMetadataFileProblems(p *Project, m *roleMeta, report func(*Node, string
 	}
 	ds = append(ds, metadataStyle(m, report, quoting)...)
 	ds = append(ds, metadataTemplates(m, report)...)
+	ds = append(ds, metadataOldNames(m, report)...)
 	retired := m.document.Get("retired")
 	switch {
 	case m.retired && retired == nil:
@@ -321,6 +322,39 @@ func roleMetadataFileProblems(p *Project, m *roleMeta, report func(*Node, string
 		ds = append(ds, report(retired, "retired: is only allowed in roles_retired/<role>.yml", "Remove retired: from a live role's metadata."))
 	}
 	return ds, true
+}
+
+// metadataOldNames applies sb's rule that an old name means one thing in a
+// file: never a key of renamed_from, never listed under two keys. sb refuses
+// the file for either, so announcements-role's ANN-C050 follows too. A name
+// listed twice under one key is the schema's uniqueItems.
+func metadataOldNames(m *roleMeta, report func(*Node, string, string) Diagnostic) []Diagnostic {
+	keys := map[string]bool{}
+	if renamed := m.document.Get("renamed_from"); renamed != nil && renamed.Kind == "mapping" {
+		for _, entry := range renamed.Entries {
+			if entry.Key != nil {
+				keys[entry.Key.Value] = true
+			}
+		}
+	}
+	first := map[string]renamedName{}
+	var ds []Diagnostic
+	for _, name := range m.renamed {
+		at := "renamed_from." + name.key
+		if keys[name.old] {
+			ds = append(ds, report(name.node, fmt.Sprintf("`%s` lists `%s`, which is also a key of `renamed_from`", at, name.old), "An old name is retired, so it can't also be a variable renamed_from keeps: remove it from one of the two."))
+		}
+		earlier, listed := first[name.old]
+		switch {
+		case !listed:
+			first[name.old] = name
+		case earlier.key != name.key:
+			d := report(name.node, fmt.Sprintf("`%s` lists `%s`, which `renamed_from.%s` lists too", at, name.old, earlier.key), "An old name stands for one variable: list it under only one key.")
+			d.Related = []RelatedLocation{{Path: m.source.Path, Span: earlier.node.Span, Message: "renamed_from lists the old name here first"}}
+			ds = append(ds, d)
+		}
+	}
+	return ds
 }
 
 // metadataStyle checks the representation rules: double-quoted strings, a
@@ -467,6 +501,64 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 			ds = append(ds, report(name.keyNode, fmt.Sprintf("renamed_from key %q does not start with %q", name.key, m.role+"_"), "List only this role's own variables."))
 		case !owned[name.key] && !defined[name.key]:
 			ds = append(ds, report(name.keyNode, fmt.Sprintf("renamed_from key %q is neither owned by this metadata nor defined in the role's defaults", name.key), "Name the variable that replaced the old names."))
+		}
+	}
+	return append(ds, metadataOldNamesAcrossRoles(catalog, m, report)...)
+}
+
+// metadataOldNamesAcrossRoles keeps an old name to one meaning across the
+// live roles, Saltbox's and Sandbox's as one namespace: no other role lists
+// it, and it is no role's current variable, one the metadata owns or a key
+// of a renamed_from. Each role's file reports its own entry; retired roles
+// take no part.
+func metadataOldNamesAcrossRoles(catalog *roleCatalog, m *roleMeta, report func(*Node, string, string) Diagnostic) []Diagnostic {
+	if len(m.renamed) == 0 {
+		return nil
+	}
+	const current = "An old name is retired, so it can't be a variable in use: remove it from renamed_from."
+	var ds []Diagnostic
+	related := func(d Diagnostic, other *roleMeta, node *Node, message string) Diagnostic {
+		if !other.external {
+			d.Related = []RelatedLocation{{Path: other.source.Path, Span: node.Span, Message: message}}
+		}
+		return d
+	}
+	for _, name := range m.renamed {
+		at := "renamed_from." + name.key
+		// An old name that is also a key of this renamed_from is
+		// metadataOldNames' case.
+		for _, key := range m.ownedKeys() {
+			if !key.old && key.name == name.old && !slices.ContainsFunc(m.renamed, func(r renamedName) bool { return r.key == name.old }) {
+				ds = append(ds, report(name.node, fmt.Sprintf("`%s` lists `%s`, which this role's metadata owns", at, name.old), current))
+			}
+		}
+		for _, other := range catalog.live {
+			if other.role == m.role || other.version != 1 {
+				continue
+			}
+			who := fmt.Sprintf("role `%s`", other.role)
+			if other.external {
+				who = "Saltbox's " + who
+			}
+			owned := false
+			for _, key := range other.ownedKeys() {
+				if !key.old && key.name == name.old {
+					owned = true
+					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's metadata owns", at, name.old, who), current), other, key.node, "the metadata owns it here"))
+				}
+			}
+			for _, theirs := range other.renamed {
+				if !owned && theirs.key == name.old {
+					owned = true
+					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which is a key of %s's `renamed_from`", at, name.old, who), current), other, theirs.keyNode, "renamed_from keeps the variable here"))
+				}
+			}
+			for _, theirs := range other.renamed {
+				if theirs.old == name.old {
+					ds = append(ds, related(report(name.node, fmt.Sprintf("`%s` lists `%s`, which %s's `renamed_from.%s` lists too", at, name.old, who, theirs.key), "An old name stands for one variable of one role: list it in only one role's renamed_from."), other, theirs.node, "renamed_from lists the old name here too"))
+					break
+				}
+			}
 		}
 	}
 	return ds
