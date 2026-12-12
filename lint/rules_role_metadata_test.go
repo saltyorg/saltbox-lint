@@ -68,6 +68,14 @@ func TestRoleMetadataSchemaValid(t *testing.T) {
 		{"name and folder in a location", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}-data\"\n  location: \"{appdata}/{name}/{folder}\"\n"}},
 		{"literal location", map[string]string{immichPath: "schema: 1\ninstances:\n  single: \"immich\"\npaths:\n  folder: \"immich\"\n  location: \"{appdata}/media/immich\"\n"}},
 		{"shared paths", map[string]string{"roles/plex_extra/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"plex_extra\"\npaths:\n  shared_with: \"plex\"\n", "roles/plex/meta/saltbox_role.yml": validPlex}},
+		// The invented roles of Saltbox's schema/conformance/roles/
+		// shared-with-moved.yml (98267b2f), each file as the case writes it.
+		{"conformance shared-with-moved", map[string]string{
+			"roles/quill/meta/saltbox_role.yml":         "schema: 1\ninstances:\n  single: \"quill\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n",
+			"roles/quill_sync/meta/saltbox_role.yml":    "schema: 1\ninstances:\n  single: \"quill-sync\"\npaths:\n  shared_with: \"quill\"\n",
+			"roles/ledger/meta/saltbox_role.yml":        "schema: 1\ninstances:\n  single: \"ledger\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n",
+			"roles/ledger_import/meta/saltbox_role.yml": "schema: 1\ninstances:\n  single: \"ledger-import\"\npaths:\n  shared_with: \"ledger\"\n",
+		}},
 		{"instance name with a dot", map[string]string{immichPath: "schema: 1\ninstances:\n  multi: [\"immich.v2\"]\n"}},
 		{"renamed owned and derived keys", map[string]string{immichPath: validImmich + "renamed_from:\n  immich_role_paths_location:\n    - {name: \"immich_paths_location_legacy\"}\n  immich_role_paths_config_location:\n    - {name: \"immich_paths_config_location\"}\n", "roles/immich/defaults/main.yml": "immich_role_paths_config_location: x\n"}},
 		{"retired", map[string]string{"roles_retired/gone.yml": "schema: 1\ninstances:\n  single: \"gone\"\nretired: \"2026-11-30\"\n"}},
@@ -101,6 +109,8 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"unknown field", immichPath, base + "extra: \"x\"\n", "additional", "extra", nil},
 		{"both instance models", immichPath, "schema: 1\ninstances:\n  multi: []\n  single: \"x\"\n", "maxProperties", "", nil},
 		{"bad instance name", immichPath, "schema: 1\ninstances:\n  single: \"-x\"\n", "does not match pattern", "\"-x\"", nil},
+		// Saltbox 30b2cc8f: two characters at least, as Docker requires.
+		{"one-character instance name", immichPath, "schema: 1\ninstances:\n  single: \"a\"\n", "does not match pattern", "\"a\"", nil},
 		{"plain string", immichPath, "schema: 1\ninstances:\n  single: immich\n", "double-quoted", "immich", nil},
 		{"single-quoted string", immichPath, "schema: 1\ninstances:\n  single: 'immich'\n", "double-quoted", "'immich'", nil},
 		{"anchor", immichPath, "schema: 1\ninstances: &i\n  single: \"immich\"\n", "anchors", "", nil},
