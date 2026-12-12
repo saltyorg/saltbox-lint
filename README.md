@@ -168,6 +168,10 @@ note on stderr. Checking Saltbox itself ignores the setting.
 Saltbox is read again on every check. Its files lie outside the Sandbox
 workspace, so the editor does not re-check open Sandbox files when only
 Saltbox changes; the next check of each file uses the new Saltbox files.
+For the same reason, a Sandbox source's dependency record lists only
+Sandbox's own metadata directories, and `--changed-since` doesn't select
+Sandbox sources for a change in Saltbox alone; check them again after
+updating the Saltbox checkout.
 
 ## Commands
 
