@@ -150,7 +150,10 @@ key, it reports the key as sb does.
 
 The parser's own syntax errors are worded as the parser words them, not as
 sb does, and a few are placed differently (`a: [` then `---` is at the `[`,
-where sb reports the `---`); the code is ANN-F001 either way.
+where sb reports the `---`); the code is ANN-F001 either way. A list or a
+mapping written as a mapping key (`[1]: x`, `? - 1`) is the exception: the
+parser stops after it, and the linter reports it as sb does, "a mapping key
+must be a scalar, not a collection" at the key's start.
 
 The wrong-kind tags the parser doesn't resolve itself (`!!pairs`,
 `!!python/dict`, `!!python/unicode`, `!vault`, `!vault-encrypted`) are

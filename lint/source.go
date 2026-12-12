@@ -141,13 +141,15 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 	}
 	if err != nil {
 		span := Span{}
+		var failed *token.Token
 		var located interface{ GetToken() *token.Token }
 		var property aliasPropertyError
 		switch {
 		case errors.As(err, &property):
 			span = Span{property.alias.Start, property.alias.Start + 1}
 		case errors.As(err, &located):
-			span = a.tokenSpan(located.GetToken())
+			failed = located.GetToken()
+			span = a.tokenSpan(failed)
 		}
 		s.Documents = nil
 		s.parseDiagnostics = []Diagnostic{{Path: s.Path, RuleID: "yaml-syntax", Severity: "error", Message: err.Error(), Span: span}}
@@ -158,6 +160,11 @@ func parseSource(filename string, data []byte, retainIndex bool) (*Source, []Dia
 				message = described.GetMessage()
 			}
 			s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, "syntax error: "+message, span)}
+			if key := yamlLiteralCollectionKey(tokens, failed, message); key != nil {
+				// sb's words and place for a list or mapping written as a key.
+				span = a.tokenSpan(key)
+				s.parseDiagnostics = []Diagnostic{announcementDiagnostic(s, announcementsFileRule, announcementProblem{code: announcementYAMLSyntax, text: yamlCollectionKeyMessage, expected: yamlCollectionKeyHint, span: span}, nil)}
+			}
 			// The loader stops at whichever comes first.
 			if documentProblem != "" && documentAt.Start <= span.Start {
 				s.parseDiagnostics = []Diagnostic{announcementParseDiagnostic(s, announcementYAMLSyntax, documentProblem, documentAt)}
@@ -486,6 +493,104 @@ func (s *sourceAdapter) adapt(input ast.Node) (*Node, error) {
 		return nil, fmt.Errorf("unsupported YAML syntax %T", input)
 	}
 	return n, nil
+}
+
+// yamlLiteralCollectionKey is where a list or mapping written as a mapping
+// key starts, when the parser's error at failed is about that key, or nil.
+// The parser stops at the `:` after a flow collection key (`[1]: x`,
+// `{? [1] : x}`), "found an invalid key for this map", or at a block
+// collection after an explicit key's `?` (`? - 1`, `? a: 1`); sb refuses the
+// key at its start.
+func yamlLiteralCollectionKey(tokens token.Tokens, failed *token.Token, message string) *token.Token {
+	i := slices.Index(tokens, failed)
+	if i < 0 {
+		return nil
+	}
+	previous := func(j int) int {
+		for j--; j >= 0 && tokens[j].Type == token.CommentType; j-- {
+		}
+		return j
+	}
+	// withProperties is where the node at j starts, with its tag and
+	// anchor, as sb reports it.
+	withProperties := func(j int) int {
+		for {
+			k := previous(j)
+			switch {
+			case k >= 0 && tokens[k].Type == token.TagType:
+				j = k
+			case k >= 1 && tokens[k].Type == token.StringType && tokens[k-1].Type == token.AnchorType:
+				j = k - 1
+			default:
+				return j
+			}
+		}
+	}
+	j := previous(i)
+	if j < 0 {
+		return nil
+	}
+	switch {
+	case message == "found an invalid key for this map" && failed.Type == token.MappingValueType &&
+		(tokens[j].Type == token.SequenceEndType || tokens[j].Type == token.MappingEndType):
+		closed := tokens[j].Position.Line
+		depth := 0
+		for ; j >= 0; j-- {
+			switch tokens[j].Type {
+			case token.SequenceEndType, token.MappingEndType:
+				depth++
+			case token.SequenceStartType, token.MappingStartType:
+				if depth--; depth > 0 {
+					continue
+				}
+				opened := tokens[j].Position.Line
+				j = withProperties(j)
+				// An explicit key's `?` takes a collection on any lines.
+				// An implicit key is on one line with its `:`: a collection
+				// that starts on an earlier line, or a `:` on a later one,
+				// isn't a key sb sees, and it refuses the `:` instead.
+				if k := previous(j); k >= 0 && tokens[k].Type == token.MappingKeyType {
+					return tokens[j]
+				}
+				if opened != failed.Position.Line || closed != failed.Position.Line {
+					return nil
+				}
+				// A collection after a key's `:` on its line is that
+				// key's value (`x: [1]: y`), which sb refuses at the
+				// second `:` instead. After an explicit value's `:`, at
+				// the start of its line, it is a key (`: [1]: y`).
+				if k := previous(j); k >= 0 && tokens[k].Type == token.MappingValueType && tokens[k].Position.Line == tokens[j].Position.Line {
+					if key := previous(k); key >= 0 && tokens[key].Position.Line == tokens[k].Position.Line {
+						return nil
+					}
+				}
+				return tokens[j]
+			}
+		}
+	case message == "unexpected scalar value type" && tokens[j].Type == token.MappingKeyType &&
+		(failed.Type == token.SequenceEntryType || failed.Type == token.SequenceStartType || failed.Type == token.MappingStartType):
+		return failed
+	case message == "mapping value is not allowed in this context":
+		// The parser stops at the `:` of `? a: 1` or at the value after it.
+		colon := i
+		if failed.Type != token.MappingValueType {
+			colon = j
+		}
+		key := previous(colon)
+		if colon < 0 || tokens[colon].Type != token.MappingValueType || key < 0 {
+			return nil
+		}
+		switch tokens[key].Type {
+		case token.StringType, token.SingleQuoteType, token.DoubleQuoteType, token.IntegerType, token.BoolType, token.NullType, token.FloatType:
+		default:
+			return nil
+		}
+		start := withProperties(key)
+		if k := previous(start); k >= 0 && tokens[k].Type == token.MappingKeyType && tokens[k].Position.Line == tokens[colon].Position.Line && tokens[start].Position.Line == tokens[colon].Position.Line {
+			return tokens[start]
+		}
+	}
+	return nil
 }
 
 // aliasPropertyError is a tag or an anchor on an alias, which YAML doesn't
