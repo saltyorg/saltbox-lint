@@ -112,8 +112,40 @@ func TestPathsRoleVarLookupForms(t *testing.T) {
 	}
 }
 
-func TestPathsRoleVarSectionBoundaries(t *testing.T) {
+// A Paths section may read the role's own per-instance location, written
+// exactly as lookup('role_var', '_paths_location', role='<role>'), so that
+// derived paths follow the instance. Quote style and spacing are free;
+// every other role_var call stays refused, with the allowed form as hint.
+func TestPathsRoleVarOwnLocation(t *testing.T) {
+	for _, path := range []string{"roles/example/defaults/main.yml", "resources/roles/example/defaults/nested/options.yaml"} {
+		assertPathsDiagnostics(t, path, pathsFixture(t, "own-location.good.yml"))
+	}
+	assertPathsDiagnostics(t, "roles/example/defaults/main.yml", pathsFixture(t, "own-location.bad.yml"),
+		"lookup('role_var', '_paths_location', role='other')",
+		"lookup('role_var', '_paths_folder', role='example')",
+		"lookup('role_var', '_paths_location')",
+		"lookup('role_var', '_paths_location', 'example')",
+		"lookup('role_var', '_paths_location', role='example', default='')",
+		"lookup('role_var', '_paths_location', role='example', instance='example')",
+		"query('role_var', '_paths_location', role='example')",
+		"lookup('saltbox.role_var', '_paths_location', role='example')",
+		"lookup('role_var', '_paths_' ~ 'location', role='example')",
+		"lookup('role_var', '_paths_location', role=example_name)",
+		"lookup('role_var', '_paths_location', role='Example')",
+	)
+	// The own role is the file's: another role's defaults may not read it.
 	const call = "lookup('role_var', '_paths_location', role='example')"
+	for _, path := range []string{"roles/other/defaults/main.yml", "resources/roles/other/defaults/main.yml"} {
+		assertPathsDiagnostics(t, path, pathsBanner+"other_role_paths_config: \"{{ "+call+" }}/config\"\n", call)
+	}
+	_, diagnostics := pathsDiagnostics(t, "roles/other/defaults/main.yml", pathsBanner+"other_role_paths_config: \"{{ "+call+" }}\"\n")
+	if len(diagnostics) != 1 || !strings.Contains(diagnostics[0].Expected, "lookup('role_var', '_paths_location', role='other')") {
+		t.Fatalf("hint doesn't give the allowed form: %+v", diagnostics)
+	}
+}
+
+func TestPathsRoleVarSectionBoundaries(t *testing.T) {
+	const call = "lookup('role_var', '_paths_folder', role='example')"
 	value := "example_role_value: \"{{ " + call + " }}\"\n"
 	customBanner := "################################\n# Application settings\n################################\n\n"
 	dockerBanner := "################################\n# Docker\n################################\n\n"

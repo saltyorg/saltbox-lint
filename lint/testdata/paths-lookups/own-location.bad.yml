@@ -1,0 +1,18 @@
+---
+example_name: example
+
+################################
+# Paths
+################################
+
+example_role_paths_other: "{{ lookup('role_var', '_paths_location', role='other') }}"
+example_role_paths_folder_read: "{{ lookup('role_var', '_paths_folder', role='example') }}"
+example_role_paths_no_role: "{{ lookup('role_var', '_paths_location') }}"
+example_role_paths_positional: "{{ lookup('role_var', '_paths_location', 'example') }}"
+example_role_paths_default: "{{ lookup('role_var', '_paths_location', role='example', default='') }}"
+example_role_paths_instance: "{{ lookup('role_var', '_paths_location', role='example', instance='example') }}"
+example_role_paths_query: "{{ query('role_var', '_paths_location', role='example') }}"
+example_role_paths_collection: "{{ lookup('saltbox.role_var', '_paths_location', role='example') }}"
+example_role_paths_computed_suffix: "{{ lookup('role_var', '_paths_' ~ 'location', role='example') }}"
+example_role_paths_computed_role: "{{ lookup('role_var', '_paths_location', role=example_name) }}"
+example_role_paths_case: "{{ lookup('role_var', '_paths_location', role='Example') }}"

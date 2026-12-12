@@ -269,18 +269,37 @@ func checkPathsRoleVar(_ *Project, source *Source) []Diagnostic {
 		}
 		for _, read := range reads {
 			span := Span(read.Location.Span)
-			if span.Start < start || span.Start >= end || (read.LookupKind != "role_var" && !strings.HasSuffix(read.LookupKind, ".role_var")) || slices.Contains(read.Reasons, "local-callee-binding") {
+			if span.Start < start || span.Start >= end || (read.LookupKind != "role_var" && !strings.HasSuffix(read.LookupKind, ".role_var")) || slices.Contains(read.Reasons, "local-callee-binding") || ownPathsLocation(read, source.Role) {
 				continue
 			}
 			diagnostics = append(diagnostics, Diagnostic{
 				Path: source.Path, RuleID: "paths-role-var", Severity: "error", Span: span,
 				Message:  "role_var lookup appears in the defaults Paths section",
-				Expected: "Use direct role-default references in Paths so the path set derives from the instance name. Resolve role_var at consumers outside this section; no automatic rewrite is safe.",
+				Expected: fmt.Sprintf("Use direct role-default references in Paths so the path set derives from the instance name; the one lookup allowed is the role's own per-instance location, lookup('role_var', '_paths_location', role='%s'). Resolve other role_var reads at consumers outside this section; no automatic rewrite is safe.", cmp.Or(source.Role, "<role>")),
 				Related:  []RelatedLocation{{Path: source.Path, Span: banner.Title.Span, Message: "Paths section starts here"}},
 			})
 		}
 	}
 	return diagnostics
+}
+
+// ownPathsLocation reports the one role_var call a Paths section may make:
+// lookup('role_var', '_paths_location', role='<the file's own role>'),
+// which a derived path uses to follow the instance's location. The call is
+// exactly these three arguments, as written: the plugin and suffix
+// positional, the role by keyword, each a plain string literal in single or
+// double quotes. Spacing is free. query, q, a collection name, another
+// suffix or role, a missing role, an extra argument such as default= or
+// instance=, or a computed string is not this call.
+func ownPathsLocation(read RoleReference, role string) bool {
+	args := read.call.Arguments
+	if read.callee != "lookup" || role == "" || len(args) != 3 || args[0].Name != "" || args[1].Name != "" || args[2].Name != "role" {
+		return false
+	}
+	plugin, pluginOK := jinjaStringLiteral(args[0].Tokens)
+	suffix, suffixOK := jinjaStringLiteral(args[1].Tokens)
+	target, targetOK := jinjaStringLiteral(args[2].Tokens)
+	return pluginOK && suffixOK && targetOK && plugin == "role_var" && suffix == "_paths_location" && target == role
 }
 
 func precedingPhysicalLine(source *Source, offset int) string {

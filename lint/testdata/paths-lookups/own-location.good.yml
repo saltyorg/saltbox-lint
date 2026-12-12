@@ -1,0 +1,22 @@
+---
+example_name: example
+
+################################
+# Paths
+################################
+
+example_role_paths_folder: "{{ example_name }}"
+example_role_paths_location: "{{ server_appdata_path }}/{{ example_role_paths_folder }}"
+# Derived paths follow the instance's own location.
+example_role_paths_config_location: "{{ lookup('role_var', '_paths_location', role='example') }}/config.xml"
+example_role_paths_folders_list:
+  - "{{ lookup('role_var', '_paths_location', role='example') }}"
+  - "{{ lookup('role_var', '_paths_location', role='example') }}/logs"
+example_role_paths_options:
+  data: '{{ lookup("role_var", "_paths_location", role="example") }}/data'
+  cache: "{{ lookup( 'role_var' , '_paths_location' , role = 'example' ) | trim }}/cache"
+example_role_paths_import: >-
+  {{ lookup(
+       'role_var',
+       '_paths_location',
+       role='example') }}/import

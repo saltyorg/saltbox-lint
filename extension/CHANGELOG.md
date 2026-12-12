@@ -45,6 +45,11 @@
 - In other YAML files, a mapping key that is an alias to a list or a mapping
   is a `yaml-syntax` error, as Ansible's loader refuses it (an `!!omap` or
   `!!pairs` item's own key aside).
+- `paths-role-var` allows a role's own per-instance location in its defaults'
+  Paths section, written as
+  `lookup('role_var', '_paths_location', role='<role>')`, so derived paths
+  follow a moved instance. Every other `role_var` call there is still
+  reported.
 - `explain` and `scaffold` stop when the command is cancelled.
 - Human output shows a 2,000-byte window of a long source line in each
   excerpt instead of the whole line.

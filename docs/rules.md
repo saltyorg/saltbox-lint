@@ -695,7 +695,7 @@ Violation example:
 
 Keep Paths defaults as direct references
 
-The canonical Paths section of role defaults uses direct references rather than literal role_var or qualified .role_var lookups through lookup, query or q. Nested values are included; scope ends at the next real section banner or YAML document boundary. Calls elsewhere, unsafe/literal content and locally bound callees are outside this policy. Physical calls are checked without resolving aliases or variable values. Path sets derive from the instance name; semantic rewrites have no automatic fix.
+The canonical Paths section of role defaults uses direct references rather than literal role_var or qualified .role_var lookups through lookup, query or q, with one exception: a derived path may read the role's own per-instance location as lookup('role_var', '_paths_location', role='example') in example's defaults, the role being the defaults file's own. The call has exactly those three arguments, the plugin and suffix positional and role by keyword, each a plain string literal; quote style and spacing are free. Another role or suffix, a missing role, query or q, a collection name, default=, instance= or a computed argument is still refused. Nested values are included; scope ends at the next real section banner or YAML document boundary. Calls elsewhere, unsafe/literal content and locally bound callees are outside this policy. Physical calls are checked without resolving aliases or variable values. Path sets derive from the instance name; semantic rewrites have no automatic fix.
 
 Source kinds: defaults. Scope: canonical Paths section. Automatic fix: false.
 
@@ -708,6 +708,7 @@ Expected example:
 
 example_role_paths_folder: "{{ example_name }}"
 example_role_paths_location: "{{ server_appdata_path }}/{{ example_role_paths_folder }}"
+example_role_paths_config_location: "{{ lookup('role_var', '_paths_location', role='example') }}/config"
 ```
 
 Violation example:

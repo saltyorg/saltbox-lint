@@ -68,6 +68,10 @@ type RoleReference struct {
 	// records that the call passes one, literal or not.
 	instance         string
 	instanceArgument bool
+	// callee and call are the physical call: lookup, query or q, and its
+	// arguments as written.
+	callee string
+	call   Call
 }
 
 type indexedRoleDeclaration struct {
@@ -248,6 +252,7 @@ func sourceRoleReferences(source *Source) []RoleReference {
 				}
 				read := RoleReference{Location: referenceLocation(source, call.Span), OwningRole: source.Role, OwningRolePath: source.RolePath, LookupKind: plugin, TargetKind: "explicit", Suffixes: []string{}, State: "unavailable", Reasons: []string{}, Candidates: []ReferenceCandidate{}, AliasDeclarations: []RoleDeclaration{}, SpellingCandidates: []RoleDeclaration{}, DefaultSupplied: hasNamedArgument(call, "default")}
 				read.arguments = queryArguments(source, call, plugin)
+				read.callee, read.call = callee, call
 				if bound[e.node][callee] {
 					read.State = "dynamic"
 					read.Reasons = append(read.Reasons, "local-callee-binding")
