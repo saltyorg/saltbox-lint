@@ -438,8 +438,22 @@ func (c *yamlConstruction) wanted(n *Node, wants yamlWants, tag string) {
 		switch target.Kind {
 		case "mapping":
 		case "sequence":
-			// PyYAML's flatten_mapping refuses the list's first item that
-			// isn't a mapping, at that item, whether written here or aliased.
+			if n.Kind == "alias" {
+				// sb's pre-pass reads an alias by its anchor's shape, noted
+				// when the list ended: a list of mappings or a list of
+				// other nodes, refused at the alias. PyYAML's
+				// flatten_mapping refuses the first item that isn't a
+				// mapping, at that item, in the same files.
+				for _, item := range target.Items {
+					if it := c.deref(item); it == nil || it.Kind != "mapping" {
+						c.refuse(announcementFieldType, "a merge key (`<<`) takes a mapping or a list of mappings, not a list of other nodes (Ansible's YAML loader refuses it)", n)
+						return
+					}
+				}
+				return
+			}
+			// A list written here: the first item that isn't a mapping, at
+			// that item.
 			for _, item := range target.Items {
 				c.wanted(item, yamlMergeItem, tag)
 			}
