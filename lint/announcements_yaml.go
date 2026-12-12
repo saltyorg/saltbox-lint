@@ -8,13 +8,14 @@ import (
 	"time"
 )
 
-// Announcement files are read as Ansible's YAML loader reads them: PyYAML's
-// SafeLoader with YAML 1.1 implicit types, plus Ansible's !unsafe and !vault
-// (Saltbox's schema/announcements.v1.md, "Reading the file"). The source
-// parser supplies the syntax tree; this file decides what the loader would
-// construct from it. The rules follow PyYAML's resolver.py and
-// constructor.py and ansible-core's constructor, as sb's port of them
-// (sb-rust crates/cli-core/src/config/yaml/construct.rs) reads them.
+// Announcement files are read by the contract's own YAML rules, sb's, frozen
+// at version 1 (Saltbox's schema/announcements.v1.md, "Reading the file"):
+// YAML 1.1 implicit types and the tags it constructs. Those rules agree with
+// Ansible's YAML loader, PyYAML's SafeLoader plus Ansible's !unsafe and
+// !vault, which is where they come from. The source parser supplies the
+// syntax tree; this file decides what the loader would construct from it,
+// as sb's port of PyYAML's resolver.py and constructor.py and ansible-core's
+// constructor (sb-rust crates/cli-core/src/config/yaml/construct.rs) does.
 
 const yamlCoreTag = "tag:yaml.org,2002:"
 
@@ -61,9 +62,9 @@ func yamlTag(n *Node) string {
 	return tag
 }
 
-// yamlConstructed are the tags Ansible's loader constructs (PyYAML's
-// SafeConstructor and ansible-core's constructor). A non-specific ! resolves
-// as if untagged.
+// yamlConstructed are the tags sb constructs, as Ansible's loader does
+// (PyYAML's SafeConstructor and ansible-core's constructor). A non-specific
+// ! resolves as if untagged.
 var yamlConstructed = map[string]string{
 	yamlCoreTag + "binary":         "scalar",
 	yamlCoreTag + "bool":           "scalar",

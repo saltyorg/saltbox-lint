@@ -24,6 +24,12 @@ message Markdown (ANN-E020, ANN-E021) are read by sb's own code, compiled to
 WebAssembly in `internal/annregex`. Whether `migration.tag` names a release
 (ANN-E031) needs sb's tags cache, and no case expects it.
 
+The contract's YAML rules are its own, sb's, frozen at version 1, with YAML
+1.1 typing. The maintainer decided this on 2026-12-12, and a wording patch
+to the contract's "Reading the file" section is to follow. Where this README
+mentions Ansible's YAML loader, that is background: what it agrees with,
+and where it differs.
+
 ## Aliases
 
 The linter reads a subtree that aliases copy once, so its work grows with the
@@ -58,8 +64,8 @@ when its collection ends, so such an alias reads as a bad value, and
 Ansible's loader builds a structure that holds itself or, as an `!!omap`
 or `!!pairs` item or in a merge key's list, refuses it. sb refuses it after
 what its first pass over the stream refuses (a syntax error, a collection
-key, nesting past its limits, and the first node Ansible's constructor
-refuses, anywhere in the file) and before what its loader finds (duplicate
+key, nesting past its limits, and the first node its constructor refuses,
+anywhere in the file) and before what its loader finds (duplicate
 keys, the alias budget, the fields). So `x: &a [*a]` then `y: {<<: *a}`
 is the merge's ANN-F004 at `*a` in `y`, the list holding an alias that
 isn't a mapping.
@@ -104,10 +110,10 @@ Some cases that loader refuses go unreported (known differences):
 - A merge key in an item (`b: &b {x: 1}` then `o: !!omap [{<<: *b}]`).
   The loader has no constructor for the merge tag there.
 
-sb's build for D35 isn't committed yet: these files were compared with a
-build of sb-rust's working tree of 2026-12-12, which names no commit
-(sha256 09f803e0...), and the conformance cases for D35 come with the
-contract's next Saltbox commit.
+sb's D35 commit is sb-rust 7d1868c9 ("fix(ops): refuse an alias inside
+its own anchor in announcements files"), published on origin/main. These
+files were compared with a build of it. The conformance cases for D35 come
+with the contract's next Saltbox commit.
 
 An alias has no tag or anchor of its own. `message: !!str *a`, `!foo *a`,
 `&b *a`, and a property on the line before the alias, in block or flow
@@ -156,8 +162,8 @@ role-metadata rules read it as one document.
 
 ## Documents
 
-The file is one YAML document, as Ansible's loader (`get_single_data`) and sb
-read it, so the parser's tokens are counted as they do: a document after the
+The file is one YAML document, as sb reads it and as Ansible's loader
+(`get_single_data`) does too, so the parser's tokens are counted as they do: a document after the
 first, even an empty one (`announcements: []` then `---`), a `...` before any
 document, and content after the `...` that ends the document are ANN-F001, at
 the marker or the content, with sb's words. A later `...`, comments and
