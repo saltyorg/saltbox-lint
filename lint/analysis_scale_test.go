@@ -37,11 +37,16 @@ func scaleProject(t *testing.T, roles int) *Project {
 // allocated stand in for time, which a loaded host or the race detector
 // skews. A sort of every source for one check of one file allocates at
 // least 16 bytes per source, 64 per role. The analysis's indexes are built
-// before the measured checks, which allocate nothing more per role. The
-// race detector adds up to about a kilobyte at random, so the bound is 16
-// bytes per added role, and each size keeps its least of five runs, with no
-// collection before them, which would empty the pools the checks reuse. A
-// pass over every source that allocates nothing doesn't show here.
+// before the measured checks, which allocate nothing more per role; the
+// bound is 16 bytes per added role.
+//
+// Pools only ever add to a reading. Under the race detector, sync.Pool's Put
+// drops a quarter of what it is given at random, so about one run in four
+// allocates regexp's 36 KB backtracking state afresh, whatever the size of
+// the project; streaks of eight such runs occur. A collection empties the
+// pools too, so none is forced before a run. Each size keeps its least of
+// 40 runs: all 40 read high with probability about 0.26^40, below 1e-23.
+// A pass over every source that allocates nothing doesn't show here.
 func TestAnalysisChecksScale(t *testing.T) {
 	ids := []string{"traefik-renderer-contract", "role-renamed-reference", "role-mount-appdata", "role-variable-prefix"}
 	var rules []Rule
@@ -79,7 +84,7 @@ func TestAnalysisChecksScale(t *testing.T) {
 			t.Fatalf("%d sources gave %v; want 4 sources, the old name read and the foreign prefix", len(sources), findings)
 		}
 		least := uint64(0)
-		for run := range 5 {
+		for run := range 40 {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			check()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,29 @@ func TestTemplateOwnersScale(t *testing.T) {
 	// per role; a byte per added role leaves room for the runtime.
 	if large > small && float64(large-small)/(200-20) > 1 {
 		t.Fatalf("one template allocated %d bytes among 200 roles, %d among 20", large, small)
+	}
+}
+
+// role-renamed-reference reads a template's expressions even past its syntax
+// errors, so it scans the template itself. In an analysis that scan goes
+// through the analysis's index too, even when no other check has built it:
+// scanning through the loaded project instead reads every source to find
+// the configuring tasks, an allocation-free pass the scale tests can't see.
+func TestRoleRenamedReferenceScansTemplatesInTheAnalysis(t *testing.T) {
+	root := t.TempDir()
+	putFile(t, root, "saltbox.yml", "- hosts: localhost\n")
+	putFile(t, root, "roles/a/meta/saltbox_role.yml", "schema: 1\ninstances:\n  single: \"a\"\npaths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\nrenamed_from:\n  a_role_paths_location: [{name: \"a_old\"}]\n")
+	putFile(t, root, "roles/a/tasks/main.yml", "- name: Write the configuration\n  ansible.builtin.template:\n    src: x.j2\n    dest: /x\n    mode: \"0644\"\n")
+	putFile(t, root, "roles/a/templates/x.j2", "{{ a_old }}\n")
+	p, err := Load(t.Context(), Options{Root: root, Paths: []string{root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluation := analysisOf(p)
+	if ds := checkRoleRenamedReference(evaluation, p.Sources["roles/a/templates/x.j2"]); len(ds) != 1 || !strings.Contains(ds[0].Message, `"a_old"`) {
+		t.Fatalf("findings %+v; want the old name a_old read", ds)
+	}
+	if evaluation.analysis.templateOwners == nil {
+		t.Fatal("the template was scanned outside the analysis")
 	}
 }
