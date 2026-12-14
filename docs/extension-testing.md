@@ -751,12 +751,17 @@ check. Parent results must remain retired on both addition and removal. The
 installed marker profile records distinct SDK resource and native source paths
 and verifies formatting and restored parent checks through the same alias.
 
-Native query overflow controls build the existing Go process fixture before
-query admission and run it through the real `execFile` output limit. A paired
-negative control blocks the Node fixture on its owned stdin pipe. The query
-deadline remains one second, the cap remains 4 MiB, and every child closes before
-its private build directory is removed. This separates runtime bootstrap from
-the native overflow contract without weakening either failure assertion.
+Owned group query tests stand in for the native `ps` with the existing Go process
+fixture. `release-liveness.test.mjs` builds it once before its first case, and
+every query mode, including overflow and the held timeout, runs it through the
+real `execFile` deadline and output limit. A paired negative control blocks the
+Node fixture on its owned stdin pipe. The query deadline remains one second, the
+cap remains 4 MiB, and every child closes before its case returns; the file's
+final hook then removes the build directory. A Node fixture used as the stand-in
+spent about 110 ms per query on darwin-x64 and win32-arm64 runners. Once, on
+darwin-x64, three consecutive first queries each exceeded the deadline. The
+native fixture keeps runtime bootstrap out of every query contract without
+weakening any failure assertion.
 
 Template action failures retain the original assertion plus bounded public
 model identity, diagnostic-code links, active resource and source status. The

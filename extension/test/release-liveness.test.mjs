@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { ownedCommand } from "../scripts/owned-command.mjs";
@@ -36,6 +36,49 @@ const groupQueryFixture = fileURLToPath(
   new URL("testdata/owned-group-query-fixture.mjs", import.meta.url),
 );
 
+/** @type {string | undefined} */
+let nativeQueryDirectory;
+/** @type {string | undefined} */
+let nativeQueryFixture;
+// One immutable native fixture executable serves this file's owned group
+// queries; each case still owns, kills and joins its own query children.
+before(async () => {
+  nativeQueryDirectory = mkdtempSync(join(tmpdir(), "saltbox-native-query-"));
+  const binary = join(
+    nativeQueryDirectory,
+    "process-fixture" + (process.platform === "win32" ? ".exe" : ""),
+  );
+  await ownedCommand(
+    "go",
+    [
+      "build",
+      "-o",
+      binary,
+      fileURLToPath(new URL("testdata/process_fixture.go", import.meta.url)),
+    ],
+    {
+      phase: "native query fixture build",
+      timeoutMs: 30000,
+      env: { ...process.env, CGO_ENABLED: "0" },
+    },
+  );
+  nativeQueryFixture = binary;
+});
+after(async () => {
+  if (!nativeQueryDirectory) return;
+  // Every query child closed before its case returned. Removal observes
+  // Windows image release and reports any release it had to wait for, so
+  // recurrences stay visible.
+  const released = await removeExecutedFixtureDirectory(
+    nativeQueryDirectory,
+    3000,
+  );
+  if (released.attempts > 1)
+    console.log(
+      `saltbox-diagnostic native-query-fixture-release ${JSON.stringify(released)}`,
+    );
+});
+
 /** @typedef {import("../scripts/owned-group.mjs").QueryError} QueryError */
 /** @typedef {{error: QueryError | null, stdout: string, stderr: string}} QueryResult */
 /** @typedef {{code: number | null, signal: NodeJS.Signals | null}} QueryClose */
@@ -56,41 +99,6 @@ async function withGroupQuery(mode, body, control = {}) {
   return withTestResources({ cleanupTimeoutMs: 5000 }, async (resources) => {
     const modes = typeof mode === "string" ? [mode] : mode;
     assert.ok(modes.length > 0);
-    /** @type {string | undefined} */
-    let overflowBinary;
-    if (modes.includes("overflow") && !control.nodeOverflow) {
-      const directory = mkdtempSync(join(tmpdir(), "saltbox-native-query-"));
-      // The overflowing fixture executable runs from this directory. Removal
-      // observes Windows image release within the 5s cleanup budget and
-      // reports any release it had to wait for, so recurrences stay visible.
-      resources.defer("native query fixture directory", async () => {
-        const released = await removeExecutedFixtureDirectory(directory, 3000);
-        if (released.attempts > 1)
-          console.log(
-            `saltbox-diagnostic native-query-fixture-release ${JSON.stringify(released)}`,
-          );
-      });
-      overflowBinary = join(
-        directory,
-        "process-fixture" + (process.platform === "win32" ? ".exe" : ""),
-      );
-      await ownedCommand(
-        "go",
-        [
-          "build",
-          "-o",
-          overflowBinary,
-          fileURLToPath(
-            new URL("testdata/process_fixture.go", import.meta.url),
-          ),
-        ],
-        {
-          phase: "native query fixture build",
-          timeoutMs: 30000,
-          env: { ...process.env, CGO_ENABLED: "0" },
-        },
-      );
-    }
     /** @type {QueryRequest[]} */
     const requests = [];
     /** @type {import("node:child_process").ChildProcess[]} */
@@ -122,19 +130,20 @@ async function withGroupQuery(mode, body, control = {}) {
         const mode = modes[Math.min(requests.length, modes.length - 1)];
         requests.push({ file, args: [...args], options });
         let delivered = false;
+        const group = control.platform === "linux" ? "123" : args[1];
+        // The product's one-second deadline is sized for the native ps it
+        // runs, so its stand-in is the native Go fixture. Only the explicit
+        // bootstrap control runs a Node fixture under that deadline.
         let executable = process.execPath;
-        let parameters = [
-          groupQueryFixture,
-          mode,
-          control.platform === "linux" ? "123" : args[1],
-        ];
-        if (mode === "overflow" && !control.nodeOverflow) {
+        let parameters = [groupQueryFixture, mode, group];
+        if (!control.nodeOverflow) {
           assert.ok(
-            overflowBinary,
-            "native output fixture is ready before query admission",
+            nativeQueryFixture,
+            "native query fixture is ready before query admission",
           );
-          executable = overflowBinary;
-          parameters = ["query-overflow"];
+          executable = nativeQueryFixture;
+          parameters =
+            mode === "overflow" ? ["query-overflow"] : ["query", mode, group];
         }
         const child = execFile(
           control.missingExecutable

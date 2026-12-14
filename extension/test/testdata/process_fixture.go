@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -73,7 +74,67 @@ func reportFailure(stage string, err error) {
 	}
 }
 
+// groupQuery stands in for /bin/ps in owned process-group query tests. Like ps,
+// it is a native executable, so the query's one-second deadline never depends
+// on a JavaScript runtime booting. Rows use the fixture's own process ID.
+func groupQuery(mode string, group string) int {
+	pid := os.Getpid()
+	next := group
+	if value, err := strconv.Atoi(group); err == nil {
+		next = strconv.Itoa(value + 1)
+	}
+	output := ""
+	status := 0
+	switch mode {
+	case "linux-partial":
+		output = fmt.Sprintf("%s %d %d 2 Z\n", group, pid, pid)
+	case "linux-zombie":
+		output = fmt.Sprintf("%s %d %d 1 Z\n", group, pid, pid)
+	case "linux-absent":
+		output = fmt.Sprintf("%s %d %d 1 S\n", next, pid, pid)
+	case "linux-malformed":
+		output = fmt.Sprintf("%s %d %d 2 Z\ninvalid\n", group, pid, pid)
+	case "linux-duplicate":
+		row := fmt.Sprintf("%s %d %d 2 Z\n", group, pid, pid)
+		output = row + row
+	case "linux-no-newline":
+		output = fmt.Sprintf("%s %d %d 2 Z", group, pid, pid)
+	case "live":
+		output = fmt.Sprintf("%s %d S\n", group, pid)
+	case "zombie":
+		output = fmt.Sprintf("%s %d Z\n", group, pid)
+	case "absent":
+		status = 1
+	case "empty":
+	case "other-exit":
+		status = 2
+	case "stderr", "absent-stderr":
+		_, _ = os.Stderr.WriteString("Failure calling sysctl\n")
+		if mode == "absent-stderr" {
+			status = 1
+		}
+	case "failed-row":
+		output = fmt.Sprintf("%s %d S\n", group, pid)
+		status = 1
+	case "wrong-group":
+		output = fmt.Sprintf("%s %d S\n", next, pid)
+	case "malformed":
+		output = fmt.Sprintf("%s %d invalid\n", group, pid)
+	case "hold":
+		// A native pipe, rather than a timer, holds this query until release or kill.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	default:
+		_, _ = fmt.Fprintf(os.Stderr, "Unknown owned group query fixture mode: %s\n", mode)
+		return 2
+	}
+	_, _ = os.Stdout.WriteString(output)
+	return status
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "query" {
+		os.Exit(groupQuery(os.Args[2], os.Args[3]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "query-overflow" {
 		// Native query limits must not depend on a JavaScript runtime booting.
 		// The parent deliberately closes or kills this writer at its output cap.
