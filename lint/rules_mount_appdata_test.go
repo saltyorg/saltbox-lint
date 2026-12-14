@@ -2,6 +2,7 @@ package lint
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,73 @@ func TestRoleMountAppdataUnusedAllowances(t *testing.T) {
 		if ds := run(opts); len(ds) != 0 {
 			t.Fatalf("%+v reported %+v", opts, ds)
 		}
+	}
+}
+
+// An entry isn't reported as unused while a role it applies to has a file the
+// rule can't read: the mount it allows may be in that file. Entries for other
+// roles are still judged.
+func TestRoleMountAppdataUnusedAllowancesUnreadRoles(t *testing.T) {
+	config := "mount_appdata:\n  - source: \"{{ server_appdata_path }}/scripts\"\n    reason: \"shared scripts\"\n  - source: \"{{ server_appdata_path }}\"\n    roles: [\"duplicati\"]\n    reason: \"backs up appdata\"\n  - source: \"{{ server_appdata_path }}/app\"\n    roles: [\"app\"]\n    reason: \"app's legacy folder\"\n"
+	mount := "- community.docker.docker_container:\n    name: app\n    volumes:\n      - \"{{ server_appdata_path }}/scripts:/scripts\"\n      - \"{{ server_appdata_path }}/app:/app\"\n"
+	unused := func(t *testing.T, files map[string]string) []string {
+		t.Helper()
+		root := t.TempDir()
+		writeTestSource(t, filepath.Join(root, ".saltbox-lint"), config)
+		writeTestSource(t, filepath.Join(root, "roles/app/meta/saltbox_role.yml"), mountMeta)
+		for name, data := range files {
+			writeTestSource(t, filepath.Join(root, filepath.FromSlash(name)), data)
+		}
+		p, err := Load(t.Context(), Options{Root: root, Paths: []string{root}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []string
+		for _, d := range Analyze(p, dockerRules("role-mount-appdata")) {
+			if d.Path == configurationPath {
+				entries = append(entries, config[d.Span.Start:d.Span.End])
+			}
+		}
+		return entries
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"tasks with a YAML error", map[string]string{"roles/app/tasks/main.yml": mount + "- [\n"}},
+		{"defaults with a YAML error", map[string]string{"roles/app/tasks/main.yml": mount, "roles/app/defaults/main.yml": "app_x: [\n"}},
+		{"metadata with a YAML error", map[string]string{"roles/app/tasks/main.yml": mount, "roles/app/meta/saltbox_role.yml": "schema: [\n"}},
+		{"metadata of another schema", map[string]string{"roles/app/tasks/main.yml": mount, "roles/app/meta/saltbox_role.yml": "schema: 2\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if entries := unused(t, tc.files); len(entries) != 1 || entries[0] != "\"{{ server_appdata_path }}\"" {
+				t.Fatalf("unused entries %q, want only duplicati's", entries)
+			}
+		})
+	}
+	// With the files readable, the mount uses both of app's entries.
+	if entries := unused(t, map[string]string{"roles/app/tasks/main.yml": mount}); len(entries) != 1 || entries[0] != "\"{{ server_appdata_path }}\"" {
+		t.Fatalf("readable role: unused entries %q, want only duplicati's", entries)
+	}
+	// A role without metadata is never checked, so its YAML error hides
+	// nothing: an unscoped entry and one scoped to that role are still unused.
+	root := t.TempDir()
+	legacyConfig := "mount_appdata:\n  - source: \"{{ server_appdata_path }}/scripts\"\n    reason: \"shared\"\n  - source: \"{{ server_appdata_path }}/never\"\n    reason: \"unused, any role\"\n  - source: \"{{ server_appdata_path }}/legacy\"\n    roles: [\"legacy\"]\n    reason: \"unused, role without metadata\"\n"
+	writeTestSource(t, filepath.Join(root, ".saltbox-lint"), legacyConfig)
+	writeTestSource(t, filepath.Join(root, "roles/app/meta/saltbox_role.yml"), mountMeta)
+	writeTestSource(t, filepath.Join(root, "roles/app/tasks/main.yml"), "- name: Run\n  community.docker.docker_container:\n    name: app\n    volumes:\n      - \"{{ server_appdata_path }}/scripts:/scripts\"\n")
+	writeTestSource(t, filepath.Join(root, "roles/legacy/tasks/main.yml"), "- name: Fine\n  ansible.builtin.debug:\n    msg: hi\n- [\n")
+	p, err := Load(t.Context(), Options{Root: root, Paths: []string{root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for _, d := range Analyze(p, dockerRules("role-mount-appdata")) {
+		if d.Path == configurationPath {
+			entries = append(entries, legacyConfig[d.Span.Start:d.Span.End])
+		}
+	}
+	if want := []string{"\"{{ server_appdata_path }}/never\"", "\"{{ server_appdata_path }}/legacy\""}; !slices.Equal(entries, want) {
+		t.Fatalf("broken role without metadata: unused entries %q, want %q", entries, want)
 	}
 }

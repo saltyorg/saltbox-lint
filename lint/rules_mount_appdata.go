@@ -197,11 +197,40 @@ func (p *Project) allowMount(role, source string) bool {
 }
 
 // unusedMountAllowances reports mount_appdata entries no mount matched. It
-// runs only when the whole project was checked.
+// runs only when the whole project was checked. An entry is not judged while
+// a role it applies to, among the roles with a metadata file, the only ones
+// the rule checks, has a file the rule can't read: defaults or tasks with a
+// YAML error, or metadata that isn't valid schema 1. That file may hold the
+// mount, and its own error is reported already. A role without metadata
+// never uses an entry, so its errors don't hide one.
 func unusedMountAllowances(p *Project) []Diagnostic {
+	metadata, broken := map[string]bool{}, map[string]bool{}
+	for _, s := range p.Sources {
+		if s == nil || s.Role == "" || s.ExclusionReason != "" {
+			continue
+		}
+		if s.Kind == RoleMetadata {
+			metadata[s.Role] = true
+			if len(s.parseDiagnostics) > 0 || ownRoleMeta(p, s) == nil {
+				broken[s.Role] = true
+			}
+		}
+		if (s.Kind == Defaults || s.Kind == Tasks) && len(s.parseDiagnostics) > 0 {
+			broken[s.Role] = true
+		}
+	}
+	unread := map[string]bool{}
+	for role := range broken {
+		if metadata[role] {
+			unread[role] = true
+		}
+	}
 	var ds []Diagnostic
 	for i, allowance := range p.configuration.mountAppdata {
 		if p.analysis != nil && p.analysis.mountAllowUsed[i] {
+			continue
+		}
+		if len(allowance.roles) == 0 && len(unread) > 0 || slices.ContainsFunc(allowance.roles, func(role string) bool { return unread[role] }) {
 			continue
 		}
 		scope := "any role"

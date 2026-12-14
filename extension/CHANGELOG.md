@@ -15,6 +15,11 @@
   `role-metadata-required`. An entry that exempts nothing is reported in
   `.saltbox-lint` on whole-project checks, unless a file of the role has an
   error that keeps its uses from being read.
+- A `mount_appdata` entry is no longer reported as matching no mount while a
+  role with metadata that it applies to has defaults or tasks with a YAML
+  error, or metadata that isn't valid schema 1: the mount may be in the file
+  that can't be read. Errors in roles without metadata, which the rule never
+  checks, don't hold entries back.
 
 ## 0.4.0 (2026-12-13)
 
