@@ -785,6 +785,17 @@ profile records the latest 128 watcher deliveries on failure, including the
 subscription base, pattern, event kind and delivered URI. Those observations
 leave production callbacks and the existing delivery barriers in place.
 
+VS Code 1.100.0 ships `@parcel/watcher` 2.5.1. On Windows runners its file
+watcher utility process sometimes crashes with an access violation
+(`0xC0000005`) and restarts; changes made before the restarted watcher
+subscribes produce no events, and extensions receive no restart notice. The
+active-project ownership case once lost its re-created marker this way and
+waited out its deadline. That case is about ownership, not watcher delivery, so
+it acknowledges each marker change through the documented manual refresh:
+**Check Document** for a workspace-folder document and **Check Workspace** for
+the ownerless external file. The markers profile retains the watcher-only
+marker transitions, and those remain exposed to such a crash.
+
 Context events from saves, watchers and analysis observations fence affected
 results synchronously, then observe the file with Node's
 [`fs/promises`](https://nodejs.org/download/release/v24.20.0/docs/api/fs.html#promises-api)

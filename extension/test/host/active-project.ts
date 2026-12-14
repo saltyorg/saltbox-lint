@@ -797,6 +797,11 @@ export async function runActiveProject(
               ),
             );
             assert.ok(findings(related).length > 0);
+            // VS Code does not guarantee watcher delivery: its file watcher
+            // process can crash and restart, dropping events in the gap. These
+            // ownership checks acknowledge each marker change through the
+            // documented manual refresh; the markers profile owns the
+            // watcher-only marker transitions.
             await vscode.workspace.fs.delete(
               vscode.Uri.joinPath(roots[1].uri, ".saltbox-lint"),
             );
@@ -804,6 +809,7 @@ export async function runActiveProject(
               vscode.Uri.joinPath(roots[1].uri, "README.md"),
             );
             await show(unmarked);
+            await check(unmarked);
             await waitFor(
               () =>
                 vscode.languages
@@ -821,6 +827,10 @@ export async function runActiveProject(
             await vscode.workspace.fs.delete(
               vscode.Uri.joinPath(parent, ".saltbox-lint"),
             );
+            // The active external file has no workspace folder, so a document
+            // check cannot refresh its owner. Both roots are now unmarked, so
+            // the workspace command only refreshes their markers.
+            await workspaceCheck();
             await waitFor(
               () => findings(related).length === 0,
               "external root opt-out clears cached findings",
@@ -847,6 +857,7 @@ export async function runActiveProject(
               new Uint8Array(),
             );
             await show(b);
+            await check(b);
             await waitFor(
               () => findings(b.uri).length > 0,
               "re-enabled project has fresh findings",
