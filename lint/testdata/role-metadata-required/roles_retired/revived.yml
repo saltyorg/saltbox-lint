@@ -1,0 +1,7 @@
+schema: 1
+instances:
+  multi: ["revived"]
+paths:
+  folder: "{name}"
+  location: "{appdata}/{folder}"
+retired: "2026-12-01"

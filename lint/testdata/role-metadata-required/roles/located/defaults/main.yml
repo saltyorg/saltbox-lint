@@ -1,0 +1,1 @@
+located_role_paths_config: "{{ located_role_paths_location }}/config"

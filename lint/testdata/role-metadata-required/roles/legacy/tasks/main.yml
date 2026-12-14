@@ -1,0 +1,7 @@
+- name: Execute legacy roles
+  ansible.builtin.include_tasks: main2.yml
+  vars:
+    legacy_name: "{{ instance }}"
+  with_items: "{{ legacy_instances }}"
+  loop_control:
+    loop_var: instance

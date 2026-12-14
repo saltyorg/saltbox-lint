@@ -17,10 +17,19 @@ type projectConfiguration struct {
 	namespaceSharing map[string][]string
 	excludePaths     []string
 	mountAppdata     []mountAllowance
-	nonstandardRoles map[string]string
+	// nonstandardRoles maps each role exempt from role-metadata-required to
+	// its entry, for reporting an entry that exempts nothing.
+	nonstandardRoles map[string]nonstandardRole
 	observation      DependencyFile
 	// source is the parsed file, for findings located in it.
 	source *Source
+}
+
+// nonstandardRole is one nonstandard_roles entry: a role without standard
+// metadata and the reason it has none.
+type nonstandardRole struct {
+	reason string
+	node   *Node
 }
 
 // mountAllowance is one mount_appdata entry: a container mount source that
@@ -117,7 +126,7 @@ func (l *sourceLoader) loadConfiguration() (projectConfiguration, error) {
 			if !configurationNode(field.Value, "mapping") {
 				return config, fmt.Errorf("%s: nonstandard_roles must map role names to the reason each has no standard role metadata", configurationPath)
 			}
-			config.nonstandardRoles = map[string]string{}
+			config.nonstandardRoles = map[string]nonstandardRole{}
 			for _, role := range field.Value.Entries {
 				if !configurationRole(role.Key) || !configurationNode(role.Value, "string") || strings.TrimSpace(role.Value.Value) == "" {
 					return config, fmt.Errorf("%s: each nonstandard_roles entry maps a snake_case role name to a non-empty reason", configurationPath)
@@ -125,7 +134,7 @@ func (l *sourceLoader) loadConfiguration() (projectConfiguration, error) {
 				if _, exists := config.nonstandardRoles[role.Key.Value]; exists {
 					return config, fmt.Errorf("%s: repeated nonstandard_roles role %q", configurationPath, role.Key.Value)
 				}
-				config.nonstandardRoles[role.Key.Value] = role.Value.Value
+				config.nonstandardRoles[role.Key.Value] = nonstandardRole{reason: role.Value.Value, node: role.Key}
 			}
 			continue
 		case "namespace_sharing":

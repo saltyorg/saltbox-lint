@@ -1,0 +1,3 @@
+- name: Restart
+  ansible.builtin.debug:
+    msg: "{{ named_name }}"

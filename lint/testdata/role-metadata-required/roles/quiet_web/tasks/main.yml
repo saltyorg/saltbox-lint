@@ -1,0 +1,7 @@
+- name: Execute quiet_web roles
+  ansible.builtin.include_tasks: main2.yml
+  vars:
+    quiet_web_name: "{{ instance }}"
+  with_items: "{{ quiet_web_instances }}"
+  loop_control:
+    loop_var: instance

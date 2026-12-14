@@ -1,0 +1,6 @@
+schema: 1
+instances:
+  multi: ["quiet_web"]
+paths:
+  folder: "{name}"
+  location: "{appdata}/{folder}"

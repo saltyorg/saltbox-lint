@@ -27,6 +27,10 @@ type analysis struct {
 	// the index, instead of through the project they were loaded from.
 	templateOwners *templateOwners
 	base           *Project
+	// hasRoleMetadata and metadataUses cache role-metadata-required's
+	// project gate and each role directory's first use.
+	hasRoleMetadata *bool
+	metadataUses    map[string]*metadataUse
 	// mountAllowUsed records the mount_appdata entries a mount matched.
 	mountAllowUsed map[int]bool
 	// ctx is the evaluation's context; checks that can take long stop when

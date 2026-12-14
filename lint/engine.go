@@ -70,6 +70,14 @@ func AnalyzeContext(ctx context.Context, project *Project, rules []Rule) ([]Diag
 			attachStructuralFixes(project, source, diagnostics[first:])
 		}
 	}
+	// The unused-entry passes run before the last check, which then sees a
+	// cancellation during them, even one they stopped for.
+	if project.reportsConfiguration && slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "role-mount-appdata" }) {
+		diagnostics = append(diagnostics, unusedMountAllowances(project)...)
+	}
+	if project.reportsConfiguration && slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == roleMetadataRequiredRule }) {
+		diagnostics = append(diagnostics, unusedNonstandardRoles(project)...)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -83,9 +91,6 @@ func AnalyzeContext(ctx context.Context, project *Project, rules []Rule) ([]Diag
 	}
 	seen := map[diagnosticKey][]Diagnostic{}
 	result := make([]Diagnostic, 0, len(diagnostics))
-	if project.reportsConfiguration && slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "role-mount-appdata" }) {
-		diagnostics = append(diagnostics, unusedMountAllowances(project)...)
-	}
 	for _, d := range diagnostics {
 		if !project.Selected[d.Path] && (d.Path != configurationPath || !project.reportsConfiguration) {
 			continue

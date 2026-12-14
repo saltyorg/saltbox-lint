@@ -439,6 +439,19 @@
               "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-owned-keys"
             },
             {
+              "id": "role-metadata-required",
+              "shortDescription": {
+                "text": "Give every role with instances or paths its metadata"
+              },
+              "fullDescription": {
+                "text": "Once a project has role metadata, any roles/\u003crole\u003e/meta/saltbox_role.yml or roles_retired/\u003crole\u003e.yml of its own, each role that loops over \u003crole\u003e_instances in its tasks, or reads \u003crole\u003e_name or a \u003crole\u003e_role_paths_ variable directly or through a role_var lookup, in its defaults, tasks, handlers, vars or templates, has its own meta/saltbox_role.yml. A project without metadata, such as Sandbox before its migration while it reads a migrated Saltbox, gets no findings. The finding is at the role's first such use, in path and then source order, so each role is reported once, wherever it is checked from. A role listed under nonstandard_roles in .saltbox-lint, with the reason it has no metadata, is exempt; an entry that exempts nothing, because the project has metadata and the role is missing, has its file or uses nothing that needs one, is reported in .saltbox-lint when the whole project is checked, unless one of the role's files has a YAML or template syntax error that keeps its uses from being read. Retired roles' files need nothing; roles_retired/\u003crole\u003e.yml doesn't stand in for a live role's file. Writing metadata is a semantic change with no automatic fix."
+              },
+              "help": {
+                "text": "Once a project has role metadata, any roles/\u003crole\u003e/meta/saltbox_role.yml or roles_retired/\u003crole\u003e.yml of its own, each role that loops over \u003crole\u003e_instances in its tasks, or reads \u003crole\u003e_name or a \u003crole\u003e_role_paths_ variable directly or through a role_var lookup, in its defaults, tasks, handlers, vars or templates, has its own meta/saltbox_role.yml. A project without metadata, such as Sandbox before its migration while it reads a migrated Saltbox, gets no findings. The finding is at the role's first such use, in path and then source order, so each role is reported once, wherever it is checked from. A role listed under nonstandard_roles in .saltbox-lint, with the reason it has no metadata, is exempt; an entry that exempts nothing, because the project has metadata and the role is missing, has its file or uses nothing that needs one, is reported in .saltbox-lint when the whole project is checked, unless one of the role's files has a YAML or template syntax error that keeps its uses from being read. Retired roles' files need nothing; roles_retired/\u003crole\u003e.yml doesn't stand in for a live role's file. Writing metadata is a semantic change with no automatic fix.\n\nValid example:\n# roles/example/meta/saltbox_role.yml declares the role's paths\nexample_role_paths_config: \"{{ example_role_paths_location }}/config\"\n\n\nInvalid example:\n# no roles/example/meta/saltbox_role.yml, while other roles have metadata\nexample_role_paths_config: \"{{ example_role_paths_location }}/config\"\n"
+              },
+              "helpUri": "https://github.com/saltyorg/saltbox-lint/blob/main/docs/rules.md#role-metadata-required"
+            },
+            {
               "id": "role-metadata-schema",
               "shortDescription": {
                 "text": "Keep role metadata valid"
@@ -713,7 +726,7 @@
         },
         {
           "ruleId": "yaml-syntax",
-          "ruleIndex": 48,
+          "ruleIndex": 49,
           "level": "error",
           "message": {
             "text": "second rule"

@@ -1,0 +1,7 @@
+- name: Execute twice roles
+  ansible.builtin.include_tasks: main2.yml
+  vars:
+    twice_name: "{{ instance }}"
+  with_items: "{{ twice_instances }}"
+  loop_control:
+    loop_var: instance

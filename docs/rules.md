@@ -37,6 +37,7 @@ This reference describes the current rule registry. Registry JSON and source exp
 - [role-instance-loop](#role-instance-loop)
 - [role-lookup-target](#role-lookup-target)
 - [role-metadata-owned-keys](#role-metadata-owned-keys)
+- [role-metadata-required](#role-metadata-required)
 - [role-metadata-schema](#role-metadata-schema)
 - [role-mount-appdata](#role-mount-appdata)
 - [role-paths-not-in-tasks](#role-paths-not-in-tasks)
@@ -835,6 +836,28 @@ Violation example:
 ```yaml
 # roles/example/meta/saltbox_role.yml declares paths
 example_role_paths_location: "{{ server_appdata_path }}/example"
+```
+
+## role-metadata-required
+
+Give every role with instances or paths its metadata
+
+Once a project has role metadata, any roles/<role>/meta/saltbox_role.yml or roles_retired/<role>.yml of its own, each role that loops over <role>_instances in its tasks, or reads <role>_name or a <role>_role_paths_ variable directly or through a role_var lookup, in its defaults, tasks, handlers, vars or templates, has its own meta/saltbox_role.yml. A project without metadata, such as Sandbox before its migration while it reads a migrated Saltbox, gets no findings. The finding is at the role's first such use, in path and then source order, so each role is reported once, wherever it is checked from. A role listed under nonstandard_roles in .saltbox-lint, with the reason it has no metadata, is exempt; an entry that exempts nothing, because the project has metadata and the role is missing, has its file or uses nothing that needs one, is reported in .saltbox-lint when the whole project is checked, unless one of the role's files has a YAML or template syntax error that keeps its uses from being read. Retired roles' files need nothing; roles_retired/<role>.yml doesn't stand in for a live role's file. Writing metadata is a semantic change with no automatic fix.
+
+Source kinds: defaults, handlers, tasks, template, vars. Scope: the role's defaults, tasks, handlers, vars and templates, the project's role metadata and nonstandard_roles. Automatic fix: false.
+
+Expected example:
+
+```yaml
+# roles/example/meta/saltbox_role.yml declares the role's paths
+example_role_paths_config: "{{ example_role_paths_location }}/config"
+```
+
+Violation example:
+
+```yaml
+# no roles/example/meta/saltbox_role.yml, while other roles have metadata
+example_role_paths_config: "{{ example_role_paths_location }}/config"
 ```
 
 ## role-metadata-schema

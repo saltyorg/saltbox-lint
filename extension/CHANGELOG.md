@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Add `role-metadata-required`: once a project has role metadata of its own
+  (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
+  each role that loops over `<role>_instances` in its tasks, or reads
+  `<role>_name` or a `<role>_role_paths_` variable directly or through a
+  `role_var` lookup, needs its own `meta/saltbox_role.yml`. A project without
+  metadata gets no findings, so Saltbox and Sandbox are checked only after
+  each has migrated; Sandbox's gate is its own metadata, not Saltbox's. Each
+  role is reported once, at its first such use in path order, whichever of
+  its files is checked.
+- `nonstandard_roles` in `.saltbox-lint` now exempts the roles it lists from
+  `role-metadata-required`. An entry that exempts nothing is reported in
+  `.saltbox-lint` on whole-project checks, unless a file of the role has an
+  error that keeps its uses from being read.
+
 ## 0.4.0 (2026-12-13)
 
 - Check `announcements.yml` at the root of Saltbox and Sandbox against

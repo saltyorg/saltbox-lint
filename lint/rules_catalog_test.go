@@ -10,8 +10,8 @@ import (
 // Executable metadata makes every advertised policy earn a pass and a failure.
 func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 	rules := Rules()
-	if len(rules) != 48 {
-		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables, six role metadata policies and four announcements policies", len(rules))
+	if len(rules) != 49 {
+		t.Fatalf("catalog has %d rules, want 29 migrated policies plus section spacing, two parentheses policies, when lists, two template policies, Paths lookup policy, duplicate variables, include loop variables, seven role metadata policies and four announcements policies", len(rules))
 	}
 	seen := map[string]bool{}
 	for _, r := range rules {
@@ -53,6 +53,14 @@ func TestPolicyCatalogCompleteAndExamplesExecute(t *testing.T) {
 				files := map[string]string{path: input}
 				if roleMetadataExampleRules[r.ID] {
 					files[exampleMetadataPath] = exampleMetadata
+				}
+				if r.ID == roleMetadataRequiredRule {
+					// Another role's metadata turns the rule on; the good
+					// example's role has its own.
+					files["roles/other/meta/saltbox_role.yml"] = exampleMetadata
+					if !bad {
+						files[exampleMetadataPath] = exampleMetadata
+					}
 				}
 				if !bad && (r.ID == "traefik-adapter-contract" || r.ID == "traefik-renderer-contract") {
 					defaults, tasks, ok := strings.Cut(input, "\n---\n")

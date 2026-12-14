@@ -1,0 +1,12 @@
+# quiet_name, quiet_instances and quiet_role_paths_location are only
+# mentioned in this comment.
+- name: Show names that aren't the role's own
+  ansible.builtin.debug:
+    msg: "{{ quiet2_name }} {{ quiet_names }} {{ quiet_web_name }} {{ quiet_web_role_paths_location }}"
+- name: Look up another role's name
+  ansible.builtin.debug:
+    msg: "{{ lookup('role_var', '_name', role='quiet_web') }} {{ lookup('role_var', '_paths_location', role='quiet_web') }}"
+- name: Loop over another list
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  with_items: "{{ quiet_instances_old }}"

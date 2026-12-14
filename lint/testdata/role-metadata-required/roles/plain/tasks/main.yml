@@ -1,0 +1,3 @@
+- name: Show other roles' values
+  ansible.builtin.debug:
+    msg: "{{ other_name }} {{ plain_instances }} {{ plain_role_docker_image }}"

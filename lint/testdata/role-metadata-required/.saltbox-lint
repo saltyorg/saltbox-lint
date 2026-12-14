@@ -1,0 +1,5 @@
+nonstandard_roles:
+  legacy: "one-off role whose name comes from the user"
+  sonarr: "kept from before sonarr had metadata"
+  plain: "a role that never needed metadata"
+  missing: "a role that was removed"

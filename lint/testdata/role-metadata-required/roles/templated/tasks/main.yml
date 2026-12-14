@@ -1,0 +1,5 @@
+- name: Write the configuration
+  ansible.builtin.template:
+    src: config.j2
+    dest: /tmp/templated.conf
+    mode: "0644"

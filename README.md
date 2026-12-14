@@ -131,11 +131,17 @@ checked without `--include-analysis`, as CI does.
 
 ```yaml
 nonstandard_roles:
-  koito_migrate: "one-off migration role whose defaults predate schema 1"
+  silo_migrate: "one-off migration role whose defaults predate schema 1"
 ```
 
-This release validates its shape only. A later release uses it to exempt those
-roles from requiring metadata.
+Once a project has role metadata of its own, `role-metadata-required` asks
+every role that loops over `<role>_instances` in its tasks, or uses
+`<role>_name` or a `<role>_role_paths_` variable, for its metadata file; the
+roles listed here are exempt. An entry that exempts nothing (no such role, a
+role with metadata, or one that uses none of those variables) is a finding in
+`.saltbox-lint`, reported only when the whole project is checked, as for
+`mount_appdata`. An entry for a role with a file that can't be read, such as
+YAML with errors, isn't judged until the file is fixed.
 
 To ignore one YAML finding, put a trailing comment on the same physical line as
 its primary location:
