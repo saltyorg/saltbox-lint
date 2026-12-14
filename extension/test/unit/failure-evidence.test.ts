@@ -19,7 +19,7 @@ test("large failure evidence survives the editor console limit without credentia
   };
   const messages: string[] = [];
   logFailureEvidence("SALTBOX_DEPENDENCY_FAILURE", evidence, (message) => {
-    // VS Code 1.100 replaces a serialized console argument over 100000
+    // VS Code (1.109 and 1.137) replaces a serialized console argument over 100000
     // characters with an omission message. Keep every real argument bounded.
     assert.ok(JSON.stringify([message]).length < 100000);
     assert.ok(!message.includes("private fixture credential"));

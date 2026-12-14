@@ -596,7 +596,7 @@ export async function populateHostFixture(
       name: "saltbox-lint-test-controller",
       publisher: "local-test",
       version: "0.0.0",
-      engines: { vscode: "^1.100.0" },
+      engines: { vscode: "^1.109.0" },
       contributes: {
         languages: [{ id: "ansible", aliases: ["Ansible"] }],
         ...(env.SALTBOX_TEST_SAVE_SCOPE === "1" ||

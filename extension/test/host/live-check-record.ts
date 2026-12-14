@@ -87,7 +87,7 @@ export function quantile(values: number[], q: number): number {
 export function validateLiveCheckRecord(record: LiveCheckRecord): void {
   assert.equal(record.schemaVersion, 1);
   assert.match(record.target, /^(linux|darwin|win32)-(x64|arm64)$/);
-  assert.ok(["1.100.0", "1.137.0"].includes(record.expectedVersion));
+  assert.ok(["1.109.0", "1.137.0"].includes(record.expectedVersion));
   assert.equal(record.actualVersion, record.expectedVersion);
   assert.ok(
     ["normal", "live-checking", "live-performance"].includes(record.mode),

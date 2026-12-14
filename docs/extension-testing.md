@@ -40,9 +40,10 @@ minimum supported host and prove its dependencies execute in both configured
 editors. The pinned Mocha 12 package uses an ESM entry point; the controller
 loads its public default export with native `import()`. Keep that import external
 to the controller bundle and include the pinned development dependencies in the
-controller installation. The minimum editor's Node 20 runtime and the external
-Node 24 runtime expose different CommonJS/ESM interoperability behavior; an
-external import check cannot qualify the host runner.
+controller installation. The minimum editor, VS Code 1.109.0, embeds Electron
+39.3.0 with Node 22.21.1; the bundles target `node22`. That runtime and the
+external Node 24 runtime are separate module loaders, so an external import
+check cannot qualify the host runner.
 
 Keep TypeScript [type checking](https://www.typescriptlang.org/tsconfig/noEmit.html)
 and typed [promise linting](https://typescript-eslint.io/rules/no-floating-promises/)
@@ -215,8 +216,8 @@ not establish that those classes came from the installed VSIX.
 ## Filesystem identity and diagnostic keys
 
 VS Code diagnostic collections use resource URI keys. The minimum editor's
-[diagnostic collection](https://github.com/microsoft/vscode/blob/1.100.0/src/vs/workbench/api/common/extHostDiagnostics.ts)
-uses the URI [comparison key](https://github.com/microsoft/vscode/blob/1.100.0/src/vs/base/common/resources.ts);
+[diagnostic collection](https://github.com/microsoft/vscode/blob/1.109.0/src/vs/workbench/api/common/extHostDiagnostics.ts)
+uses the URI [comparison key](https://github.com/microsoft/vscode/blob/1.109.0/src/vs/base/common/resources.ts);
 that comparison does not resolve filesystem symlinks. Node's
 [native realpath](https://nodejs.org/download/release/v24.20.0/docs/api/fs.html#fsrealpathsyncnativepath-options)
 establishes a separate filesystem identity. A workspace URI, a returned document
@@ -292,9 +293,9 @@ removes the trees after actual editor-host and native process-owner closure,
 retains inputs when ownership is uncertain, and reports cleanup failures.
 
 The minimum editor's
-[watcher disposal](https://github.com/microsoft/vscode/blob/1.100.0/src/vs/workbench/api/common/extHostFileSystemEventService.ts)
+[watcher disposal](https://github.com/microsoft/vscode/blob/1.109.0/src/vs/workbench/api/common/extHostFileSystemEventService.ts)
 sends an unawaited unwatch request. The
-[public watcher API](https://github.com/microsoft/vscode/blob/1.100.0/src/vscode-dts/vscode.d.ts)
+[public watcher API](https://github.com/microsoft/vscode/blob/1.109.0/src/vscode-dts/vscode.d.ts)
 has no native-close acknowledgement. Component joining therefore cannot prove
 all workbench filesystem consumers released a directory. The original Windows
 marker failure passed all behavior and then reported `EBUSY` during inner
@@ -770,7 +771,7 @@ retry or readiness delay. Earlier template-action failure evidence remains
 open until its specific cause is reproduced and corrected.
 
 Every host profile's user settings disable
-[content-based language detection](https://github.com/microsoft/vscode/blob/1.100.0/src/vs/workbench/services/textfile/common/textFileEditorModel.ts)
+[content-based language detection](https://github.com/microsoft/vscode/blob/1.109.0/src/vs/workbench/services/textfile/common/textFileEditorModel.ts)
 (`workbench.editor.languageDetection`). In both configured editors, a
 plaintext model of an extensionless file is reclassified 600 ms after its
 last edit. When the neural model is not confident, VS Code falls back to a
@@ -781,7 +782,7 @@ failed its unchanged language guard. Cases that cover language transitions
 own them through `setTextDocumentLanguage`.
 
 Generic source watchers cover both the workspace-visible source directory and
-its native root. The pinned [VS Code watcher contract](https://github.com/microsoft/vscode/blob/1.100.0/src/vscode-dts/vscode.d.ts)
+its native root. The pinned [VS Code watcher contract](https://github.com/microsoft/vscode/blob/1.109.0/src/vscode-dts/vscode.d.ts)
 preserves supplied symbolic-link paths and workspace path casing.
 `root-readiness.test.ts` delivers a public template deletion through the actual
 watcher adapter and checks dependency invalidation, then accepts a missing-file
@@ -796,12 +797,17 @@ subcase's own writes. When a subcase fails it logs them as
 reset its process log, then rethrows the original error. A missed external
 sibling refresh then shows whether VS Code delivered the write to the product.
 
-VS Code 1.100.0 ships `@parcel/watcher` 2.5.1. On Windows runners its file
-watcher utility process sometimes crashes with an access violation
-(`0xC0000005`) and restarts; changes made before the restarted watcher
-subscribes produce no events, and extensions receive no restart notice. The
-active-project ownership case once lost its re-created marker this way and
-waited out its deadline. That case is about ownership, not watcher delivery, so
+The minimum editor was VS Code 1.100.0 until 0.4.x. It shipped
+`@parcel/watcher` 2.5.1, whose Windows file watcher utility process sometimes
+crashed with an access violation (`0xC0000005`) and restarted. Changes made
+before the restarted watcher subscribed produced no events, and extensions
+receive no restart notice. The crash appeared in 17 of 112 Windows packaged
+jobs at 1.100.0 and none at 1.137.0. VS Code 1.109.0, the current minimum, is
+the [first release](https://github.com/microsoft/vscode/blob/1.109.0/package.json)
+with `@parcel/watcher` ^2.5.6 and ships 2.5.6; 1.105.0 to 1.108.0 pinned
+unreleased watcher commits. The public watcher API still promises no delivery.
+The active-project ownership case once lost its re-created marker to that crash
+and waited out its deadline. That case is about ownership, not watcher delivery, so
 it acknowledges each marker change through the documented manual refresh:
 **Check Document** for a workspace-folder document and **Check Workspace** for
 the ownerless external file. The markers profile retains the watcher-only

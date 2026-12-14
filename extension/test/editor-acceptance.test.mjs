@@ -101,7 +101,7 @@ function profileFor(t) {
 }
 
 /** @param {Pick<HostProfile, "root">} profile */
-function workerEnvironment(profile, mode = "disabled", version = "1.100.0") {
+function workerEnvironment(profile, mode = "disabled", version = "1.109.0") {
   return {
     ...profileEnvironment(
       {},
@@ -197,7 +197,7 @@ test("acceptance rejects a wrong actual public editor version", () => {
   assert.throws(
     () =>
       editorAcceptance({
-        expectedVersion: "1.100.0",
+        expectedVersion: "1.109.0",
         actualVersion: "1.137.0",
         mode: "disabled",
         platform: process.platform,
@@ -216,15 +216,15 @@ test("acceptance reads shipped metadata and records actual runtime facts", (t) =
   writeFileSync(
     join(profile.root, "product.json"),
     JSON.stringify({
-      version: "1.100.0",
+      version: "1.109.0",
       commit: "shipped-commit",
       nameShort: "Code",
       secret: "not emitted",
     }),
   );
   const facts = {
-    expectedVersion: "1.100.0",
-    actualVersion: "1.100.0",
+    expectedVersion: "1.109.0",
+    actualVersion: "1.109.0",
     platform: "darwin",
     arch: "x64",
     mode: "dependencies",
@@ -237,15 +237,15 @@ test("acceptance reads shipped metadata and records actual runtime facts", (t) =
   assert.deepEqual(record.product, {
     state: "available",
     metadata: {
-      version: "1.100.0",
+      version: "1.109.0",
       commit: "shipped-commit",
       nameShort: "Code",
     },
   });
   assert.equal(record.controller.state, "available");
   assert.equal(record.cli.state, "unavailable");
-  assert.equal(record.expectedVersion, "1.100.0");
-  assert.equal(record.actualVersion, "1.100.0");
+  assert.equal(record.expectedVersion, "1.109.0");
+  assert.equal(record.actualVersion, "1.109.0");
   assert.equal(record.target, "darwin-x64");
   assert.throws(
     () => editorAcceptance({ ...facts, expectedVersion: undefined }),
@@ -283,7 +283,7 @@ test("native parent uses the owned command for both SDKs and every original mode
       report() {},
     },
   );
-  assert.deepEqual(downloads, ["1.100.0", "1.137.0"]);
+  assert.deepEqual(downloads, ["1.109.0", "1.137.0"]);
   assert.deepEqual(hostModes, [
     "normal",
     "navigation",
@@ -310,7 +310,7 @@ test("native parent uses the owned command for both SDKs and every original mode
     "every profile has independent resources",
   );
   for (const [index, call] of calls.entries()) {
-    const expected = index < 17 ? "1.100.0" : "1.137.0";
+    const expected = index < 17 ? "1.109.0" : "1.137.0";
     assert.equal(call.command, process.execPath);
     assert.deepEqual(call.args, [
       join(extensionDirectory, "scripts/test-host.mjs"),
@@ -375,9 +375,9 @@ test("cold diagnostics uses fresh joined owners and separate immutable sample re
       env.SALTBOX_TEST_HOST_MODE,
     ]),
     [
-      ["1.100.0", "diagnostics"],
+      ["1.109.0", "diagnostics"],
       ["1.137.0", "diagnostics"],
-      ["1.100.0", "diagnostics"],
+      ["1.109.0", "diagnostics"],
       ["1.137.0", "diagnostics"],
     ],
   );
@@ -467,7 +467,7 @@ for (const mode of hostModes) {
       ),
       (error) => error === failure,
     );
-    assert.deepEqual(downloads, ["1.100.0"]);
+    assert.deepEqual(downloads, ["1.109.0"]);
     assert.equal(calls.at(-1)?.SALTBOX_TEST_HOST_MODE, mode);
     assert.ok(calls.every((env) => !existsSync(profileRoot(env))));
   });
@@ -930,7 +930,7 @@ test("restricted launch preserves trust and receives the matched profile identit
     },
   );
   assert.ok(restricted);
-  assert.equal(restricted.name, "/sdk/1.100.0");
+  assert.equal(restricted.name, "/sdk/1.109.0");
   assert.equal(restricted.options.timeoutMs, 90000);
   assert.equal(restricted.args.includes("--disable-workspace-trust"), false);
   assert.equal(
@@ -1232,7 +1232,7 @@ test("SDK download failure never creates or launches a profile", async () => {
       assert.ok(error instanceof AggregateError);
       assert.equal(error.cause, failure);
       assert.deepEqual(error.errors, [failure, failure, failure]);
-      assert.match(error.message, /VS Code 1\.100\.0 download failed after 3/);
+      assert.match(error.message, /VS Code 1\.109\.0 download failed after 3/);
       return true;
     },
   );
@@ -1292,15 +1292,15 @@ test("editor download retry recovers the runner's dual-stack connect failure bef
       },
     },
   );
-  assert.deepEqual(downloads, ["1.100.0", "1.100.0", "1.137.0"]);
+  assert.deepEqual(downloads, ["1.109.0", "1.109.0", "1.137.0"]);
   assert.deepEqual(delays, [10000]);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /VS Code 1\.100\.0 download attempt 1 of 3/);
+  assert.match(warnings[0], /VS Code 1\.109\.0 download attempt 1 of 3/);
   assert.match(warnings[0], /connect ETIMEDOUT 150\.171\.110\.150:443/);
   assert.match(warnings[0], /connect ENETUNREACH/);
   assert.deepEqual(executables, [
-    "/sdk/1.100.0",
-    "/sdk/1.100.0",
+    "/sdk/1.109.0",
+    "/sdk/1.109.0",
     "/sdk/1.137.0",
     "/sdk/1.137.0",
   ]);
@@ -1343,7 +1343,7 @@ test("worker SDK download failure is a reported setup failure that launches no e
     ),
     (error) => error === failure,
   );
-  assert.deepEqual(requested, ["1.100.0"]);
+  assert.deepEqual(requested, ["1.109.0"]);
   assert.deepEqual(
     records.map(({ phase, stage }) => `${phase} ${stage}`),
     ["setup started", "setup failed"],
@@ -1402,7 +1402,7 @@ test("native profile names are accepted by the directly imported controller poli
       getHostProfile(
         profileEnvironment(
           {},
-          { mode, version: "1.100.0", executable: "/sdk" },
+          { mode, version: "1.109.0", executable: "/sdk" },
         ),
       ),
       mode,
@@ -2053,11 +2053,11 @@ test("editor matrix cannot count a profile as passed before its real cleanup joi
     {
       env: resultEnvironment,
       resultsFile,
-      versions: ["1.100.0"],
+      versions: ["1.109.0"],
       modes: ["normal"],
     },
     {
-      download: async () => "/sdk/1.100.0",
+      download: async () => "/sdk/1.109.0",
       createProfile: () => profile,
       createSupervisor: async () => undefined,
       command: async () => "",
@@ -2115,7 +2115,7 @@ test("editor matrix preserves its first profile failure and leaves remaining cas
   assert.equal(result.status, "failed");
   assert.deepEqual(result.failure, {
     stage: "profile",
-    version: "1.100.0",
+    version: "1.109.0",
     mode: "navigation",
   });
   assert.deepEqual(
@@ -2167,7 +2167,7 @@ test("editor matrix download failure preserves completed editor profiles and adm
     },
   );
   assert.equal(calls, 1);
-  assert.deepEqual(downloads, ["1.100.0", "1.137.0", "1.137.0", "1.137.0"]);
+  assert.deepEqual(downloads, ["1.109.0", "1.137.0", "1.137.0", "1.137.0"]);
   assert.deepEqual(delays, [10000, 30000]);
   const result = readHostResults(resultsFile);
   assert.deepEqual(result.failure, { stage: "download", version: "1.137.0" });
@@ -2183,7 +2183,7 @@ test("editor matrix reporting is opt-in and leaves the filesystem boundary unuse
   const unused = () =>
     assert.fail("default execution cannot write a matrix result");
   await runNativeHosts(
-    { versions: ["1.100.0"], modes: ["normal"] },
+    { versions: ["1.109.0"], modes: ["normal"] },
     {
       download: async () => "/sdk",
       profile: async () => {
@@ -2263,7 +2263,7 @@ test("editor matrix failed-status publication preserves both original errors and
   );
   await assert.rejects(
     runNativeHosts(
-      { resultsFile, versions: ["1.100.0"], modes: ["normal", "navigation"] },
+      { resultsFile, versions: ["1.109.0"], modes: ["normal", "navigation"] },
       {
         download: async () => "/sdk",
         profile: async () => {
@@ -2305,7 +2305,7 @@ test("editor matrix final publication failure cannot turn a successful profile i
   let completed = 0;
   await assert.rejects(
     runNativeHosts(
-      { resultsFile, versions: ["1.100.0"], modes: ["normal"] },
+      { resultsFile, versions: ["1.109.0"], modes: ["normal"] },
       {
         download: async () => "/sdk",
         profile: async () => {

@@ -1,7 +1,7 @@
 # Saltbox Lint for VS Code
 
 Saltbox and Sandbox YAML diagnostics, verified fixes, and document formatting.
-Requires VS Code 1.100 or newer and Git for repository-aware checks. The bundled
+Requires VS Code 1.109 or newer and Git for repository-aware checks. The bundled
 CLI runs beside workspace files, including Remote SSH, WSL, and Dev Containers.
 Untrusted and virtual workspaces are unsupported.
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking:** the extension now requires VS Code 1.109 or newer, up from
+  1.100. VS Code 1.109 is the first release with `@parcel/watcher` 2.5.6; the
+  2.5.1 watcher in older releases could crash on Windows and lose file events.
+  Older editors stay on the 0.4.x releases, which VS Code keeps offering to
+  them.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

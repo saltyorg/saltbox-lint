@@ -1,5 +1,5 @@
 // @ts-check
-export const hostVersions = Object.freeze(["1.100.0", "1.137.0"]);
+export const hostVersions = Object.freeze(["1.109.0", "1.137.0"]);
 export const hostModes = Object.freeze([
   "normal",
   "navigation",

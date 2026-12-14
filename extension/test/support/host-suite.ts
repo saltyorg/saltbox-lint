@@ -17,7 +17,7 @@ export async function runHostSuite(
   } = {},
 ): Promise<void> {
   // Mocha 12 is ESM. Native import preserves its default export in both the
-  // minimum editor's Node 20 and the external Node 24 build/test runtime.
+  // minimum editor's Node 22 and the external Node 24 build/test runtime.
   const { default: Mocha } = await import("mocha");
   const mocha = new Mocha({
     ui: "tdd",

@@ -42,8 +42,8 @@ function record(): LiveCheckRecord {
   return {
     schemaVersion: 1,
     target: "linux-x64",
-    expectedVersion: "1.100.0",
-    actualVersion: "1.100.0",
+    expectedVersion: "1.109.0",
+    actualVersion: "1.109.0",
     mode: "normal",
     boundary: "installed-cli-spawn-and-close",
     bounds: { debounceMs: 300, maxDocuments: 32 },
