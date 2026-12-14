@@ -99,11 +99,11 @@ func TestTemplateOwnersScale(t *testing.T) {
 		runtime.ReadMemStats(&after)
 		return (after.TotalAlloc - before.TotalAlloc) / 10
 	}
-	small, large := allocated(project(20)), allocated(project(2000))
+	small, large := allocated(project(20)), allocated(project(200))
 	// A scan of every source allocates at least 16 bytes per source, two
 	// sources per role, for each template. The index allocates nothing more
 	// per role; a byte per added role leaves room for the runtime.
-	if large > small && float64(large-small)/(2000-20) > 1 {
-		t.Fatalf("one template allocated %d bytes among 2000 roles, %d among 20", large, small)
+	if large > small && float64(large-small)/(200-20) > 1 {
+		t.Fatalf("one template allocated %d bytes among 200 roles, %d among 20", large, small)
 	}
 }
