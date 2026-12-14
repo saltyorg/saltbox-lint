@@ -76,9 +76,8 @@ type mountResolver struct {
 
 func newMountResolver(p *Project, s *Source) mountResolver {
 	r := mountResolver{role: s.Role, defaults: map[string]*Node{}}
-	for _, name := range sortedKeys(p.Sources) {
-		source := p.Sources[name]
-		if source.Kind != Defaults || source.RolePath != s.RolePath || source.ExclusionReason != "" {
+	for _, source := range traefikRoleSources(p, s, Defaults) {
+		if source.ExclusionReason != "" {
 			continue
 		}
 		for _, declaration := range topLevelDeclarations(source) {

@@ -98,14 +98,23 @@ func analysisRuntimeExpressions(p *Project, s *Source) []Expression {
 	}
 	var expressions []Expression
 	if s != nil && s.Kind == Template && s.templateProject != nil && s.templateProject == p.analysis.base {
-		// The evaluation copies the project the template was loaded from, so
-		// this scan is scanTemplate's, with the evaluation's indexes.
-		expressions = runtimeExpressionsFrom(s, templateScanExpressions(scanProjectTemplate(p, s)))
+		expressions = runtimeExpressionsFrom(s, templateScanExpressions(analysisTemplateScan(p, s)))
 	} else {
 		expressions = RuntimeExpressions(s)
 	}
 	p.analysis.runtime[s] = expressions
 	return expressions
+}
+
+// analysisTemplateScan is scanTemplate's scan of a template. A template loaded
+// from the project the evaluation copies scans in the evaluation, with its
+// indexes, which finds the same configuring tasks without reading every
+// source.
+func analysisTemplateScan(p *Project, s *Source) templateScan {
+	if p == nil || p.analysis == nil || s.templateProject == nil || s.templateProject != p.analysis.base {
+		return scanTemplate(s)
+	}
+	return scanProjectTemplate(p, s)
 }
 
 func analyzeTraefikRole(p *Project, s *Source) *traefikRoleFacts {

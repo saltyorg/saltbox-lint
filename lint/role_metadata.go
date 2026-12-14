@@ -154,6 +154,9 @@ type roleCatalog struct {
 	// live roles' renamed_from keys by name, in live order like owned.
 	order       map[*roleMeta]int
 	renamedKeys map[string][]renamedKey
+	// oldNames indexes the owned keys that are old names, each name to its
+	// last owner in owned, for checks of every source.
+	oldNames map[string]ownedKey
 }
 
 // renamedKey is a renamed_from key of a live role.
@@ -200,6 +203,14 @@ func newRoleCatalog(metas []*roleMeta) *roleCatalog {
 				if len(keys) == 0 || keys[len(keys)-1].meta != live[role] {
 					c.renamedKeys[name.key] = append(keys, renamedKey{meta: live[role], node: name.keyNode})
 				}
+			}
+		}
+	}
+	c.oldNames = map[string]ownedKey{}
+	for name, owners := range c.owned {
+		for _, owner := range owners {
+			if owner.old {
+				c.oldNames[name] = owner
 			}
 		}
 	}

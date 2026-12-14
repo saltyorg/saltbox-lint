@@ -3,6 +3,7 @@ package lint
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -140,10 +141,31 @@ func relatedNamespaceReads(project *Project, source *Source, key string, ownerPr
 			roles[role] = true
 		}
 	}
+	// An analysis lists the roles' sources; otherwise every source is
+	// filtered. Either way they're read in name order.
+	var contexts []*Source
+	if project.analysis != nil {
+		if project.Sources[source.Path] == source {
+			contexts = append(contexts, source)
+		}
+		for role := range roles {
+			for _, context := range project.analysis.roles[role] {
+				if context != source {
+					contexts = append(contexts, context)
+				}
+			}
+		}
+		slices.SortFunc(contexts, func(a, b *Source) int { return strings.Compare(a.Path, b.Path) })
+	} else {
+		for _, name := range sortedKeys(project.Sources) {
+			if context := project.Sources[name]; context == source || context != nil && roles[context.RolePath] {
+				contexts = append(contexts, context)
+			}
+		}
+	}
 	var related []RelatedLocation
-	for _, name := range sortedKeys(project.Sources) {
-		context := project.Sources[name]
-		if context == nil || context.Kind == Template || len(context.parseDiagnostics) > 0 || (context != source && !roles[context.RolePath]) {
+	for _, context := range contexts {
+		if context == nil || context.Kind == Template || len(context.parseDiagnostics) > 0 {
 			continue
 		}
 		for _, read := range namespaceSourceReads(project, context) {

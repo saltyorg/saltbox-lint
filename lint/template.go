@@ -665,13 +665,28 @@ func sameTemplateIdentity(a, b *Source) bool {
 
 // Prefer the first selected spelling deterministically; unselected canonical
 // context is never a diagnostic primary. All spellings stay read-only.
+// An analysis finds the spellings through its index, sorted by name; without
+// one, every selected name is compared and the least match wins.
 func selectedTemplateOwner(p *Project, source *Source) *Source {
-	for _, name := range sortedKeys(p.Selected) {
-		if p.Selected[name] && sameTemplateSource(p.Sources[name], source) {
-			return p.Sources[name]
+	if p.analysis != nil {
+		if source == nil || source.Kind != Template {
+			return nil
+		}
+		for _, name := range analysisTemplateOwners(p).selected[templateSourcePath(source)] {
+			if sameTemplateSource(p.Sources[name], source) {
+				return p.Sources[name]
+			}
+		}
+		return nil
+	}
+	var owner *Source
+	first := ""
+	for name, selected := range p.Selected {
+		if selected && (owner == nil || name < first) && sameTemplateSource(p.Sources[name], source) {
+			owner, first = p.Sources[name], name
 		}
 	}
-	return nil
+	return owner
 }
 
 // Assignment belongs at tag depth zero. A keyword inside a capture filter

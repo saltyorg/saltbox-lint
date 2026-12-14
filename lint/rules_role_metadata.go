@@ -483,11 +483,9 @@ func metadataTargets(p *Project, m *roleMeta, report func(*Node, string, string)
 		owned[key.name] = !key.old
 	}
 	defined := map[string]bool{}
-	for _, source := range p.Sources {
-		if source.Kind == Defaults && source.RolePath == m.source.RolePath {
-			for _, declaration := range sourceVariableDeclarations(source) {
-				defined[declaration.Name] = true
-			}
+	for _, source := range traefikRoleSources(p, m.source, Defaults) {
+		for _, declaration := range sourceVariableDeclarations(source) {
+			defined[declaration.Name] = true
 		}
 	}
 	reported := map[*Node]bool{}
@@ -605,14 +603,7 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 		return nil
 	}
 	catalog := projectRoleCatalog(p)
-	old := map[string]ownedKey{}
-	for name, owners := range catalog.owned {
-		for _, owner := range owners {
-			if owner.old {
-				old[name] = owner
-			}
-		}
-	}
+	old := catalog.oldNames
 	if len(old) == 0 {
 		return nil
 	}
@@ -628,9 +619,12 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 		}
 		ds = append(ds, d)
 	}
-	expressions := RuntimeExpressions(s)
+	// A template's expressions are read even past its syntax errors.
+	var expressions []Expression
 	if s.Kind == Template {
-		expressions = scanTemplate(s).expressions
+		expressions = analysisTemplateScan(p, s).expressions
+	} else {
+		expressions = analysisRuntimeExpressions(p, s)
 	}
 	for _, expression := range expressions {
 		for _, token := range VariableReads(expression) {
@@ -642,7 +636,7 @@ func checkRoleRenamedReference(p *Project, s *Source) []Diagnostic {
 	if s.Kind == Template {
 		return ds
 	}
-	for _, read := range sourceRoleReferences(s) {
+	for _, read := range namespaceSourceReads(p, s) {
 		if read.Target == "" || read.TargetKind == "dynamic" {
 			continue
 		}

@@ -106,6 +106,9 @@ func templateTaskConfigurationReasons(p *Project, s *Source) []string {
 type templateOwners struct {
 	owners    map[string][]string
 	spellings map[string][]*Source
+	// selected lists each template file's selected spellings by name, for
+	// the diagnostic owner among them.
+	selected map[string][]string
 }
 
 func templateOwnerSource(s *Source) bool {
@@ -116,7 +119,7 @@ func analysisTemplateOwners(p *Project) *templateOwners {
 	if p.analysis.templateOwners != nil {
 		return p.analysis.templateOwners
 	}
-	index := &templateOwners{owners: map[string][]string{}, spellings: map[string][]*Source{}}
+	index := &templateOwners{owners: map[string][]string{}, spellings: map[string][]*Source{}, selected: map[string][]string{}}
 	for name, s := range p.Sources {
 		switch {
 		case s != nil && s.Kind == Template:
@@ -124,6 +127,14 @@ func analysisTemplateOwners(p *Project) *templateOwners {
 		case templateOwnerSource(s):
 			index.owners[s.RolePath] = append(index.owners[s.RolePath], name)
 		}
+	}
+	for name, selected := range p.Selected {
+		if s := p.Sources[name]; selected && s != nil && s.Kind == Template {
+			index.selected[templateSourcePath(s)] = append(index.selected[templateSourcePath(s)], name)
+		}
+	}
+	for _, names := range index.selected {
+		slices.Sort(names)
 	}
 	p.analysis.templateOwners = index
 	return index
