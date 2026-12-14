@@ -203,7 +203,12 @@ func (t Task) includeFile() string {
 // It reuses the existing Jinja lexer and YAML scalar source mapping; no second
 // quote parser or runtime evaluator is involved.
 func RuntimeExpressions(s *Source) []Expression {
-	result := Expressions(s)
+	return runtimeExpressionsFrom(s, Expressions(s))
+}
+
+// runtimeExpressionsFrom adds the implicit conditions to the source's
+// expressions, as RuntimeExpressions does.
+func runtimeExpressionsFrom(s *Source, result []Expression) []Expression {
 	tagged := map[*Node]bool{}
 	for _, e := range result {
 		tagged[e.node] = true

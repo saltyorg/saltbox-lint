@@ -30,18 +30,35 @@ func templateTaskConfigurationReasons(p *Project, s *Source) []string {
 	}
 	// Available aliases can name the same output from another role. They add
 	// only their admitted lexical owner; unrelated roles do not supply facts.
-	for _, candidate := range p.Sources {
-		if sameTemplateIdentity(candidate, s) {
-			_, _, role := classify(candidate.Path)
-			roles[role] = true
+	var owners []string
+	if p.analysis != nil {
+		index := analysisTemplateOwners(p)
+		if s.Kind == Template {
+			for _, candidate := range index.spellings[templateSourcePath(s)] {
+				_, _, role := classify(candidate.Path)
+				roles[role] = true
+			}
+		}
+		for role := range roles {
+			owners = append(owners, index.owners[role]...)
+		}
+	} else {
+		for _, candidate := range p.Sources {
+			if sameTemplateIdentity(candidate, s) {
+				_, _, role := classify(candidate.Path)
+				roles[role] = true
+			}
+		}
+		for name, owner := range p.Sources {
+			if templateOwnerSource(owner) && roles[owner.RolePath] {
+				owners = append(owners, name)
+			}
 		}
 	}
+	slices.Sort(owners)
 	var reasons []string
-	for _, name := range sortedKeys(p.Sources) {
+	for _, name := range owners {
 		owner := p.Sources[name]
-		if owner.RolePath == "" || !roles[owner.RolePath] || owner.Kind != Tasks && owner.Kind != Handlers {
-			continue
-		}
 		if len(owner.parseDiagnostics) > 0 {
 			reasons = append(reasons, "template configuration is unavailable: invalid owning task context")
 			continue
@@ -81,6 +98,35 @@ func templateTaskConfigurationReasons(p *Project, s *Source) []string {
 	}
 	slices.Sort(reasons)
 	return slices.Compact(reasons)
+}
+
+// templateOwners indexes, for one evaluation, the sources that can configure
+// a template: each role's tasks and handlers by name, and each template file's
+// loaded spellings. Without it every template scans the whole project.
+type templateOwners struct {
+	owners    map[string][]string
+	spellings map[string][]*Source
+}
+
+func templateOwnerSource(s *Source) bool {
+	return s != nil && s.RolePath != "" && (s.Kind == Tasks || s.Kind == Handlers)
+}
+
+func analysisTemplateOwners(p *Project) *templateOwners {
+	if p.analysis.templateOwners != nil {
+		return p.analysis.templateOwners
+	}
+	index := &templateOwners{owners: map[string][]string{}, spellings: map[string][]*Source{}}
+	for name, s := range p.Sources {
+		switch {
+		case s != nil && s.Kind == Template:
+			index.spellings[templateSourcePath(s)] = append(index.spellings[templateSourcePath(s)], s)
+		case templateOwnerSource(s):
+			index.owners[s.RolePath] = append(index.owners[s.RolePath], name)
+		}
+	}
+	p.analysis.templateOwners = index
+	return index
 }
 
 // Only conventional role-relative sources are resolved here. Absolute paths,

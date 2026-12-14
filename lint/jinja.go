@@ -64,13 +64,18 @@ func newExpressionIndex(source *Source) expressionIndex {
 // Statement tags remain distinct from output expressions for policy consumers.
 func Expressions(source *Source) []Expression {
 	if source != nil && source.Kind == Template {
-		scan := scanTemplate(source)
-		if len(scan.diagnostics) > 0 {
-			return nil
-		}
-		return scan.expressions
+		return templateScanExpressions(scanTemplate(source))
 	}
 	return expressionsMatching(source, nil)
+}
+
+// templateScanExpressions are a template's expressions, none when the
+// template has syntax errors.
+func templateScanExpressions(scan templateScan) []Expression {
+	if len(scan.diagnostics) > 0 {
+		return nil
+	}
+	return scan.expressions
 }
 
 // Filtering precedes scanning, while traversal from the source documents still

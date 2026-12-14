@@ -115,7 +115,7 @@ func namespaceSourceReads(project *Project, source *Source) []RoleReference {
 			return reads
 		}
 	}
-	reads := sourceRoleReferences(source)
+	reads := sourceRoleReferencesFrom(source, analysisRuntimeExpressions(project, source))
 	if project.analysis != nil {
 		if project.analysis.namespaceReads == nil {
 			project.analysis.namespaceReads = map[*Source][]RoleReference{}

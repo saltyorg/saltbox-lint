@@ -22,6 +22,11 @@ type analysis struct {
 	variableDeclarations map[string][]RelatedLocation
 	roleCatalog          *roleCatalog
 	announcements        map[*Source]*announcementsFile
+	// templateOwners indexes the sources that configure templates, and base
+	// is the project this evaluation copies: its templates scan here, with
+	// the index, instead of through the project they were loaded from.
+	templateOwners *templateOwners
+	base           *Project
 	// mountAllowUsed records the mount_appdata entries a mount matched.
 	mountAllowUsed map[int]bool
 	// ctx is the evaluation's context; checks that can take long stop when
@@ -69,6 +74,7 @@ func newAnalysis(p *Project, names []string) *analysis {
 		roles:     make(map[string][]*Source),
 		runtime:   make(map[*Source][]Expression),
 		renderers: make(map[traefikRoleIdentity]*traefikRoleFacts),
+		base:      p,
 	}
 	for _, name := range names {
 		s := p.Sources[name]
@@ -86,7 +92,14 @@ func analysisRuntimeExpressions(p *Project, s *Source) []Expression {
 	if expressions, ok := p.analysis.runtime[s]; ok {
 		return expressions
 	}
-	expressions := RuntimeExpressions(s)
+	var expressions []Expression
+	if s != nil && s.Kind == Template && s.templateProject != nil && s.templateProject == p.analysis.base {
+		// The evaluation copies the project the template was loaded from, so
+		// this scan is scanTemplate's, with the evaluation's indexes.
+		expressions = runtimeExpressionsFrom(s, templateScanExpressions(scanProjectTemplate(p, s)))
+	} else {
+		expressions = RuntimeExpressions(s)
+	}
 	p.analysis.runtime[s] = expressions
 	return expressions
 }

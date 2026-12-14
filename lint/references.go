@@ -179,7 +179,13 @@ func referenceContextDirectories(p *Project) map[string][]string {
 // Calls in a scalar that binds lookup/query/q remain uncertain. This deliberately
 // declines scope/branch evaluation, including calls before a later binding.
 func sourceRoleReferences(source *Source) []RoleReference {
-	expressions := RuntimeExpressions(source)
+	return sourceRoleReferencesFrom(source, RuntimeExpressions(source))
+}
+
+// sourceRoleReferencesFrom reads the role lookups in the source's runtime
+// expressions, which it leaves unchanged: an analysis passes its cached ones.
+func sourceRoleReferencesFrom(source *Source, runtime []Expression) []RoleReference {
+	expressions := slices.Clone(runtime)
 	query := newDeclarationExpressionQuery(source)
 	// Reuse Ansible argument decoding for action scalars, instead of treating
 	// escaped quotes in those payloads as literal Jinja escapes.
