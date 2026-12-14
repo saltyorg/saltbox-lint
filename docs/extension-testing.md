@@ -788,7 +788,13 @@ watcher adapter and checks dependency invalidation, then accepts a missing-file
 result and verifies that a late native echo leaves it current. The dependency
 profile records the latest 128 watcher deliveries on failure, including the
 subscription base, pattern, event kind and delivered URI. Those observations
-leave production callbacks and the existing delivery barriers in place.
+leave production callbacks and the existing delivery barriers in place. The
+save-scope profile keeps the same bounded record of its product watchers'
+subscriptions, disposals and deliveries, beside marks for the external-root
+subcase's own writes. When a subcase fails it logs them as
+`SALTBOX_SAVE_SCOPE_FAILURE`, with the CLI invocations since that subcase last
+reset its process log, then rethrows the original error. A missed external
+sibling refresh then shows whether VS Code delivered the write to the product.
 
 VS Code 1.100.0 ships `@parcel/watcher` 2.5.1. On Windows runners its file
 watcher utility process sometimes crashes with an access violation

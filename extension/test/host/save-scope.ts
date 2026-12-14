@@ -15,8 +15,55 @@ import { SubcaseFailures } from "../support/subcase-failures.ts";
 import { diagnosticSourceFacts } from "../support/diagnostic-source-facts.ts";
 import { reportStartupFailure } from "./startup-failure.ts";
 import { holdClosedFileEvents } from "../support/closed-file-controls.ts";
+import {
+  failureReason,
+  logFailureEvidence,
+  withFailureEvidence,
+} from "./failure-evidence.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const watcherEventKinds = new Map<PropertyKey, "create" | "change" | "delete">([
+  ["onDidCreate", "create"],
+  ["onDidChange", "change"],
+  ["onDidDelete", "delete"],
+]);
+type WatchSource = { base: string; pattern: string };
+// Bounded journals of the latest watcher subscriptions, deliveries and test
+// marks, timed from the profile's start, for failure evidence.
+function watchEvidence() {
+  const started = performance.now();
+  const ms = () => Math.round(performance.now() - started);
+  const subscriptions: ({ ms: number; action: string } & WatchSource)[] = [];
+  const deliveries: ({
+    ms: number;
+    kind: string;
+    uri: string;
+  } & WatchSource)[] = [];
+  const marks: { ms: number; label: string; uri?: string }[] = [];
+  const append = <T>(journal: T[], entry: T) => {
+    if (journal.length === 128) journal.shift();
+    journal.push(entry);
+  };
+  return {
+    subscription(action: "create" | "dispose", source: WatchSource) {
+      append(subscriptions, { ms: ms(), action, ...source });
+    },
+    delivery(kind: string, source: WatchSource, uri: vscode.Uri) {
+      append(deliveries, { ms: ms(), kind, ...source, uri: uri.toString() });
+    },
+    mark(label: string, uri?: vscode.Uri) {
+      append(marks, { ms: ms(), label, uri: uri?.toString() });
+    },
+    facts() {
+      return {
+        elapsedMs: ms(),
+        marks: marks.slice(),
+        watcherSubscriptions: subscriptions.slice(),
+        watcherDeliveries: deliveries.slice(),
+      };
+    },
+  };
+}
 const findings = (uri: vscode.Uri) =>
   vscode.languages
     .getDiagnostics(uri)
@@ -66,12 +113,23 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
       const workspace = vscode.workspace;
       const createWatcher = workspace.createFileSystemWatcher;
       let held: ReturnType<typeof holdClosedFileEvents> | undefined;
+      // Failure evidence only. The latest product watcher subscriptions and
+      // editor deliveries, beside the subcase's own writes, show whether an
+      // awaited event reached the product. Every callback still runs as before.
+      const watchJournal = watchEvidence();
       const intercept: typeof createWatcher = (...args) => {
         const watcher = createWatcher(...args);
+        const [pattern] = args;
+        const source = {
+          base: typeof pattern === "string" ? "" : pattern.baseUri.toString(),
+          pattern: typeof pattern === "string" ? pattern : pattern.pattern,
+        };
+        watchJournal.subscription("create", source);
         return new Proxy(watcher, {
           get(target, key) {
             const value: unknown = Reflect.get(target, key);
-            if (["onDidCreate", "onDidChange"].includes(String(key))) {
+            const kind = watcherEventKinds.get(key);
+            if (kind) {
               const event = value as vscode.Event<vscode.Uri>;
               return (
                 listener: (uri: vscode.Uri) => unknown,
@@ -81,13 +139,20 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 event.call(
                   target,
                   (uri) => {
+                    watchJournal.delivery(kind, source, uri);
                     const callback = () => listener.call(thisArg, uri);
-                    if (!held?.hold(uri, callback)) callback();
+                    if (kind === "delete" || !held?.hold(uri, callback))
+                      callback();
                   },
                   undefined,
                   disposables,
                 );
             }
+            if (key === "dispose")
+              return () => {
+                watchJournal.subscription("dispose", source);
+                target.dispose();
+              };
             return typeof value === "function"
               ? (value.bind(target) as unknown)
               : value;
@@ -122,7 +187,19 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
         )
           return;
         try {
-          await test();
+          await withFailureEvidence(
+            test,
+            async (error) => ({
+              schemaVersion: 1,
+              subcase: name,
+              originalError: failureReason(error),
+              // Invocations since the subcase last reset its process log.
+              invocations: invocations().slice(-64),
+              ...watchJournal.facts(),
+            }),
+            (evidence) =>
+              logFailureEvidence("SALTBOX_SAVE_SCOPE_FAILURE", evidence),
+          );
           console.log(`PASS ${name}`);
         } catch (error) {
           failures.record(name, error);
@@ -706,6 +783,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
               "..",
               vscode.ConfigurationTarget.WorkspaceFolder,
             );
+            watchJournal.mark("configure external parent root");
             editor.configureRoots();
             try {
               assert.equal(
@@ -729,6 +807,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 "startup open-document reports are current before counting file changes",
               );
               await writeFile(log, "");
+              watchJournal.mark("external sibling write", savedSibling);
               await vscode.workspace.fs.writeFile(
                 sibling,
                 Buffer.from("value: 1\n"),
@@ -749,6 +828,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 invocations()[0].includes("roles/external/defaults/main.yml"),
               );
               assert.ok(!invocations()[0].endsWith(" ."));
+              watchJournal.mark("external sibling rewrite", savedSibling);
               await vscode.workspace.fs.writeFile(
                 sibling,
                 Buffer.from('value: "{{ sibling\n }}"\n'),
@@ -760,6 +840,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                   ),
                 "external sibling is diagnosed again",
               );
+              watchJournal.mark("external sibling delete", savedSibling);
               await vscode.workspace.fs.delete(sibling);
               await waitFor(
                 () => findings(savedSibling).length === 0,
@@ -773,6 +854,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
               );
               const overlap = vscode.Uri.joinPath(roots[1].uri, "overlap.yml");
               await writeFile(log, "");
+              watchJournal.mark("nested overlap write", overlap);
               await vscode.workspace.fs.writeFile(
                 overlap,
                 Buffer.from('value: "{{ overlap\n }}"\n'),
@@ -789,6 +871,10 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 invocations().length,
                 1,
                 "overlapping source-root watcher echoes must coalesce",
+              );
+              watchJournal.mark(
+                "external sibling alias-content write",
+                savedSibling,
               );
               await vscode.workspace.fs.writeFile(
                 sibling,
@@ -835,6 +921,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 "canonical watcher and saved alias must share one check: " +
                   JSON.stringify(invocations()),
               );
+              watchJournal.mark("parent marker delete", marker);
               await vscode.workspace.fs.delete(marker);
               await waitFor(
                 () =>
@@ -850,6 +937,10 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
               );
               await pause(150);
               await writeFile(log, "");
+              watchJournal.mark(
+                "disabled external sibling write",
+                savedSibling,
+              );
               await vscode.workspace.fs.writeFile(
                 sibling,
                 Buffer.from('value: "{{ disabled\n }}"\n'),
