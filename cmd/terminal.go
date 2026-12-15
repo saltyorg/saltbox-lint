@@ -10,7 +10,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const backgroundQueryTimeout = 250 * time.Millisecond
+// backgroundQueryTimeout bounds the wait for a terminal's OSC 11 answer. The
+// terminal interrupt test's helper process lengthens it, so the test's
+// Ctrl+C can't lose a race against it on a loaded machine.
+var backgroundQueryTimeout = 250 * time.Millisecond
 
 func backgroundQueryWriteResult(written int, writeErr error) error {
 	if writeErr == nil && written == len(ansi.RequestBackgroundColor) {
