@@ -17,6 +17,15 @@
   where in the response it failed, and the response's size and SHA-256
   digest, instead of only "Invalid Saltbox Lint response". The report quotes
   no findings, edits or source text.
+- A template alias whose target is in a different role or template
+  directory no longer makes the editor reject, as an invalid response, every
+  check that reads the alias's or the target's role directory, whole-folder
+  scans included. This covers an alias in one role linking to another role
+  (`roles/a/templates/x.j2` to `roles/b/templates/config`), to a template
+  directory outside roles (`roles/a/templates/x.j2` to
+  `templates/shared-config`), and an alias outside roles linking into a role
+  (`templates/x.j2` to `roles/b/templates/config.j2`). The CLI now records
+  each alias as a member only of the directory where it is spelled.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

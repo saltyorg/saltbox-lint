@@ -272,3 +272,113 @@ func TestDependencyMetadataCatalogObservesOnlyMetadata(t *testing.T) {
 		t.Fatal("variables mode did not widen the shared directory read")
 	}
 }
+
+// assertDirectoryMembership checks the directory rules editors enforce
+// (extension/src/protocol.ts): each member is below its directory, unique,
+// a recorded read and admitted by the directory's mode, and each admitted
+// read below a recorded directory is one of its members.
+func assertDirectoryMembership(t *testing.T, record *AnalysisRecord) {
+	t.Helper()
+	for _, source := range record.Sources {
+		states := map[string]string{}
+		for _, file := range source.Files {
+			states[file.Path] = file.State
+		}
+		for _, directory := range source.Directories {
+			mode := directoryMode(directory)
+			seen := map[string]bool{}
+			for _, member := range directory.Members {
+				switch {
+				case !strings.HasPrefix(member, directory.Path+"/"):
+					t.Errorf("source %s: member %s is outside directory %s", source.Path, member, directory.Path)
+				case seen[member]:
+					t.Errorf("source %s: member %s is repeated in directory %s", source.Path, member, directory.Path)
+				case states[member] != "read":
+					t.Errorf("source %s: member %s of directory %s is not a recorded read (%q)", source.Path, member, directory.Path, states[member])
+				case !mode.admits(member):
+					t.Errorf("source %s: member %s is not admitted by directory %s", source.Path, member, directory.Path)
+				}
+				seen[member] = true
+			}
+			for _, file := range source.Files {
+				if file.State == "read" && strings.HasPrefix(file.Path, directory.Path+"/") && mode.admits(file.Path) && !seen[file.Path] {
+					t.Errorf("source %s: read %s is missing from directory %s members %v", source.Path, file.Path, directory.Path, directory.Members)
+				}
+			}
+		}
+	}
+}
+
+// A template alias takes its target's template context, but directory
+// observations are lexical: the alias is a member only of the directory
+// where it is spelled, whether either end is inside roles/ or not.
+func TestTemplateAliasesAreMembersOfTheirSpelledDirectory(t *testing.T) {
+	for _, shape := range []struct {
+		name, tasks, alias, target, targetText string
+		// The alias's lexical directory, when the alias is in a role.
+		directory string
+	}{
+		{
+			name:       "cross-role",
+			tasks:      "roles/origin/tasks/main.yml",
+			alias:      "roles/origin/templates/alias.j2",
+			target:     "roles/readonly/templates/cross-role-config",
+			targetText: "literal {{ unfinished",
+			directory:  "roles/origin/templates",
+		},
+		{
+			name:       "role alias into a template directory outside roles",
+			tasks:      "roles/origin/tasks/main.yml",
+			alias:      "roles/origin/templates/alias.j2",
+			target:     "templates/shared-config",
+			targetText: "shared {{ value }}\n",
+			directory:  "roles/origin/templates",
+		},
+		{
+			name:       "alias outside roles into a role",
+			tasks:      "roles/target/tasks/main.yml",
+			alias:      "templates/alias.j2",
+			target:     "roles/target/templates/config.j2",
+			targetText: "target {{ value }}\n",
+		},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			root := t.TempDir()
+			gitTest(t, root, "init", "-q")
+			tasks := putFile(t, root, shape.tasks, "- template: {src: alias.j2, dest: /config}\n")
+			owner := putFile(t, root, shape.target, shape.targetText)
+			alias := filepath.Join(root, filepath.FromSlash(shape.alias))
+			if err := os.MkdirAll(filepath.Dir(alias), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(owner, alias); err != nil {
+				t.Fatal(err)
+			}
+			for _, paths := range [][]string{{root}, {tasks}, {alias}} {
+				p, err := Load(t.Context(), Options{Root: root, Paths: paths, IncludeAnalysis: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertDirectoryMembership(t, p.Dependencies)
+				if shape.directory == "" {
+					continue
+				}
+				found := false
+				for _, source := range p.Dependencies.Sources {
+					for _, directory := range source.Directories {
+						if directory.Path != shape.directory {
+							continue
+						}
+						found = true
+						if !slices.Contains(directory.Members, shape.alias) {
+							t.Errorf("%v: source %s: alias missing from its directory: %v", paths, source.Path, directory.Members)
+						}
+					}
+				}
+				if !found {
+					t.Fatalf("%v: no source records the alias's directory", paths)
+				}
+			}
+		})
+	}
+}

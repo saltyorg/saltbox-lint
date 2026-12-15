@@ -188,9 +188,14 @@ func dependencyRecord(p *Project, rules []Rule) *AnalysisRecord {
 		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(source.Data))
 		if source.RolePath != "" {
 			roles[source.RolePath] = append(roles[source.RolePath], source)
-			relative := strings.TrimPrefix(name, source.RolePath+"/")
+		}
+		// Directory observations are lexical. A template alias takes its
+		// target's role context, yet is a member of the role where it is
+		// spelled.
+		if _, _, lexicalRole := classify(name); lexicalRole != "" {
+			relative := strings.TrimPrefix(name, lexicalRole+"/")
 			kind, _, _ := strings.Cut(relative, "/")
-			dir := path.Join(source.RolePath, kind)
+			dir := path.Join(lexicalRole, kind)
 			members[dir] = append(members[dir], name)
 		}
 		if strings.HasPrefix(name, "resources/tasks/docker/") {
