@@ -202,10 +202,17 @@ jobs:
       - name: Native patched Nuri tests
         id: nuri_tests
         run: go -C third_party/nuri test . ./internal/grammar ./internal/oniguruma ./internal/tokenizer
+      # lint's race tests run alone, so they don't share a slow runner's
+      # CPUs with annregex and report; together the two steps run every
+      # package once (tools/go-check.test.mjs), as make check does in one.
       - name: Native Go race tests on supported targets
         id: go_race
         if: matrix.race
-        run: node tools/go-check.mjs go test -race
+        run: node tools/go-check.mjs --except=./lint go test -race
+      - name: Native lint race tests on supported targets
+        id: go_race_lint
+        if: matrix.race
+        run: node tools/go-check.mjs --only=./lint go test -race
       - name: Native patched Nuri race tests on supported targets
         id: nuri_race
         if: matrix.race

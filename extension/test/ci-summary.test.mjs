@@ -230,14 +230,19 @@ test("native summaries distinguish intentional omissions from checks that did no
   assert.match(windows, /Go race tests \| Unavailable on Windows arm64/);
   assert.match(
     windows,
+    /Go race tests for lint \| Unavailable on Windows arm64/,
+  );
+  assert.match(
+    windows,
     /Patched Nuri race tests \| Unavailable on Windows arm64/,
   );
   const mac = renderSummary("native", {
     ...base,
     target: "darwin-arm64",
-    steps: passed([...ids, "go_race", "nuri_race"]),
+    steps: passed([...ids, "go_race", "go_race_lint", "nuri_race"]),
   });
   assert.match(mac, /^## Native checks passed on macOS arm64/);
+  assert.match(mac, /Go race tests for lint \| Passed/);
   assert.match(mac, /Windows process launcher \| Not applicable/);
   const missing = renderSummary("native", {
     ...base,
@@ -246,6 +251,7 @@ test("native summaries distinguish intentional omissions from checks that did no
   });
   assert.match(missing, /^## Native checks incomplete on Windows amd64/);
   assert.match(missing, /Go race tests \| Unavailable/);
+  assert.match(missing, /Go race tests for lint \| Unavailable/);
 });
 
 test("acceptance summary reports actual per-editor completion", () => {

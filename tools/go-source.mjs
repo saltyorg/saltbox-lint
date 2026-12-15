@@ -172,3 +172,38 @@ export async function packages(files, signal, env = process.env) {
     return local ? `./${local}` : ".";
   });
 }
+
+// Leading --only=PACKAGES and --except=PACKAGES options (comma-separated,
+// repeatable) split the root package list between separate runs, such as
+// CI's race steps; without them every package runs. The rest of argv is the
+// command.
+export function packageOptions(argv) {
+  const options = { only: [], except: [] };
+  let index = 0;
+  for (; index < argv.length; index++) {
+    const match = /^--(only|except)=(.*)$/s.exec(argv[index]);
+    if (!match) break;
+    const names = match[2].split(",");
+    if (names.some((name) => !name))
+      throw new Error(`Empty package name in ${argv[index]}`);
+    options[match[1]].push(...names);
+  }
+  if (options.only.length && options.except.length)
+    throw new Error("Use --only or --except, not both");
+  return { options, rest: argv.slice(index) };
+}
+
+// Every name must be a discovered package, so a renamed or removed package
+// fails the split instead of quietly leaving or doubling a run. A selection
+// can't be empty: go would then test the current directory instead.
+export function selectPackages(discovered, { only, except }) {
+  const named = only.length ? only : except;
+  const unknown = named.filter((name) => !discovered.includes(name));
+  if (unknown.length)
+    throw new Error(`Unknown project Go packages: ${unknown.join(", ")}`);
+  const selected = only.length
+    ? discovered.filter((name) => only.includes(name))
+    : discovered.filter((name) => !except.includes(name));
+  if (!selected.length) throw new Error("No project Go packages selected");
+  return selected;
+}

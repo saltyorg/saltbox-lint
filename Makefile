@@ -57,6 +57,7 @@ docs-check:
 	node tools/docs/check.mjs
 
 check: tools format-check extension-check docs-check vulnerability-check
+	node --test tools/go-check.test.mjs
 	node tools/go-check.mjs tidy
 	node tools/go-check.mjs go vet
 	node tools/go-check.mjs '$(GOLANGCI)' run

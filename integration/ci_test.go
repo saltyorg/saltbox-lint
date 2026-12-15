@@ -191,7 +191,8 @@ func TestNativeGoChecksShareLocalSourceScope(t *testing.T) {
 	}
 	want := map[string]string{
 		"Native Go tests": "node tools/go-check.mjs go test",
-		"Native Go race tests on supported targets":           "node tools/go-check.mjs go test -race",
+		"Native Go race tests on supported targets":           "node tools/go-check.mjs --except=./lint go test -race",
+		"Native lint race tests on supported targets":         "node tools/go-check.mjs --only=./lint go test -race",
 		"Native vet and lint":                                 "node tools/go-check.mjs go vet\nnode tools/go-check.mjs go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run",
 		"Native patched Nuri tests":                           "go -C third_party/nuri test . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
 		"Native patched Nuri race tests on supported targets": "go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
@@ -392,6 +393,7 @@ func TestCISummaryInputsMatchRequiredChecks(t *testing.T) {
 			"Native Go tests":                                     "go_tests",
 			"Native patched Nuri tests":                           "nuri_tests",
 			"Native Go race tests on supported targets":           "go_race",
+			"Native lint race tests on supported targets":         "go_race_lint",
 			"Native patched Nuri race tests on supported targets": "nuri_race",
 			"Native vet and lint":                                 "vet_lint",
 			"Install native extension dependencies":               "dependencies",

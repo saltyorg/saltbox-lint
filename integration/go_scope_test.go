@@ -198,6 +198,49 @@ func TestGoChecksIncludeUnimportedMaintainedReplacement(t *testing.T) {
 	}
 }
 
+// CI splits its race tests with --only and --except: the two shares together
+// list every package the unfiltered gate lists, each once, with maintained
+// modules in the --except share. Names that match no package, and options
+// that would split tidy or give an empty share, fail instead of losing or
+// doubling packages.
+func TestGoChecksSplitPackagesOnce(t *testing.T) {
+	f := newGoScopeFixture(t)
+	f.write("split/source.go", "package split\n")
+	f.write("rest/source.go", "package rest\n")
+	f.write("third_party/go-yaml/go.mod", "module github.com/goccy/go-yaml\n\ngo 1.27.1\n")
+	f.write("third_party/go-yaml/yaml.go", "package yaml\n")
+	all := strings.Fields(string(f.checkOK("go", "list")))
+	only := strings.Fields(string(f.checkOK("--only=./split", "go", "list")))
+	except := strings.Fields(string(f.checkOK("--except=./split", "go", "list")))
+	if !slices.Equal(only, []string{"example.test/scope/split"}) {
+		t.Fatalf("--only share=%q", only)
+	}
+	if !slices.Contains(except, "github.com/goccy/go-yaml") || slices.Contains(except, "example.test/scope/split") {
+		t.Fatalf("--except share=%q", except)
+	}
+	shares := append(slices.Clone(only), except...)
+	slices.Sort(shares)
+	slices.Sort(all)
+	if !slices.Equal(shares, all) {
+		t.Fatalf("split shares=%q, unfiltered=%q", shares, all)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--only=./missing", "go", "list"}, "Unknown project Go packages: ./missing"},
+		{[]string{"--except=./split,./missing", "go", "list"}, "Unknown project Go packages: ./missing"},
+		{[]string{"--only=./split", "--except=./rest", "go", "list"}, "Use --only or --except, not both"},
+		{[]string{"--only=./split", "tidy"}, "tidy checks whole modules and takes no package options"},
+		{[]string{"--except=.,./split,./rest", "go", "list"}, "No project Go packages selected"},
+	} {
+		out, err := f.check(c.args...)
+		if err == nil || !strings.Contains(string(out), c.want) {
+			t.Errorf("%q: want failure %q, got %v\n%s", c.args, c.want, err, out)
+		}
+	}
+}
+
 type goScopeFixture struct {
 	t        *testing.T
 	root     string

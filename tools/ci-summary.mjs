@@ -348,6 +348,11 @@ export function renderSummary(kind, context) {
       ["nuri_tests", "Patched Nuri tests"],
       ["go_race", "Go race tests", context.target === "win32-arm64"],
       [
+        "go_race_lint",
+        "Go race tests for lint",
+        context.target === "win32-arm64",
+      ],
+      [
         "nuri_race",
         "Patched Nuri race tests",
         context.target === "win32-arm64",

@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ownedCommand } from "../extension/scripts/owned-command.mjs";
 
-import { sourceFiles, packages, maintainedModules } from "./go-source.mjs";
+import {
+  sourceFiles,
+  packages,
+  maintainedModules,
+  packageOptions,
+  selectPackages,
+} from "./go-source.mjs";
 
 const root = process.cwd();
 const interruption = new AbortController();
@@ -51,18 +57,28 @@ async function tidy(files) {
 }
 
 try {
-  const [command, ...args] = process.argv.slice(2);
+  const { options, rest } = packageOptions(process.argv.slice(2));
+  const [command, ...args] = rest;
   if (!command)
-    throw new Error("Usage: node tools/go-check.mjs tidy | COMMAND ARGS...");
+    throw new Error(
+      "Usage: node tools/go-check.mjs tidy | [--only=PACKAGES | --except=PACKAGES] COMMAND ARGS...",
+    );
+  if (command === "tidy" && (options.only.length || options.except.length))
+    throw new Error("tidy checks whole modules and takes no package options");
   const files = await sourceFiles(interruption.signal);
   let result =
     command === "tidy"
       ? await tidy(files)
       : await run(command, [
           ...args,
-          ...(await packages(files, interruption.signal)),
+          ...selectPackages(
+            await packages(files, interruption.signal),
+            options,
+          ),
         ]);
-  if (command !== "tidy") {
+  // Maintained modules run with the unfiltered or --except share, so a split
+  // still runs each of their packages once.
+  if (command !== "tidy" && !options.only.length) {
     for (const module of maintainedModules(files)) {
       if (result) break;
       result = await run(

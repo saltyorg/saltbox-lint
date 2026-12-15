@@ -700,7 +700,9 @@ vet, lint or tests. The tidiness check copies current source files, embedded
 assets, local module replacements and existing module boundary files into a
 temporary directory. It removes that directory after success or failure and
 reports genuine `go.mod` and `go.sum` differences without rewriting the
-originals. Published source uses its
+originals. Leading `--only=PACKAGES` or `--except=PACKAGES` options split the
+package list: native CI runs `lint`'s race tests in a step of their own, while
+`make check` runs every package in one race run. Published source uses its
 `SOURCE-PROVENANCE.json` input inventory when no project Git inputs are available.
 These development checks reuse the release probe's process ownership helper;
 Windows requires PowerShell 7 to launch commands in its kill-on-close Job.
