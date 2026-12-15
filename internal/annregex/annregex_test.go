@@ -16,7 +16,24 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tetratelabs/wazero"
 )
+
+// The tests share one compilation cache, so each engine compiles the module
+// once for the package rather than once for each Checker: under the race
+// detector a native compile takes seconds, and the tests make about twenty
+// compiling Checkers. The first compile is still a full one, and
+// BenchmarkStartup measures cold starts without the cache.
+func TestMain(m *testing.M) {
+	compilationCache = wazero.NewCompilationCache()
+	code := m.Run()
+	if err := compilationCache.Close(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "annregex: close the compilation cache:", err)
+		code = max(code, 1)
+	}
+	os.Exit(code)
+}
 
 // The conformance corpus's regex components (invalid-regex.yml,
 // valid-regex-limits.yml, invalid-literal-pattern.yml and the patterns of
@@ -527,6 +544,9 @@ var engines = []struct {
 // first call, through the interpreter (as Classify starts) and the
 // compiler.
 func BenchmarkStartup(b *testing.B) {
+	cache := compilationCache
+	compilationCache = nil
+	b.Cleanup(func() { compilationCache = cache })
 	ctx := context.Background()
 	for _, engine := range engines {
 		b.Run(engine.name, func(b *testing.B) {

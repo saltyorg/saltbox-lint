@@ -208,10 +208,19 @@ func nativeCompiler() bool {
 	return runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64"
 }
 
+// compilationCache, when set, is shared by every runtime newEngine makes, so
+// each engine compiles the module once for all of them. The package's tests
+// set it, since they make many Checkers; a process compiles the module at
+// most once for each engine without it.
+var compilationCache wazero.CompilationCache
+
 func newEngine(ctx context.Context, native bool) (*engine, error) {
 	config := wazero.NewRuntimeConfigInterpreter()
 	if native {
 		config = wazero.NewRuntimeConfig()
+	}
+	if compilationCache != nil {
+		config = config.WithCompilationCache(compilationCache)
 	}
 	// A call stops when its context is done: the instance is closed, and
 	// the next call starts a fresh one.
