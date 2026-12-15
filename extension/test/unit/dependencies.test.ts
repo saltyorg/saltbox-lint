@@ -513,3 +513,108 @@ test("tracks reports only paths observed by a folder's accepted analysis", () =>
   graph.remove("one", a.path);
   assert.equal(graph.tracks("one", "roles/a/tasks/main.yml"), false);
 });
+
+// A source reading its own file and a template, observing a metadata file's
+// identity and admitting new templates through its directory.
+const own = "roles/a/tasks/main.yml";
+const template = "roles/a/templates/config.j2";
+const metadata = "roles/a/meta/main.yml";
+const content = (stat: string, text: string) => `${stat}:${hash(text)}`;
+const observer = (): SourceDependencies => ({
+  path: own,
+  source_sha256: hash("[]\n"),
+  files: [
+    { path: own, sha256: hash("[]\n"), state: "read" },
+    { path: template, sha256: hash("t1"), state: "read" },
+  ],
+  identity: [{ path: metadata, state: "regular" }],
+  discovery: [],
+  directories: [{ path: "roles/a/templates", state: "directory", members: [] }],
+});
+// Recorded observations: content fingerprints for reads and only the stat part
+// for a metadata-only observation, as the editor's observations provide.
+const recorded = new Map([
+  [own, content("s0", "[]\n")],
+  [template, content("s1", "t1")],
+  [metadata, "s2"],
+]);
+const observed = () => {
+  const graph = new Dependencies();
+  assert.equal(
+    graph.accept("one", report(observer()), graph.begin(), true, [], recorded),
+    true,
+  );
+  return graph;
+};
+
+test("wouldAffect predicts whether completing the event affects a source", () => {
+  for (const [file, fingerprint, expected] of [
+    [own, content("s0", "[]\n"), false],
+    // Same stat, new bytes: a same-size write within one clock tick.
+    [own, content("s0", "[]\n# edit\n"), true],
+    [template, content("s1", "t1"), false],
+    [template, content("s1", "t2"), true],
+    [template, content("s9", "t1"), true],
+    [template, "unavailable", true],
+    // A metadata-only observer ignores the content digest.
+    [metadata, content("s2", "any bytes"), false],
+    [metadata, content("s3", "any bytes"), true],
+    [metadata, "unavailable", true],
+    // A file only the directory admits has no recorded observation.
+    ["roles/a/templates/new.j2", content("s4", "new"), true],
+    ["roles/b/tasks/main.yml", content("s5", "other"), false],
+  ] as const) {
+    const label = `${file} ${fingerprint}`;
+    const predicted = observed().wouldAffect("one", file, fingerprint);
+    const affected = observed().event("one", "/project", file, fingerprint);
+    assert.equal(predicted, expected, label);
+    assert.equal(predicted, (affected?.size ?? 0) > 0, `mirrors ${label}`);
+  }
+  assert.equal(
+    new Dependencies().wouldAffect("one", own, content("s0", "x")),
+    false,
+    "no graph, no observer",
+  );
+});
+
+test("a replaced closed result refreshes only its verified reads; buffers keep earlier observations", () => {
+  // The analysis read template t2, verified against its digest. The metadata
+  // file's stat s3 was taken after the analysis and may postdate what it saw.
+  const later = new Map([
+    [own, content("s0", "[]\n")],
+    [template, content("s6", "t2")],
+    [metadata, "s3"],
+  ]);
+  for (const replaced of [true, false]) {
+    const graph = observed();
+    assert.equal(
+      graph.accept(
+        "one",
+        report(observer()),
+        graph.begin(),
+        false,
+        [],
+        later,
+        new Set(replaced ? [own] : []),
+      ),
+      true,
+    );
+    assert.equal(
+      graph.wouldAffect("one", template, content("s6", "t2")),
+      !replaced,
+      replaced
+        ? "the replaced result already reflects the read template"
+        : "an open buffer may still display a result that read t1",
+    );
+    assert.equal(
+      graph.wouldAffect("one", metadata, content("s3", "any")),
+      true,
+      "a metadata observation taken after the analysis is not trusted",
+    );
+    assert.equal(
+      graph.wouldAffect("one", metadata, content("s2", "")),
+      false,
+      "the earlier metadata observation stays recorded",
+    );
+  }
+});

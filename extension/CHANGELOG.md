@@ -7,6 +7,12 @@
   2.5.1 watcher in older releases could crash on Windows and lose file events.
   Older editors stay on the 0.4.x releases, which VS Code keeps offering to
   them.
+- Closed files of a source root outside the workspace folders no longer keep
+  stale findings when VS Code's file watcher misses a change to them or to a
+  file they read. Those files are compared when the window regains focus and
+  when a file inside that root is saved, and the changed ones are rechecked
+  with their dependents; unchanged files start no check. A new file whose
+  creation event was missed still needs Check Workspace.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

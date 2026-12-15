@@ -215,6 +215,8 @@ export interface NavigationFixture {
   refreshProviders(): void;
   formatter(): vscode.DocumentFormattingEditProvider | undefined;
   focus(document: FixtureDocument): void;
+  /** Adds an open text document for an existing file, as a tab would. */
+  openDocument(filename: string, text: string): FixtureDocument;
   removeWorkspace(): void;
   setWorkspaceFolders(paths: readonly string[]): void;
 }
@@ -395,6 +397,8 @@ export async function withNavigationFixture<T>(
           },
         },
         onDidChangeActiveTextEditor: activeChanged.event,
+        state: { focused: true, active: true },
+        onDidChangeWindowState: listener,
         createStatusBarItem: () => ({
           text: "",
           command: "",
@@ -542,6 +546,14 @@ export async function withNavigationFixture<T>(
       focus(source) {
         api.window.activeTextEditor.document = source.asDocument();
         activeChanged.fire(api.window.activeTextEditor);
+      },
+      openDocument(filename, text) {
+        const opened = new FixtureDocument(
+          URI.file(filename) as vscode.Uri,
+          text,
+        );
+        documents.push(opened.asDocument());
+        return opened;
       },
       removeWorkspace() {
         workspaceVisible = false;

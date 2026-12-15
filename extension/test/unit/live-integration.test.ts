@@ -93,6 +93,8 @@ function fixture(t: TestContext) {
       disposed: false,
       roots: {
         get: () => (marked ? "/root" : undefined),
+        // No owner: saves here never reach an external root.
+        folder: () => undefined,
         configure() {},
         forgetSource() {},
       },

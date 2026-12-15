@@ -329,7 +329,7 @@ helpers or test fixtures.
 | Live checking | [`live-checking.ts`](../extension/test/host/live-checking.ts) covers default-off/save parity, Unicode/CRLF current buffers, idle/sustained typing, supersession, manual/save preemption, setting-off, marker removal/restoration, template exclusion and deactivation | Thirteen recorded checkpoints, bounded invocations, exact fixture tokens and empty survivor sets; source bytes remain unchanged | Own product lifecycle, change listener, intercepted invocations and their child handles. Preserve manual/save cancellation before heavy follow-up work, all negative controls and independent cleanup errors. |
 | Regressions | [`regressions.ts`](../extension/test/host/regressions.ts) preserves unrelated edits/pending format, multiple tabs, retained closed models, dirty symlink ownership, nested roots, Cloudflare grouping and stale report-bound fixes | Each labeled I1/I2/I4/I5/I6/POLICY assertion passes against its own current source/report | Own model/tab identity, pending actual CLI format, workspace folders and symlinks. No case may inherit diagnostics or action identity from its predecessor. |
 | Markers and root admission | [`markers.ts`](../extension/test/host/markers.ts), [`marker-events.ts`](../extension/test/host/marker-events.ts), [`format-readiness.ts`](../extension/test/host/format-readiness.ts) and [`nested-workspace.ts`](../extension/test/host/nested-workspace.ts) cover unmarked startup, mixed roots, marker deletion/re-add, nonregular markers, nested/external overrides and YAML/Ansible transitions | Per-root diagnostics/provider availability and exact canceled process absence; edited, closed, canceled, unmarked and canonical template formatting declines | Own marker files, root settings, language transitions and adapters. Replace delayed `lstat`/watcher patches with explicit dependencies. Preserve initial readiness and final write guards as different contracts. |
-| Save scope | [`save-scope.ts`](../extension/test/host/save-scope.ts) preserves startup scans, save-selected checks, unchanged explicit saves, watcher coalescing, closed bursts, late full-scan rejection and external roots | Exact recorded argv/selected paths plus retained findings/actions; typing cannot make a saved check analyze a newer dirty buffer | Own recording proxy, gate, pending saves and buffers. Keep twelve labeled scenarios, including atomic delete/create echoes and events arriving during a selected batch. |
+| Save scope | [`save-scope.ts`](../extension/test/host/save-scope.ts) preserves startup scans, save-selected checks, unchanged explicit saves, watcher coalescing, closed bursts, late full-scan rejection, external roots and the external-root focus/save safeguard | Exact recorded argv/selected paths plus retained findings/actions; typing cannot make a saved check analyze a newer dirty buffer | Own recording proxy, gate, pending saves, buffers, focus source and dropped deliveries. Keep twelve labeled scenarios, including atomic delete/create echoes and events arriving during a selected batch, and keep the external sibling watcher step free of safeguard triggers. |
 | Dependencies | [`dependencies.ts`](../extension/test/host/dependencies.ts) covers invalid UTF-8, partial/full coverage, templates/defaults/shared Docker dependencies, membership/ignore changes, canonical aliases and dirty source status | Recorded selected requests, dependency graph status and per-URI findings; rejected context retries retain all rejected selections; visible explicit primaries retain dependencies | Own clean/dirty files, watcher subscriptions, status bars, held checks and the credential journal. First-open fixtures initially use an enclosing repository's administrative ignore outside both source roots. Remove it immediately before the first explicit check, then restore it before later renderer cases. Startup coverage cannot already own the source, and its admission must not trigger the source-root ignore watcher. Preserve unknown-source admission, alias pending status without source reads, late context changes and marker re-enablement. Split this large cohort only at independently initialized contracts. |
 | Queue | [`queue.ts`](../extension/test/host/queue.ts) activates/refreshes forty open documents, coalesces keys and rejects source/settings/root invalidation while queued | All forty documents receive findings; held readiness proves queued snapshots occur only when their current check runs | Own all documents, adapter, gate and pending promises. Retain workload size, FIFO/priority behavior and every invalidation branch. |
 | Active project | [`active-project.ts`](../extension/test/host/active-project.ts) preserves default-on startup overview, cached diagnostic switching, Markdown/non-file focus, hidden edits/related locations and external/aliased roots | Visible and cached findings/fixes correspond to the active owning root; hidden stale results never reappear | Own editor/tab selection, configuration, documents and any private component adapter. Keep startup full-scan intent and failed scan behavior separate from cache publication. |
@@ -797,7 +797,7 @@ subcase's own writes. When a subcase fails it logs them as
 reset its process log, then rethrows the original error. A missed external
 sibling refresh then shows whether VS Code delivered the write to the product.
 
-The minimum editor was VS Code 1.100.0 until 0.4.x. It shipped
+The minimum editor was VS Code 1.100.0 through 0.4.x. It shipped
 `@parcel/watcher` 2.5.1, whose Windows file watcher utility process sometimes
 crashed with an access violation (`0xC0000005`) and restarted. Changes made
 before the restarted watcher subscribed produced no events, and extensions
@@ -812,6 +812,62 @@ it acknowledges each marker change through the documented manual refresh:
 **Check Document** for a workspace-folder document and **Check Workspace** for
 the ownerless external file. The markers profile retains the watcher-only
 marker transitions, and those remain exposed to such a crash.
+
+Closed files of a source root outside the workspace folders have no notice but
+the watcher, so the product re-checks them when the window regains focus
+([`window.onDidChangeWindowState`](https://github.com/microsoft/vscode/blob/1.109.0/src/vscode-dts/vscode.d.ts)
+with `focused` becoming true) and when a document inside such a root is saved.
+`external-refresh.ts` owns those triggers. One sweep runs at a time and
+requests made meanwhile merge into one follow-up; disposal aborts the sweep and
+`join()` owns it. The sweep covers every file the accepted analyses of an
+active external root record outside every workspace folder: sources, their
+reads, and identity and discovery entries. The active root is already its
+canonical path, and workspace folders and open buffers are compared by native
+identity (`realpath`) as well as their public paths, so an aliased folder still
+covers its files and a buffer opened through either spelling still owns its
+source. For each file the
+sweep takes the same observation a context event takes, including the content
+digest, and asks `Dependencies.wouldAffect()`, which makes the same per-source
+decision as completing the event. It issues the context event its watcher
+would have delivered only when a source would be affected. The digest is
+authoritative: file times advance in clock ticks (a jiffy on Linux, about
+15.6 ms on NTFS, seconds on FAT and HFS+) and NFS may serve cached attributes,
+so a same-size write can keep every stat field, as the observation contract
+above already requires. Hashing costs about 0.19 ms per file on the Linux
+development host (370-400 ms for 2003 external sources); it runs in
+the extension host, not the editor window. Unchanged files start no check and
+inactive roots stay cleared. A saved-file check that replaces a closed
+source's only displayed result also replaces that source's recorded
+observations of the files it read, whose bytes were verified against the
+analysis's digests, so a change a manual check already observed starts no
+second check. Its metadata-only observations are taken after the analysis and
+are not verified, so they keep the earlier observation, as do buffer results.
+`dependencies.test.ts` pins `wouldAffect()` against event completion and these
+`accept()` rules in a table. `external-refresh.test.ts`
+covers focus transitions, saves, coalescing, joined follow-ups, failure and
+disposal with an injected window. `external-root-safeguard.test.ts` drives the
+editor with watchers that never deliver. It checks which closed files a focus
+gain or save selects: a changed external source or the dependents of a changed
+template (the same selection as a watcher event), a change that a dependent's
+check had read, and only the saving folder's root. It never selects an open
+buffer, a workspace-folder file, an opted-out root or a change a manual check
+already observed, and it repeats the open-buffer case through an aliased
+workspace folder and through an aliased root with the buffer open by either
+spelling. It also proves that an unchanged sweep starts no check, that a
+same-size write whose stat fields all stay the same is still re-checked, and
+that open sources and inactive roots receive no context I/O. The save-scope
+profile gives its component a test-owned focus source and drops the sibling's
+watcher deliveries only inside its safeguard steps, then proves that a focus
+gain and a save inside the root each refresh the stale sibling, that an
+unchanged focus gain runs no check, that a focus gain with the sibling open
+through the real `external-link` directory symlink observes neither of its
+paths (both are logged as `SALTBOX_SAFEGUARD_ALIAS`) and that a focus gain
+after opt-out restores nothing. Its watcher step, `external sibling write
+refreshes its diagnostics`, fires no focus change and counts saves, so only
+watcher delivery can satisfy it. Real window focus is not driven in the host
+profiles; the default focus source is `vscode.window` itself. The host
+workspace folders are not aliases, so aliased-folder coverage is qualified by
+the unit fixture's real directory symlink.
 
 Context events from saves, watchers and analysis observations fence affected
 results synchronously, then observe the file with Node's

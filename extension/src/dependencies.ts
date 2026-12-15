@@ -48,6 +48,9 @@ const observesDirectory = (
   if (!file.endsWith("/.gitignore")) return false;
   return contains(file.slice(0, -"/.gitignore".length), directory.path);
 };
+// A content fingerprint ends in the file's SHA-256 digest after its metadata.
+const withoutDigest = (fingerprint: string) =>
+  fingerprint.replace(/:[0-9a-f]{64}$/, "");
 const observes = (record: SourceDependencies, file: string) =>
   [...record.files, ...record.identity, ...record.discovery].some(
     (item) => item.path === file,
@@ -76,6 +79,58 @@ export class Dependencies {
     }
     return "metadata";
   }
+  // Root-relative files that the folder's accepted analyses record: sources,
+  // their reads and their identity and discovery entries.
+  trackedFiles(folder: string): string[] {
+    return [...(this.states.get(folder)?.files.keys() ?? [])];
+  }
+  // Whether completing an event for the file with this fingerprint would
+  // affect a source, as complete() decides, without changing any state.
+  // A directory observer that does not declare the file has no recorded
+  // observation and is always affected; real analyses declare the files their
+  // directories admit.
+  wouldAffect(folder: string, file: string, fingerprint: string): boolean {
+    const state = this.states.get(folder);
+    if (!state) return false;
+    for (const { entry, metadata } of this.observers(state, file))
+      if (
+        entry.fingerprints.get(file) !==
+        (metadata ? withoutDigest(fingerprint) : fingerprint)
+      )
+        return true;
+    return false;
+  }
+  // The sources whose records observe the file, and whether each observes
+  // only its metadata.
+  private *observers(
+    state: State,
+    file: string,
+  ): Generator<{ source: string; entry: Entry; metadata: boolean }> {
+    const candidates = new Set(state.files.get(file));
+    for (const [directory, sources] of state.directories)
+      if (
+        observesDirectory(
+          { path: directory, state: "directory", members: [] },
+          file,
+        )
+      )
+        for (const source of sources) candidates.add(source);
+    for (const source of candidates) {
+      const entry = state.sources.get(source)!;
+      if (!observes(entry.record, file)) continue;
+      const reads = [...entry.record.files, ...entry.record.discovery].some(
+        (item) => item.path === file && item.state === "read",
+      );
+      const metadata =
+        !reads &&
+        [
+          ...entry.record.files,
+          ...entry.record.identity,
+          ...entry.record.discovery,
+        ].some((item) => item.path === file);
+      yield { source, entry, metadata };
+    }
+  }
   admissionRevision(folder: string): number {
     return this.states.get(folder)?.admission ?? 0;
   }
@@ -92,6 +147,10 @@ export class Dependencies {
     full: boolean,
     retained: Iterable<string> = [],
     fingerprints: ReadonlyMap<string, string> = new Map(),
+    // Sources whose only displayed result, a closed file's saved result, this
+    // report replaces. Their recorded observations of the files they read
+    // become this report's.
+    replaced: ReadonlySet<string> = new Set(),
   ): boolean {
     const state = this.states.get(folder);
     if (
@@ -136,14 +195,25 @@ export class Dependencies {
         ?.fingerprints ?? [])
         if (!declared.has(file) && observes(source, file))
           observed.set(file, fingerprint);
+      const reads = new Set(
+        [...source.files, ...source.discovery]
+          .filter((file) => file.state === "read")
+          .map((file) => file.path),
+      );
       for (const file of declared)
         if (fingerprints.has(file))
           // A report replaces only its own result. Other buffers can still
           // display an older result for this canonical source, so acceptance
-          // must not consume the next dependency event on their behalf.
+          // must not consume the next dependency event on their behalf. A
+          // replaced closed-file result has no other display, but only its
+          // reads were verified against the bytes the analysis used; a
+          // metadata-only observation is taken after the analysis and may
+          // postdate what it saw.
           observed.set(
             file,
-            previous.get(source.path)?.fingerprints.get(file) ??
+            (replaced.has(source.path) && reads.has(file)
+              ? undefined
+              : previous.get(source.path)?.fingerprints.get(file)) ??
               fingerprints.get(file)!,
           );
       current.sources.set(source.path, {
@@ -238,33 +308,10 @@ export class Dependencies {
       );
     }
     if (!reserved) return new Set();
-    const candidates = new Set(state.files.get(file));
-    for (const [directory, sources] of state.directories)
-      if (
-        observesDirectory(
-          { path: directory, state: "directory", members: [] },
-          file,
-        )
-      )
-        for (const source of sources) candidates.add(source);
     const affected = new Set<string>();
-    for (const source of candidates) {
-      const entry = state.sources.get(source)!;
-      if (!observes(entry.record, file)) continue;
-      const reads = [...entry.record.files, ...entry.record.discovery].some(
-        (item) => item.path === file && item.state === "read",
-      );
-      const metadata =
-        !reads &&
-        [
-          ...entry.record.files,
-          ...entry.record.identity,
-          ...entry.record.discovery,
-        ].some((item) => item.path === file);
+    for (const { source, entry, metadata } of this.observers(state, file)) {
       const observed =
-        metadata && fingerprint
-          ? fingerprint.replace(/:[0-9a-f]{64}$/, "")
-          : fingerprint;
+        metadata && fingerprint ? withoutDigest(fingerprint) : fingerprint;
       if (observed === undefined || entry.fingerprints.get(file) !== observed)
         affected.add(source);
       if (observed !== undefined) entry.fingerprints.set(file, observed);

@@ -138,6 +138,8 @@ function fixture(
     window: {
       tabGroups: { all: [], onDidChangeTabs: listen },
       onDidChangeActiveTextEditor: listen,
+      state: { focused: true, active: true },
+      onDidChangeWindowState: listen,
       createStatusBarItem: () => ({
         ...acquired("status"),
         text: "",

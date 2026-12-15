@@ -3,7 +3,15 @@ import { diagnosticCode } from "./diagnostic-code.ts";
 import * as vscode from "vscode";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { realpath, rm, writeFile, rename, symlink } from "node:fs/promises";
+import {
+  lstat,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+  rename,
+  symlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runProcess } from "../../src/process.ts";
@@ -113,6 +121,10 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
       const workspace = vscode.workspace;
       const createWatcher = workspace.createFileSystemWatcher;
       let held: ReturnType<typeof holdClosedFileEvents> | undefined;
+      // Test-local fault injection for the external-root safeguard steps: while
+      // set, deliveries it matches never reach the product, as if VS Code's
+      // watcher had missed them. Every other step leaves it unset.
+      let dropDelivery: ((uri: vscode.Uri) => boolean) | undefined;
       // Failure evidence only. The latest product watcher subscriptions and
       // editor deliveries, beside the subcase's own writes, show whether an
       // awaited event reached the product. Every callback still runs as before.
@@ -140,6 +152,10 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                   target,
                   (uri) => {
                     watchJournal.delivery(kind, source, uri);
+                    if (dropDelivery?.(uri)) {
+                      watchJournal.mark("dropped delivery", uri);
+                      return;
+                    }
                     const callback = () => listener.call(thisArg, uri);
                     if (kind === "delete" || !held?.hold(uri, callback))
                       callback();
@@ -159,23 +175,54 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
           },
         });
       };
+      // The component's only focus source. It changes only when a safeguard
+      // step fires it, so real window focus never re-checks external roots in
+      // this profile and every other step observes watcher delivery alone.
+      const focus = new vscode.EventEmitter<{ focused: boolean }>();
+      resources.defer("save-scope focus source", () => focus.dispose());
+      const focusState = { focused: true };
+      const regainFocus = () => {
+        for (const focused of [false, true]) {
+          focusState.focused = focused;
+          focus.fire({ focused });
+        }
+      };
+      // Paths the component's context observations lstat or read, so a step
+      // can prove which files a safeguard sweep observed.
+      const contextJournal: string[] = [];
       const editor = ownJoinedResource(
         resources,
         "save-scope adapter",
         new EditorIntegration(process.env.SALTBOX_TEST_FIXTURE_PATH!, {
           ...componentUI(resources),
           roots: { createFileSystemWatcher: intercept },
+          windowFocus: {
+            state: focusState,
+            onDidChangeWindowState: focus.event,
+          },
+          contextFiles: {
+            lstat: (path, options) => {
+              contextJournal.push(path);
+              return lstat(path, options);
+            },
+            readFile: (path) => {
+              contextJournal.push(path);
+              return readFile(path);
+            },
+          },
           runProcess: (request, signal, observer) =>
             runProcess({ ...request, env: fixtureEnv }, signal, observer),
         }),
       );
+      let saves = 0;
       const subscriptions = [
         vscode.workspace.onDidChangeTextDocument((event) => {
           if (event.contentChanges.length) editor.change(event.document);
         }),
-        vscode.workspace.onDidSaveTextDocument((document) =>
-          editor.saved(document),
-        ),
+        vscode.workspace.onDidSaveTextDocument((document) => {
+          saves++;
+          editor.saved(document);
+        }),
       ];
       resources.defer("save-scope subscriptions", () =>
         subscriptions.forEach((subscription) => subscription.dispose()),
@@ -807,6 +854,13 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 "startup open-document reports are current before counting file changes",
               );
               await writeFile(log, "");
+              // Watcher delivery alone must refresh this closed sibling. The
+              // external-root safeguard re-checks it only on a focus gain or a
+              // save inside the root. The component's focus source fires only
+              // in the safeguard steps below, and this step writes through
+              // workspace.fs, which saves no document; the save count proves
+              // that no save reached the product meanwhile.
+              const savesBefore = saves;
               watchJournal.mark("external sibling write", savedSibling);
               await vscode.workspace.fs.writeFile(
                 sibling,
@@ -819,6 +873,7 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                   ),
                 "external sibling write refreshes its diagnostics",
               );
+              assert.equal(saves, savesBefore, "no save during watcher step");
               assert.equal(
                 invocations().length,
                 1,
@@ -840,6 +895,86 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                   ),
                 "external sibling is diagnosed again",
               );
+              const jinja = () =>
+                findings(savedSibling).some(
+                  (d) => diagnosticCode(d) === "jinja-layout",
+                );
+              const siblingChecks = () =>
+                invocations().filter((line) =>
+                  line.includes("roles/external/defaults/main.yml"),
+                );
+              // Each safeguard step writes the sibling while its deliveries
+              // are dropped, proves that no check followed, then fires one
+              // trigger. Only the safeguard can refresh the sibling.
+              const dropSiblingWrite = async (label: string, text: string) => {
+                await editor.join();
+                await writeFile(log, "");
+                dropDelivery = (uri) =>
+                  uri.path.endsWith("/roles/external/defaults/main.yml");
+                watchJournal.mark(label, savedSibling);
+                await vscode.workspace.fs.writeFile(sibling, Buffer.from(text));
+                await editor.join();
+                assert.deepEqual(invocations(), [], `${label}: no check`);
+              };
+              try {
+                await dropSiblingWrite(
+                  "safeguard: dropped sibling write before focus",
+                  "value: 1\n",
+                );
+                assert.ok(jinja(), "a dropped write leaves stale findings");
+                regainFocus();
+                await waitFor(
+                  () => !jinja(),
+                  "safeguard: a focus gain refreshes a stale external sibling",
+                );
+                await editor.join();
+                assert.equal(
+                  invocations().length,
+                  1,
+                  "focus re-checks only the changed external sibling: " +
+                    JSON.stringify(invocations()),
+                );
+                assert.equal(siblingChecks().length, 1);
+                assert.ok(!invocations()[0].endsWith(" ."));
+
+                await dropSiblingWrite(
+                  "safeguard: dropped sibling write before save",
+                  'value: "{{ sibling\n }}"\n',
+                );
+                assert.ok(!jinja(), "a dropped write leaves stale results");
+                // Save a workspace document that lies inside the external root.
+                const savedText = other.getText();
+                watchJournal.mark("safeguard: save inside the root", other.uri);
+                await replace(other, savedText + "# saved\n");
+                assert.equal(await other.save(), true);
+                await waitFor(
+                  jinja,
+                  "safeguard: a save inside the root refreshes a stale external sibling",
+                );
+                await editor.join();
+                assert.equal(
+                  siblingChecks().length,
+                  1,
+                  JSON.stringify(invocations()),
+                );
+                assert.ok(!invocations().some((line) => line.endsWith(" .")));
+                await replace(other, savedText);
+                assert.equal(await other.save(), true);
+                await editor.join();
+
+                await writeFile(log, "");
+                watchJournal.mark("safeguard: unchanged focus gain");
+                regainFocus();
+                await editor.join();
+                assert.deepEqual(
+                  invocations(),
+                  [],
+                  "a focus gain over unchanged files runs no check",
+                );
+                assert.ok(jinja());
+              } finally {
+                dropDelivery = undefined;
+              }
               watchJournal.mark("external sibling delete", savedSibling);
               await vscode.workspace.fs.delete(sibling);
               await waitFor(
@@ -921,6 +1056,39 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 "canonical watcher and saved alias must share one check: " +
                   JSON.stringify(invocations()),
               );
+              // Safeguard through a real directory alias: the open alias
+              // buffer owns the external sibling, whose native path lies
+              // outside the workspace folders. A focus gain neither observes
+              // nor re-checks it by either spelling.
+              const aliasIdentity = {
+                public: aliasDocument.uri.fsPath,
+                native: await realpath(aliasDocument.uri.fsPath),
+              };
+              console.log(
+                "SALTBOX_SAFEGUARD_ALIAS " + JSON.stringify(aliasIdentity),
+              );
+              assert.notEqual(aliasIdentity.public, aliasIdentity.native);
+              assert.equal(aliasIdentity.native, savedSibling.fsPath);
+              assert.equal(
+                vscode.workspace.getWorkspaceFolder(sibling),
+                undefined,
+              );
+              await editor.join();
+              await writeFile(log, "");
+              contextJournal.length = 0;
+              watchJournal.mark("safeguard: focus gain with an open alias");
+              regainFocus();
+              await editor.join();
+              assert.deepEqual(
+                contextJournal.filter(
+                  (path) =>
+                    path === aliasIdentity.public ||
+                    path === aliasIdentity.native,
+                ),
+                [],
+                "the sweep observes no file of an open alias buffer",
+              );
+              assert.deepEqual(invocations(), []);
               watchJournal.mark("parent marker delete", marker);
               await vscode.workspace.fs.delete(marker);
               await waitFor(
@@ -951,6 +1119,15 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 invocations().length,
                 0,
                 "disabled external root must stop watching and checking siblings",
+              );
+              watchJournal.mark("safeguard: focus gain after opt-out");
+              regainFocus();
+              await editor.join();
+              assert.deepEqual(findings(savedSibling), []);
+              assert.deepEqual(
+                invocations(),
+                [],
+                "a focus gain must not re-check an opted-out root",
               );
             } finally {
               await config.update(

@@ -47,7 +47,9 @@ function fixture(t: TestContext, boundary?: ProcessingBoundary) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let enabled = true;
   let marked = true;
-  const folder = { uri: { scheme: "file", toString: () => "folder" } };
+  const folder = {
+    uri: { scheme: "file", fsPath: "/root", toString: () => "folder" },
+  };
   const document = (name: string) => ({
     uri: {
       scheme: "file",

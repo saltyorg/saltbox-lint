@@ -42,6 +42,7 @@ import { LiveChecks } from "./live-checks.ts";
 import { MarkedRoots, type RootAdapters } from "./roots.ts";
 import { Results } from "./results.ts";
 import { Dependencies } from "./dependencies.ts";
+import { ExternalRootRefresh, type WindowFocus } from "./external-refresh.ts";
 import {
   combineDisposables,
   disposeResources,
@@ -105,6 +106,7 @@ export interface EditorAdapters {
   ) => vscode.StatusBarItem;
   showErrorMessage: (message: string) => PromiseLike<unknown>;
   contextFiles: Partial<ContextFileSystem>;
+  windowFocus: WindowFocus;
 }
 // Asynchronous observations of a changed context file. realpath from
 // node:fs/promises resolves through the native implementation.
@@ -159,6 +161,14 @@ interface SourceOwner extends Identity {
   physical?: boolean;
   logical?: LogicalSource;
 }
+// Whether a path.relative() result leaves its base directory.
+function escapes(relative: string): boolean {
+  return (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  );
+}
 function textEdits(edits: EditorEdit[]): vscode.TextEdit[] {
   return edits.map((edit) => vscode.TextEdit.replace(range(edit), edit.text));
 }
@@ -170,6 +180,7 @@ export class EditorIntegration implements vscode.Disposable {
   readonly onDidChangeEligibility: vscode.Event<void>;
   private readonly rootListener: vscode.Disposable;
   private readonly fileListener: vscode.Disposable;
+  private readonly externalRefresh: ExternalRootRefresh<string>;
   private readonly displayListeners: vscode.Disposable;
   private activeFile = vscode.window.activeTextEditor?.document.uri;
   private activeProjectOnly = this.displayActiveProjectOnly();
@@ -277,6 +288,19 @@ export class EditorIntegration implements vscode.Disposable {
       );
       this.fileListener = own(
         this.roots.onDidChangeFile((uri) => this.contextEvent(uri)),
+      );
+      this.externalRefresh = own(
+        new ExternalRootRefresh<string>(
+          adapters.windowFocus ?? {
+            get state() {
+              return vscode.window.state;
+            },
+            onDidChangeWindowState: (listener) =>
+              vscode.window.onDidChangeWindowState(listener),
+          },
+          (roots, signal) => this.sweepExternalRoots(roots, signal),
+          (work) => this.background(work),
+        ),
       );
       if (this.activeFile?.scheme !== "file") this.activeFile = undefined;
       const displayListeners: vscode.Disposable[] = [];
@@ -1515,6 +1539,16 @@ export class EditorIntegration implements vscode.Disposable {
             )
             .map(([, owner]) => owner.path),
           observed.fingerprints,
+          // Saved results replace the displayed result of sources no buffer
+          // owns; a buffer keeps its own result and observations.
+          new Set(
+            [...accepted].filter(
+              (relative) =>
+                ![...this.sourceOwners.values()].some(
+                  (owner) => owner.root === root && owner.path === relative,
+                ),
+            ),
+          ),
         )
       ) {
         // Freshness rejects the entire batch, including unchanged peers whose
@@ -2101,6 +2135,12 @@ export class EditorIntegration implements vscode.Disposable {
     this.contextEvent(document.uri);
     if (this.eligible(document))
       this.queueFile(document.uri, true, document.version);
+    // A save inside a source root that reaches outside the workspace folders
+    // re-checks that root's closed external files; the sweep confirms the root.
+    const owner = this.roots.folder(document.uri);
+    const root = owner && this.roots.get(owner.uri.toString());
+    if (owner && root && escapes(path.relative(owner.uri.fsPath, root)))
+      this.externalRefresh.saved(owner.uri.toString());
   }
   // Watcher, save and observation events fence affected dependency results
   // synchronously, then observe the file off the extension host thread. One
@@ -2151,6 +2191,83 @@ export class EditorIntegration implements vscode.Disposable {
       });
     this.contextQueue = tail;
     this.background(work);
+  }
+  // VS Code's watcher can miss events, and files of a source root outside every
+  // workspace folder have no other notice. For each requested root whose
+  // canonical path lies outside the workspace folders, observe the closed
+  // files its accepted analyses track there: sources and the files they read
+  // or record. A file whose observation would affect a source, as completing
+  // its watcher event would decide, receives that context event, through the
+  // same fence, queue and coalescing. Unchanged files start no check. Every
+  // file's content is hashed, because equal file metadata cannot prove equal
+  // bytes.
+  // Files inside a workspace folder, files of open buffers (by native
+  // identity), other owners' files and inactive roots are left to their own
+  // events.
+  private async sweepExternalRoots(
+    requested: ReadonlySet<string> | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const files = { ...contextFiles, ...this.adapters?.contextFiles };
+    const live = () => !this.disposed && !signal.aborted;
+    const workspaceFolders = (vscode.workspace.workspaceFolders ?? []).filter(
+      (folder) => folder.uri.scheme === "file",
+    );
+    const folders = workspaceFolders.filter(
+      (folder) => !requested || requested.has(folder.uri.toString()),
+    );
+    if (!folders.some((folder) => this.roots.get(folder.uri.toString())))
+      return;
+    const native = async (filename: string) => {
+      try {
+        return await files.realpath(filename);
+      } catch {
+        // An unavailable path keeps only its public spelling.
+      }
+    };
+    // Native identities, so an aliased workspace folder still covers its files.
+    const covered: string[] = [];
+    for (const folder of workspaceFolders) {
+      covered.push(folder.uri.fsPath);
+      const resolved = await native(folder.uri.fsPath);
+      if (resolved) covered.push(resolved);
+    }
+    // Open buffers own their files' results, including through an alias.
+    const open = new Set<string>();
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isClosed || document.uri.scheme !== "file") continue;
+      open.add(document.uri.fsPath);
+      const owner = this.sourceOwners.get(document.uri.toString());
+      if (owner) open.add(owner.filename);
+      const resolved = await native(document.uri.fsPath);
+      if (resolved) open.add(resolved);
+    }
+    if (!live()) return;
+    const inside = (filename: string) =>
+      covered.some((folder) => !escapes(path.relative(folder, filename)));
+    for (const folder of folders) {
+      const key = folder.uri.toString();
+      const root = this.roots.get(key);
+      // The active root is its canonical path, so tracked files are compared
+      // by native identity.
+      if (!root || inside(root)) continue;
+      for (const relative of this.dependencies.trackedFiles(key)) {
+        if (!live() || this.roots.get(key) !== root) break;
+        const filename = path.join(root, ...relative.split("/"));
+        if (inside(filename) || open.has(filename)) continue;
+        const uri = vscode.Uri.file(filename);
+        if (this.roots.folder(uri)?.uri.toString() !== key) continue;
+        const target = this.contextTarget(folder, uri);
+        if (!target) continue;
+        // Every file is hashed. File times advance in clock ticks (and in
+        // seconds on some filesystems), so a same-size write can keep every
+        // stat field; the content digest is the authoritative observation.
+        const observed = await this.contextFingerprint(uri, target);
+        if (!live() || this.roots.get(key) !== root) break;
+        if (this.dependencies.wouldAffect(key, target.relative, observed))
+          this.contextEvent(uri);
+      }
+    }
   }
   /**
    * Resolves after every context event admitted before the call has observed
@@ -2764,6 +2881,7 @@ export class EditorIntegration implements vscode.Disposable {
     disposeResources([
       this.rootListener,
       this.fileListener,
+      this.externalRefresh,
       this.displayListeners,
       this.roots,
       this.eligibilityChanged,
@@ -2792,6 +2910,7 @@ export class EditorIntegration implements vscode.Disposable {
         this.liveChecks?.join(),
         this.help.join(),
         this.roots.join?.(),
+        this.externalRefresh.join(),
         producers,
       ]);
     } while (

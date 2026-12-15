@@ -65,6 +65,21 @@ and lose stale actions until saved, explicitly checked, or refreshed with
 `saltboxLint.checkOnType` enabled. The Output channel
 identifies stale context and reports startup/background failures.
 
+VS Code's file watcher can miss events. Workspace folders rely on it, and
+**Check Workspace** recovers anything it missed. A source root that reaches
+outside the workspace folders, such as `saltboxLint.root` set to `..`, also
+gets a safeguard for its closed files outside those folders. When the VS Code
+window regains focus, and when a file inside that root is saved, the extension
+compares the files that root's results depend on there (checked files and the
+files they read) with their last observation. A changed file is handled as if
+its watcher event had arrived, so it and the files that depend on it are
+rechecked; unchanged files start no check. Each file's content is hashed,
+because a quick write can leave its size and timestamps unchanged. Files open
+in an editor, including
+through a symbolic link, keep their own results. Files created there while an
+event was missed appear after **Check Workspace**. There is no timer, and a
+root that has opted out is never rechecked.
+
 Saved files with invalid UTF-8 retain their raw-byte analysis dependencies and
 saved-scan coverage, but editor diagnostics are skipped because byte offsets cannot
 be mapped safely to editor text. The Output channel identifies these files. The
