@@ -5,6 +5,9 @@ interface Entry {
   record: SourceDependencies;
   revision: number;
   fingerprints: Map<string, string>;
+  // Whether a buffer's own check recorded this entry, rather than a saved
+  // analysis.
+  buffer: boolean;
 }
 interface State {
   root: string;
@@ -140,19 +143,61 @@ export class Dependencies {
   revision(folder: string, source: string): number {
     return this.states.get(folder)?.sources.get(source)?.revision ?? 0;
   }
+  // A buffer's own check of an open document. It always replaces the
+  // document's source entry, whatever recorded it.
+  acceptBuffer(
+    folder: string,
+    record: AnalysisRecord,
+    token: number,
+    fingerprints: ReadonlyMap<string, string> = new Map(),
+  ): boolean {
+    return this.store(
+      folder,
+      record,
+      token,
+      false,
+      [],
+      fingerprints,
+      new Set(),
+      true,
+    );
+  }
+  // A saved analysis of a whole folder (full) or of selected files.
   accept(
     folder: string,
     record: AnalysisRecord,
     token: number,
     full: boolean,
-    // Sources that open buffers own. A full report keeps them, and a saved
-    // report cannot replace their recorded results (see below).
+    // Sources that open, displayed buffers of this folder own. A full report
+    // keeps their entries, and a saved report never replaces one that a
+    // buffer's own check recorded (see below).
     retained: Iterable<string> = [],
     fingerprints: ReadonlyMap<string, string> = new Map(),
     // Sources whose only displayed result, a closed file's saved result, this
     // report replaces. Their recorded observations of the files they read
     // become this report's.
     replaced: ReadonlySet<string> = new Set(),
+  ): boolean {
+    return this.store(
+      folder,
+      record,
+      token,
+      full,
+      retained,
+      fingerprints,
+      replaced,
+      false,
+    );
+  }
+  private store(
+    folder: string,
+    record: AnalysisRecord,
+    token: number,
+    full: boolean,
+    retained: Iterable<string>,
+    fingerprints: ReadonlyMap<string, string>,
+    replaced: ReadonlySet<string>,
+    buffer: boolean,
   ): boolean {
     const state = this.states.get(folder);
     if (
@@ -186,11 +231,13 @@ export class Dependencies {
       for (const source of current.sources.keys())
         if (!keep.has(source)) current.sources.delete(source);
     for (const source of record.sources) {
-      // A buffer keeps its own result and observations. A saved analysis of
-      // its source can read different context, such as only the canonical
-      // spelling of a template that the buffer opened through an alias in
-      // another role, and would drop the reads that refresh the buffer.
-      if (keep.has(source.path) && previous.has(source.path)) continue;
+      // A displayed buffer keeps the entry its own check recorded. A saved
+      // analysis of its source can read different context, such as only the
+      // canonical spelling of a template that the buffer opened through an
+      // alias in another role, and would drop the reads that refresh the
+      // buffer. A saved entry standing in for a buffer check that is still
+      // pending or has failed is replaced like any other.
+      if (keep.has(source.path) && previous.get(source.path)?.buffer) continue;
       const observed = new Map<string, string>();
       const declared = new Set(
         [...source.files, ...source.identity, ...source.discovery].map(
@@ -226,6 +273,7 @@ export class Dependencies {
         record: source,
         revision: previous.get(source.path)?.revision ?? 0,
         fingerprints: observed,
+        buffer,
       });
     }
     current.files.clear();

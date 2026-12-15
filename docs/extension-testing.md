@@ -842,12 +842,16 @@ observations of the files it read, whose bytes were verified against the
 analysis's digests, so a change a manual check already observed starts no
 second check. Its metadata-only observations are taken after the analysis and
 are not verified, so they keep the earlier observation, as do buffer results.
-A saved scan never replaces the recorded result of a source an open buffer
-owns once that buffer's check is accepted: a template opened through an alias
-in another role reads that role's tasks, which a folder scan of the canonical
-file does not. `dependencies.test.ts` pins `wouldAffect()` against event
-completion and these `accept()` rules in a table, and
-`buffer-observations.test.ts` drives the background-scan case through the
+Each recorded result notes whether a buffer's own check or a saved analysis
+produced it. A saved scan never replaces a result that the check of a buffer
+displayed in the same folder recorded: a template opened through an alias in
+another role reads that role's tasks, which a folder scan of the canonical
+file does not. A saved result standing in for a pending or failed buffer
+check is replaced as usual, and so is a buffer's result once its tab closes,
+even while the document survives, or once only another folder displays the
+source. `dependencies.test.ts` pins `wouldAffect()` against event completion
+and these `accept()` rules in a table, and `buffer-observations.test.ts`
+drives the background-scan, closed-tab and other-folder cases through the
 editor. `external-refresh.test.ts`
 covers focus transitions, saves, coalescing, joined follow-ups, failure and
 disposal with an injected window. `external-root-safeguard.test.ts` drives the

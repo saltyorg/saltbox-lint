@@ -619,35 +619,35 @@ test("a replaced closed result refreshes only its verified reads; buffers keep e
   }
 });
 
-test("a saved scan cannot replace a buffer-owned source's own observations", () => {
-  // An open alias owns its canonical template. Its own check reads the
-  // alias's spelled role task, whose template options configure it; the
-  // folder scan analyzes the canonical file under its own spelling only.
-  const canonical = "roles/readonly/templates/config";
-  const task = "roles/origin/tasks/main.yml";
-  const template = (...context: string[]): SourceDependencies => ({
-    path: canonical,
-    source_sha256: hash("literal"),
-    identity: [],
-    discovery: [],
-    files: [canonical, ...context].map((path) => ({
-      path,
-      sha256: hash(path),
-      state: "read" as const,
-    })),
-    directories: [],
-  });
+// An open alias owns its canonical template. Its own check reads the alias's
+// spelled role task, whose template options configure it; a saved analysis
+// reads the canonical file under its own spelling only.
+const aliasCanonical = "roles/readonly/templates/config";
+const aliasTask = "roles/origin/tasks/main.yml";
+const aliasSavedRead = "roles/readonly/defaults/main.yml";
+const aliasTemplate = (...context: string[]): SourceDependencies => ({
+  path: aliasCanonical,
+  source_sha256: hash("literal"),
+  identity: [],
+  discovery: [],
+  files: [aliasCanonical, ...context].map((path) => ({
+    path,
+    sha256: hash(path),
+    state: "read" as const,
+  })),
+  directories: [],
+});
+
+test("a saved scan cannot replace a displayed buffer's own observations", () => {
   const peer = source("peer");
   for (const full of [true, false]) {
     const graph = new Dependencies();
     assert.equal(
-      graph.accept(
+      graph.acceptBuffer(
         "one",
-        report(template(task)),
+        report(aliasTemplate(aliasTask)),
         graph.begin(),
-        false,
-        [],
-        new Map([[task, "task:1"]]),
+        new Map([[aliasTask, "task:1"]]),
       ),
       true,
     );
@@ -655,23 +655,28 @@ test("a saved scan cannot replace a buffer-owned source's own observations", () 
     assert.equal(
       graph.accept(
         "one",
-        report(template(), peer),
+        report(aliasTemplate(aliasSavedRead), peer),
         graph.begin(),
         full,
-        [canonical],
-        new Map(),
+        [aliasCanonical],
+        new Map([[aliasSavedRead, "saved:1"]]),
         new Set([peer.path]),
       ),
       true,
     );
     assert.equal(
-      graph.wouldAffect("one", task, "task:2"),
+      graph.wouldAffect("one", aliasTask, "task:2"),
       true,
       "the buffer's role task still refreshes it",
     );
+    assert.equal(
+      graph.wouldAffect("one", aliasSavedRead, "saved:2"),
+      false,
+      "the saved analysis's reads are not the displayed buffer's",
+    );
     assert.deepEqual(
-      [...graph.event("one", "/project", task, "task:2")!],
-      [canonical],
+      [...graph.event("one", "/project", aliasTask, "task:2")!],
+      [aliasCanonical],
     );
     // The scan's other sources are accepted as usual.
     assert.deepEqual(
@@ -679,13 +684,99 @@ test("a saved scan cannot replace a buffer-owned source's own observations", () 
       [peer.path],
     );
   }
-  // Without an accepted buffer result the saved analysis is the only record.
-  const graph = new Dependencies();
-  graph.accept("one", report(template(), peer), graph.begin(), true, [
-    canonical,
-  ]);
-  assert.deepEqual(
-    [...graph.event("one", "/project", canonical, "config:2")!],
-    [canonical],
-  );
+});
+
+test("saved scans replace a buffer-owned source's entry that no displayed buffer of the folder recorded", () => {
+  const cases: [string, (graph: Dependencies) => void, string[]][] = [
+    // Only the analysis records the source; no buffer check was accepted.
+    ["no entry", () => undefined, [aliasCanonical]],
+    // A saved entry stands in for a buffer check that is pending or failed.
+    [
+      "saved stand-in",
+      (graph) =>
+        graph.accept("one", report(aliasTemplate()), graph.begin(), true, [
+          aliasCanonical,
+        ]),
+      [aliasCanonical],
+    ],
+    // The owning buffer belongs to another folder. Its entry lives in that
+    // folder's state, and the caller retains only this folder's owners.
+    [
+      "owner in another folder",
+      (graph) => {
+        graph.accept("one", report(aliasTemplate()), graph.begin(), true);
+        graph.acceptBuffer(
+          "two",
+          report(aliasTemplate(aliasTask)),
+          graph.begin(),
+          new Map([[aliasTask, "task:1"]]),
+        );
+      },
+      [],
+    ],
+    // Even retained by mistake, this folder holds no buffer entry for it.
+    [
+      "owner in another folder, retained",
+      (graph) => {
+        graph.accept("one", report(aliasTemplate()), graph.begin(), true);
+        graph.acceptBuffer(
+          "two",
+          report(aliasTemplate(aliasTask)),
+          graph.begin(),
+          new Map([[aliasTask, "task:1"]]),
+        );
+      },
+      [aliasCanonical],
+    ],
+    // The owner is gone, a closed tab or document: nothing is retained.
+    [
+      "owner gone",
+      (graph) =>
+        graph.acceptBuffer(
+          "one",
+          report(aliasTemplate(aliasTask)),
+          graph.begin(),
+          new Map([[aliasTask, "task:1"]]),
+        ),
+      [],
+    ],
+  ];
+  for (const [name, setup, retained] of cases)
+    for (const full of [true, false]) {
+      const graph = new Dependencies();
+      setup(graph);
+      assert.equal(
+        graph.accept(
+          "one",
+          report(aliasTemplate(aliasSavedRead)),
+          graph.begin(),
+          full,
+          retained,
+          new Map([[aliasSavedRead, "saved:1"]]),
+        ),
+        true,
+        name,
+      );
+      assert.equal(
+        graph.wouldAffect("one", aliasSavedRead, "saved:2"),
+        true,
+        `${name}: the saved analysis's reads refresh it`,
+      );
+      assert.equal(
+        graph.wouldAffect("one", aliasTask, "task:2"),
+        false,
+        `${name}: no buffer read remains in this folder`,
+      );
+      assert.deepEqual(
+        [...graph.event("one", "/project", aliasSavedRead, "saved:2")!],
+        [aliasCanonical],
+        name,
+      );
+      if (name.startsWith("owner in another folder"))
+        assert.deepEqual(
+          [...graph.event("two", "/project", aliasTask, "task:2")!],
+          [aliasCanonical],
+          `${name}: the other folder's buffer entry is untouched`,
+        );
+    }
 });

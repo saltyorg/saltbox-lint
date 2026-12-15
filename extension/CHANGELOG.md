@@ -31,7 +31,9 @@
   recorded reads with those of its saved analysis, which can differ: a
   template opened through an alias in another role reads that role's tasks,
   but the scan of the canonical template does not, so a later task change
-  left the template's findings stale.
+  left the template's findings stale. Only the open file's own accepted
+  check is kept; a scan still refreshes a saved result standing in for a
+  pending or failed check, and a closed tab's result.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

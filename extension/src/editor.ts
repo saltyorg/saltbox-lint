@@ -1282,12 +1282,10 @@ export class EditorIntegration implements vscode.Disposable {
         return retry();
       if (unsupported && document.isDirty) return;
       if (
-        !this.dependencies.accept(
+        !this.dependencies.acceptBuffer(
           folder,
           report.analysis!,
           dependencyToken,
-          false,
-          [],
           observed.fingerprints,
         )
       )
@@ -1531,11 +1529,14 @@ export class EditorIntegration implements vscode.Disposable {
           acceptedAnalysis,
           dependencyToken,
           !selected,
+          // Owners displayed in this folder. A closed tab's document can
+          // outlive it, but it displays nothing.
           [...this.sourceOwners]
             .filter(
               ([origin, owner]) =>
                 owner.root === root &&
-                this.documentFolders.get(origin) === folderKey,
+                this.documentFolders.get(origin) === folderKey &&
+                !this.closedTabs.has(origin),
             )
             .map(([, owner]) => owner.path),
           observed.fingerprints,

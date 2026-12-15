@@ -638,12 +638,15 @@ for (const boundary of ["identity", "rules", "render", "observe"] as const) {
       { timeout: 5000 },
       async (t) => {
         const f = fixture(t, boundary);
-        const acceptance = t.mock.method(f.editor.dependencies, "accept");
+        // A typing result is a buffer check; no saved acceptance occurs.
+        const acceptance = t.mock.method(f.editor.dependencies, "acceptBuffer");
+        const savedAcceptance = t.mock.method(f.editor.dependencies, "accept");
         f.editor.change(f.a);
         t.mock.timers.tick(300);
         await f.processing.promise;
         assert.equal(f.completed(), 1);
         assert.equal(acceptance.mock.callCount(), 0);
+        assert.equal(savedAcceptance.mock.callCount(), 0);
         assert.deepEqual(f.published, []);
         if (control === "setting") {
           f.disable();
@@ -678,6 +681,7 @@ for (const boundary of ["identity", "rules", "render", "observe"] as const) {
         );
         const accepted = control === "enabled";
         assert.equal(acceptance.mock.callCount(), accepted ? 1 : 0);
+        assert.equal(savedAcceptance.mock.callCount(), 0);
         assert.deepEqual(f.published, accepted ? ["a"] : []);
         assert.deepEqual(f.publications, accepted ? ["a"] : []);
         if (control === "supersede" || control === "newer buffer") {
@@ -685,6 +689,7 @@ for (const boundary of ["identity", "rules", "render", "observe"] as const) {
           await f.editor.liveChecks?.join();
           assert.equal(f.completed(), 2);
           assert.equal(acceptance.mock.callCount(), 1);
+          assert.equal(savedAcceptance.mock.callCount(), 0);
           assert.deepEqual(f.published, ["a"]);
           assert.deepEqual(f.publications, ["a"]);
         } else {
