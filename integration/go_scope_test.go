@@ -241,6 +241,36 @@ func TestGoChecksSplitPackagesOnce(t *testing.T) {
 	}
 }
 
+// A checkout reached through a symlinked path keeps its package names. os/exec,
+// like a shell's cd, leaves the link in $PWD, and Go reports package
+// directories under it, while Node's working directory is the physical one.
+// macOS temporary directories always do this: /var links to /private/var.
+func TestGoChecksNamePackagesThroughSymlinkedRoot(t *testing.T) {
+	f := newGoScopeFixture(t)
+	f.write("split/source.go", "package split\n")
+	f.write("rest/source.go", "package rest\n")
+	link := filepath.Join(t.TempDir(), "project-link")
+	if err := os.Symlink(f.root, link); err != nil {
+		t.Fatal(err)
+	}
+	linked := f
+	linked.root = link
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"go", "list"}, []string{"example.test/scope", "example.test/scope/rest", "example.test/scope/split"}},
+		{[]string{"--only=./split", "go", "list"}, []string{"example.test/scope/split"}},
+		{[]string{"--except=./split", "go", "list"}, []string{"example.test/scope", "example.test/scope/rest"}},
+	} {
+		got := strings.Fields(string(linked.checkOK(c.args...)))
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q through %s: packages=%q want=%q", c.args, link, got, c.want)
+		}
+	}
+}
+
 type goScopeFixture struct {
 	t        *testing.T
 	root     string

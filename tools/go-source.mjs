@@ -1,5 +1,5 @@
 // Local and native checks share the current project source boundary.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ownedCommand } from "../extension/scripts/owned-command.mjs";
 
@@ -167,8 +167,17 @@ export async function packages(files, signal, env = process.env) {
     throw new Error(
       "No project Go packages match the current build constraints",
     );
+  // Go reports directories under $PWD, which a shell or os/exec may leave as
+  // a symlinked path, while process.cwd() is physical (macOS temporary
+  // directories live under /var, a link to /private/var). Relate canonical
+  // paths, so packages keep their project names however the root was reached.
+  const canonicalRoot = realpathSync(root);
   return selected.map((directory) => {
-    const local = relative(root, directory).split(sep).join("/");
+    const local = relative(canonicalRoot, realpathSync(directory))
+      .split(sep)
+      .join("/");
+    if (local === ".." || local.startsWith("../") || isAbsolute(local))
+      throw new Error(`Go package ${directory} is outside the project ${root}`);
     return local ? `./${local}` : ".";
   });
 }
