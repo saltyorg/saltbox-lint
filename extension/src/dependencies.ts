@@ -145,6 +145,8 @@ export class Dependencies {
     record: AnalysisRecord,
     token: number,
     full: boolean,
+    // Sources that open buffers own. A full report keeps them, and a saved
+    // report cannot replace their recorded results (see below).
     retained: Iterable<string> = [],
     fingerprints: ReadonlyMap<string, string> = new Map(),
     // Sources whose only displayed result, a closed file's saved result, this
@@ -179,12 +181,16 @@ export class Dependencies {
     for (const [file, fingerprint] of fingerprints)
       current.fingerprints.set(file, fingerprint);
     const previous = new Map(current.sources);
-    if (full) {
-      const keep = new Set(retained);
+    const keep = new Set(retained);
+    if (full)
       for (const source of current.sources.keys())
         if (!keep.has(source)) current.sources.delete(source);
-    }
     for (const source of record.sources) {
+      // A buffer keeps its own result and observations. A saved analysis of
+      // its source can read different context, such as only the canonical
+      // spelling of a template that the buffer opened through an alias in
+      // another role, and would drop the reads that refresh the buffer.
+      if (keep.has(source.path) && previous.has(source.path)) continue;
       const observed = new Map<string, string>();
       const declared = new Set(
         [...source.files, ...source.identity, ...source.discovery].map(

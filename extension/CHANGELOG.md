@@ -26,6 +26,12 @@
   `templates/shared-config`), and an alias outside roles linking into a role
   (`templates/x.j2` to `roles/b/templates/config.j2`). The CLI now records
   each alias as a member only of the directory where it is spelled.
+- An open file now keeps refreshing when a file its own check read changes,
+  even after a background workspace scan. The scan replaced the open file's
+  recorded reads with those of its saved analysis, which can differ: a
+  template opened through an alias in another role reads that role's tasks,
+  but the scan of the canonical template does not, so a later task change
+  left the template's findings stale.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

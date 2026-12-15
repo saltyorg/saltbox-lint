@@ -618,3 +618,74 @@ test("a replaced closed result refreshes only its verified reads; buffers keep e
     );
   }
 });
+
+test("a saved scan cannot replace a buffer-owned source's own observations", () => {
+  // An open alias owns its canonical template. Its own check reads the
+  // alias's spelled role task, whose template options configure it; the
+  // folder scan analyzes the canonical file under its own spelling only.
+  const canonical = "roles/readonly/templates/config";
+  const task = "roles/origin/tasks/main.yml";
+  const template = (...context: string[]): SourceDependencies => ({
+    path: canonical,
+    source_sha256: hash("literal"),
+    identity: [],
+    discovery: [],
+    files: [canonical, ...context].map((path) => ({
+      path,
+      sha256: hash(path),
+      state: "read" as const,
+    })),
+    directories: [],
+  });
+  const peer = source("peer");
+  for (const full of [true, false]) {
+    const graph = new Dependencies();
+    assert.equal(
+      graph.accept(
+        "one",
+        report(template(task)),
+        graph.begin(),
+        false,
+        [],
+        new Map([[task, "task:1"]]),
+      ),
+      true,
+    );
+    // A whole-folder or selected saved scan, with the buffer's source retained.
+    assert.equal(
+      graph.accept(
+        "one",
+        report(template(), peer),
+        graph.begin(),
+        full,
+        [canonical],
+        new Map(),
+        new Set([peer.path]),
+      ),
+      true,
+    );
+    assert.equal(
+      graph.wouldAffect("one", task, "task:2"),
+      true,
+      "the buffer's role task still refreshes it",
+    );
+    assert.deepEqual(
+      [...graph.event("one", "/project", task, "task:2")!],
+      [canonical],
+    );
+    // The scan's other sources are accepted as usual.
+    assert.deepEqual(
+      [...graph.event("one", "/project", "roles/peer/templates/new")!],
+      [peer.path],
+    );
+  }
+  // Without an accepted buffer result the saved analysis is the only record.
+  const graph = new Dependencies();
+  graph.accept("one", report(template(), peer), graph.begin(), true, [
+    canonical,
+  ]);
+  assert.deepEqual(
+    [...graph.event("one", "/project", canonical, "config:2")!],
+    [canonical],
+  );
+});
