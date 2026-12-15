@@ -137,24 +137,35 @@ function testWindow() {
  * The context file system the editor observes through. It journals each
  * lstat and read, and can hold the next read of one file.
  */
+/** The native identity of a path; a missing file keeps its spelling. */
+const nativeIdentity = (path: string) => realpath(path).catch(() => path);
+
 function observedFiles(filename: () => string) {
   const holds: {
     entered: ReturnType<typeof deferred<void>>;
     released: ReturnType<typeof deferred<void>>;
   }[] = [];
   const journal: { operation: "lstat" | "read"; path: string }[] = [];
-  // Paths whose lstat keeps returning an earlier result, as a filesystem with
-  // coarse timestamps reports a same-size write within one clock tick.
+  // Files whose lstat keeps returning an earlier result, as a filesystem with
+  // coarse timestamps reports a same-size write within one clock tick. Keyed
+  // by native identity, as are all path comparisons below: a spelling may
+  // differ by an alias, drive-letter case or a Windows 8.3 short name.
   const frozen = new Map<string, BigIntStats>();
+  let frozenReads = 0;
   const files: Partial<ContextFileSystem> = {
     lstat: async (path, options) => {
       journal.push({ operation: "lstat", path });
-      return frozen.get(path) ?? lstat(path, options);
+      const held = frozen.get(await nativeIdentity(path));
+      if (held) frozenReads++;
+      return held ?? lstat(path, options);
     },
     readFile: async (path) => {
       journal.push({ operation: "read", path });
       const bytes = await readFile(path);
-      const hold = path === filename() ? holds.shift() : undefined;
+      const hold =
+        (await nativeIdentity(path)) === (await nativeIdentity(filename()))
+          ? holds.shift()
+          : undefined;
       if (hold) {
         hold.entered.resolve();
         await hold.released.promise;
@@ -171,9 +182,28 @@ function observedFiles(filename: () => string) {
         .filter((entry) => !operation || entry.operation === operation)
         .map((entry) => entry.path);
     },
+    /** Observed paths of the file, by any spelling, since the last clear. */
+    async touchedFile(filename: string, operation?: "lstat" | "read") {
+      const target = await nativeIdentity(filename);
+      const found: string[] = [];
+      for (const entry of journal)
+        if (
+          (!operation || entry.operation === operation) &&
+          (await nativeIdentity(entry.path)) === target
+        )
+          found.push(entry.path);
+      return found;
+    },
     /** Reports the file's current stat for every later lstat of it. */
     async freeze(path: string) {
-      frozen.set(path, await lstat(path, { bigint: true }));
+      frozen.set(
+        await nativeIdentity(path),
+        await lstat(path, { bigint: true }),
+      );
+    },
+    /** How many lstat calls were answered with a frozen stat. */
+    get frozenReads() {
+      return frozenReads;
     },
     hold() {
       const hold = { entered: deferred<void>(), released: deferred<void>() };
@@ -325,7 +355,10 @@ test(
         window.regainFocus();
         await settle();
         assert.equal(requests.length, start);
-        assert.ok(files.touched("read").includes(peer), "the peer was hashed");
+        assert.ok(
+          (await files.touchedFile(peer, "read")).length > 0,
+          "the peer was hashed",
+        );
       },
     );
   },
@@ -344,6 +377,7 @@ test(
         const start = requests.length;
         window.regainFocus();
         await settle();
+        assert.ok(files.frozenReads > 0, "the sweep saw the unchanged stat");
         assert.deepEqual(selections(requests.slice(start)), [[peerPath]]);
       },
     );
@@ -471,7 +505,11 @@ test(
           "the peer lies inside the workspace folder, so only its watcher counts",
         );
         assert.equal(fullScans(requests), 1);
-        assert.ok(!files.touched().includes(peer), "the peer is not observed");
+        assert.deepEqual(
+          await files.touchedFile(peer),
+          [],
+          "the peer is not observed",
+        );
       },
       { external: false },
     );
@@ -574,11 +612,10 @@ for (const workspaceAlias of [false, true])
           window.regainFocus();
           await settle();
           assert.deepEqual(selections(requests.slice(start)), [[peerPath]]);
-          // The sweep never observes the open source, by either spelling.
-          const openSource = new Set([f.source, await realpath(f.source)]);
-          assert.equal(openSource.size, workspaceAlias ? 2 : 1);
+          // The sweep never observes the open source, by any spelling.
+          assert.equal((await realpath(f.source)) !== f.source, workspaceAlias);
           assert.deepEqual(
-            files.touched().filter((path) => openSource.has(path)),
+            await files.touchedFile(f.source),
             [],
             "no context I/O for an open source",
           );
@@ -611,11 +648,9 @@ for (const spelling of ["alias", "native"] as const)
           await settle();
           assert.deepEqual(selections(requests.slice(start)), []);
           assert.deepEqual(
-            files
-              .touched()
-              .filter((path) => path === peer || path === nativePeer),
+            await files.touchedFile(peer),
             [],
-            "no context I/O for an open source by either spelling",
+            "no context I/O for an open source by any spelling",
           );
         },
         { workspaceAlias: true },

@@ -1068,7 +1068,14 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
                 "SALTBOX_SAFEGUARD_ALIAS " + JSON.stringify(aliasIdentity),
               );
               assert.notEqual(aliasIdentity.public, aliasIdentity.native);
-              assert.equal(aliasIdentity.native, savedSibling.fsPath);
+              // Native identities compare as realpath results. A Uri's
+              // fsPath renders a Windows drive letter in lower case, so it
+              // is not a native spelling.
+              assert.equal(
+                aliasIdentity.native,
+                await realpath(sibling.fsPath),
+                "the alias resolves to the external sibling",
+              );
               assert.equal(
                 vscode.workspace.getWorkspaceFolder(sibling),
                 undefined,
@@ -1079,12 +1086,18 @@ export async function runSaveScope(parentSignal?: AbortSignal): Promise<void> {
               watchJournal.mark("safeguard: focus gain with an open alias");
               regainFocus();
               await editor.join();
+              // Any spelling of the sibling counts: drive-letter case, 8.3
+              // short names or the alias all resolve to its native path.
+              const aliasObservations: string[] = [];
+              for (const path of contextJournal)
+                if (
+                  path === aliasIdentity.public ||
+                  (await realpath(path).catch(() => path)) ===
+                    aliasIdentity.native
+                )
+                  aliasObservations.push(path);
               assert.deepEqual(
-                contextJournal.filter(
-                  (path) =>
-                    path === aliasIdentity.public ||
-                    path === aliasIdentity.native,
-                ),
+                aliasObservations,
                 [],
                 "the sweep observes no file of an open alias buffer",
               );
