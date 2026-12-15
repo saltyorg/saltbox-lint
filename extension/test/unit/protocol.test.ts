@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
+  ProtocolError,
   SnapshotIndex,
   editorText,
   parseFormat,
@@ -232,5 +233,175 @@ test("CRLF interior endpoints cannot become a different editor operation", () =>
         text: "\n",
       },
     ],
+  );
+});
+
+const digestOf = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+// A selected task source whose owning role's template directory holds a read
+// template, as the CLI records a role's context.
+function checkWire(
+  members: string[],
+  finding: Record<string, unknown> = {},
+): string {
+  const task = "roles/demo/tasks/main.yml";
+  const template = "roles/demo/templates/alias.j2";
+  return JSON.stringify({
+    schema_version: 2,
+    diagnostics: [
+      {
+        path: task,
+        rule_id: "spacing",
+        message: "private finding text",
+        severity: "error",
+        range: edit.range,
+        span: edit.span,
+        ...finding,
+      },
+    ],
+    fixes: [],
+    analysis: {
+      schema_version: 1,
+      root: "/workspace",
+      generation: digestOf("generation"),
+      complete: true,
+      sources: [
+        {
+          path: task,
+          source_sha256: digestOf("task"),
+          files: [
+            { path: task, sha256: digestOf("task"), state: "read" },
+            { path: template, sha256: digestOf("template"), state: "read" },
+          ],
+          directories: [
+            { path: "roles/demo/templates", state: "directory", members },
+          ],
+          identity: [],
+          discovery: [],
+        },
+      ],
+    },
+  });
+}
+function rejection(parse: () => unknown): ProtocolError {
+  try {
+    parse();
+  } catch (error) {
+    assert.ok(error instanceof ProtocolError, String(error));
+    return error;
+  }
+  assert.fail("response was accepted");
+}
+
+test("a rejected response names the failed check, its location and the response", () => {
+  assert.doesNotThrow(() =>
+    parseCheck(checkWire(["roles/demo/templates/alias.j2"]), true),
+  );
+  const wire = checkWire([]);
+  const error = rejection(() => parseCheck(wire, true));
+  assert.equal(
+    error.check,
+    "read file is missing from its directory's members",
+  );
+  assert.deepEqual(error.location, [
+    "analysis",
+    "sources[0] roles/demo/tasks/main.yml",
+    "directories[0] roles/demo/templates",
+    "read roles/demo/templates/alias.j2",
+  ]);
+  assert.deepEqual(error.response, {
+    bytes: Buffer.byteLength(wire),
+    sha256: digestOf(wire),
+  });
+  assert.equal(
+    error.message,
+    "Invalid Saltbox Lint response: read file is missing from its directory's members" +
+      " at analysis > sources[0] roles/demo/tasks/main.yml > directories[0] roles/demo/templates" +
+      ` > read roles/demo/templates/alias.j2 (response ${Buffer.byteLength(wire)} bytes, sha256 ${digestOf(wire).slice(0, 16)})`,
+  );
+});
+
+test("protocol failures quote no response text and bound the paths they name", () => {
+  const unknown = rejection(() =>
+    parseCheck(checkWire([], { severity: "fatal" }), true),
+  );
+  assert.equal(unknown.check, "unknown severity");
+  assert.deepEqual(unknown.location, [
+    "diagnostics[0] roles/demo/tasks/main.yml",
+  ]);
+  assert.doesNotMatch(unknown.message, /private finding text|fatal/);
+
+  // An invalid path is named only by its index.
+  const escaped = rejection(() =>
+    parseCheck(checkWire([], { path: "../outside.yml" }), true),
+  );
+  assert.equal(escaped.check, "expected a root-relative source path");
+  assert.deepEqual(escaped.location, ["diagnostics[0]"]);
+  assert.doesNotMatch(escaped.message, /outside/);
+
+  const long = `roles/demo/tasks/${"a".repeat(400)}.yml`;
+  const bounded = rejection(() =>
+    parseCheck(checkWire([], { path: long, severity: "fatal" }), true),
+  );
+  assert.deepEqual(bounded.location, [
+    `diagnostics[0] ${long.slice(0, 160)}...`,
+  ]);
+  assert.ok(bounded.message.length < 400, bounded.message);
+  // The cut counts code points, so an astral character is never split.
+  const astral = `roles/demo/tasks/${"\u{1F600}".repeat(200)}.yml`;
+  const points = rejection(() =>
+    parseCheck(checkWire([], { path: astral, severity: "fatal" }), true),
+  );
+  assert.deepEqual(points.location, [
+    `diagnostics[0] ${[...astral].slice(0, 160).join("")}...`,
+  ]);
+  assert.ok(points.message.isWellFormed());
+  // Bidi overrides and zero-width characters are replaced too.
+  const invisible = rejection(() =>
+    parseCheck(
+      checkWire([], { path: "roles/demo/tasks/a‮b​.yml", severity: "x" }),
+      true,
+    ),
+  );
+  assert.deepEqual(invisible.location, [
+    "diagnostics[0] roles/demo/tasks/a�b�.yml",
+  ]);
+  const lines = rejection(() =>
+    parseCheck(
+      checkWire([], { path: "roles/demo/tasks/a\nb .yml", severity: "x" }),
+      true,
+    ),
+  );
+  assert.deepEqual(lines.location, [
+    "diagnostics[0] roles/demo/tasks/a�b�.yml",
+  ]);
+
+  const text = '{"schema_version": 2, "private": "secret value", ';
+  const truncated = rejection(() => parseCheck(text));
+  assert.equal(truncated.check, "response is not JSON");
+  // V8's SyntaxError quotes the response, so no cause is retained.
+  assert.equal(truncated.cause, undefined);
+  assert.equal(
+    truncated.message,
+    `Invalid Saltbox Lint response: response is not JSON (response ${Buffer.byteLength(text)} bytes, sha256 ${digestOf(text).slice(0, 16)})`,
+  );
+});
+
+test("format and source-mapping failures name their check", () => {
+  const stale = rejection(() =>
+    parseFormat(
+      format({ source_sha256: digestOf("other") }),
+      "roles/a/defaults/main.yml",
+      source,
+    ),
+  );
+  assert.equal(stale.check, "format source digest differs from the request");
+  assert.ok(stale.response);
+  const outside = rejection(() =>
+    new SnapshotIndex(source).position({ line: 9, column: 1 }),
+  );
+  assert.equal(
+    outside.message,
+    "Invalid Saltbox Lint response: position is not a character boundary of the checked source",
   );
 });

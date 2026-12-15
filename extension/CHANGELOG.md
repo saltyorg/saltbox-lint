@@ -13,6 +13,10 @@
   when a file inside that root is saved, and the changed ones are rechecked
   with their dependents; unchanged files start no check. A new file whose
   creation event was missed still needs Check Workspace.
+- A rejected Saltbox Lint response is now reported with the check it failed,
+  where in the response it failed, and the response's size and SHA-256
+  digest, instead of only "Invalid Saltbox Lint response". The report quotes
+  no findings, edits or source text.
 - Add `role-metadata-required`: once a project has role metadata of its own
   (any `roles/<role>/meta/saltbox_role.yml` or `roles_retired/<role>.yml`),
   each role that loops over `<role>_instances` in its tasks, or reads

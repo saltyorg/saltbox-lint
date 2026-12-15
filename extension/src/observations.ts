@@ -11,6 +11,7 @@ import { lstatSync, statSync, realpathSync, type BigIntStats } from "node:fs";
 import * as path from "node:path";
 import {
   hash,
+  ProtocolError,
   sourcePath,
   type AnalysisRecord,
   type DependencyFile,
@@ -366,11 +367,7 @@ function* sourceChecks(
       (yield* canonicalRead(filename)) === observation.filename
     );
   } catch (error) {
-    if (
-      unavailableSource(error) ||
-      (error instanceof Error &&
-        error.message === "Invalid Saltbox Lint response")
-    )
+    if (unavailableSource(error) || error instanceof ProtocolError)
       return false;
     throw error;
   }
