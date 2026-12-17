@@ -564,27 +564,32 @@ export async function runTemplates(parentSignal?: AbortSignal): Promise<void> {
         });
         assert.deepEqual(formats === undefined ? [] : formats, []);
         await assertPreserved();
-        for (const mode of ["canonical", "lint-fixes"]) {
-          const wire: unknown = JSON.parse(
-            await runProcess(
-              {
-                executable,
-                cwd: root.fsPath,
-                args: [
-                  "format",
-                  "--root",
-                  root.fsPath,
-                  "--stdin-filename",
-                  uri.fsPath,
-                  "--mode",
-                  mode,
-                  "-",
-                ],
-                input: bad,
-              },
-              new AbortController().signal,
-            ),
-          );
+        const formatWires = await Promise.all(
+          ["canonical", "lint-fixes"].map(
+            async (mode) =>
+              JSON.parse(
+                await runProcess(
+                  {
+                    executable,
+                    cwd: root.fsPath,
+                    args: [
+                      "format",
+                      "--root",
+                      root.fsPath,
+                      "--stdin-filename",
+                      uri.fsPath,
+                      "--mode",
+                      mode,
+                      "-",
+                    ],
+                    input: bad,
+                  },
+                  new AbortController().signal,
+                ),
+              ) as unknown,
+          ),
+        );
+        for (const wire of formatWires) {
           assert.ok(
             typeof wire === "object" &&
               wire !== null &&
@@ -594,8 +599,8 @@ export async function runTemplates(parentSignal?: AbortSignal): Promise<void> {
               Array.isArray(wire.edits) &&
               wire.edits.length === 0,
           );
-          await assertPreserved();
         }
+        await assertPreserved();
         await replace(
           document,
           "#jinja2:line_statement_prefix:'#'\r\n{{ value",

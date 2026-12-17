@@ -576,6 +576,12 @@ export async function populateHostFixture(
     JSON.stringify({
       "security.workspace.trust.startupPrompt": "never",
       "telemetry.telemetryLevel": "off",
+      // Disable background update and built-in chat/AI toolbar churn in
+      // isolated test profiles (VS Code 1.137+ Electron hosts rebuild chat
+      // UI on every editor switch, adding CPU overhead on slower ARM runners).
+      "update.mode": "none",
+      "extensions.autoCheckUpdates": false,
+      "chat.disableAIFeatures": true,
       // The workbench registers its "*" snippet code-action providers from an
       // idle-time startup contribution. On slow hosts that registration lands
       // after cases start, and VS Code drops pending provider results or
