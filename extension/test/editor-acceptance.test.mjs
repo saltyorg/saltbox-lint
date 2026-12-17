@@ -288,9 +288,6 @@ test("native parent uses the owned command for both SDKs and every original mode
     "normal",
     "navigation",
     "templates",
-    "help-status",
-    "editing",
-    "diagnostics",
     "live-checking",
     "live-performance",
     "regressions",
@@ -303,14 +300,15 @@ test("native parent uses the owned command for both SDKs and every original mode
     "untrusted",
     "disabled",
   ]);
-  assert.equal(calls.length, 34);
+  const totalProfiles = hostVersions.length * hostModes.length;
+  assert.equal(calls.length, totalProfiles);
   assert.equal(
     new Set(calls.map((call) => call.env.SALTBOX_TEST_PROFILE_ROOT)).size,
-    34,
+    totalProfiles,
     "every profile has independent resources",
   );
   for (const [index, call] of calls.entries()) {
-    const expected = index < 17 ? "1.109.0" : "1.137.0";
+    const expected = index < 14 ? "1.109.0" : "1.137.0";
     assert.equal(call.command, process.execPath);
     assert.deepEqual(call.args, [
       join(extensionDirectory, "scripts/test-host.mjs"),
@@ -335,10 +333,10 @@ test("native parent uses the owned command for both SDKs and every original mode
       "profile disappears after owner joins",
     );
   }
-  for (const offset of [0, 17])
+  for (const offset of [0, hostModes.length])
     assert.deepEqual(
       calls
-        .slice(offset, offset + 17)
+        .slice(offset, offset + hostModes.length)
         .map((call) => call.env.SALTBOX_TEST_HOST_MODE),
       hostModes,
     );

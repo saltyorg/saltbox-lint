@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { manifest, targets, run, sha256 } from "./release-inputs.mjs";
 import { readVSIX } from "./verify-package.mjs";
-import { smokeBinary } from "./test-binary.mjs";
+import { smokeBinary } from "./smoke-binary.mjs";
 
 // Exercise the actual standalone distribution, not a freshly built substitute.
 export async function smokeCLIArchive(directory, target, expectedBinary) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { smokeBinary } from "../scripts/test-binary.mjs";
+import { smokeBinary } from "../scripts/smoke-binary.mjs";
 import { stageBinary } from "../scripts/stage-binary.mjs";
 import { ownedCommand } from "../scripts/owned-command.mjs";
 

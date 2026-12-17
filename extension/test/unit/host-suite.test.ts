@@ -286,3 +286,63 @@ test("a Mocha timeout reaches a nested cohort before its body settles and still 
   assert.equal(canceledBeforeFallback, true);
   assert.equal(restored, true);
 });
+
+test("suite teardown runs once after all cases settle and preserves combined errors", async () => {
+  const order: string[] = [];
+  await runHostSuite(
+    "consolidated",
+    async () => {
+      order.push("preflight");
+    },
+    [
+      {
+        name: "first",
+        async exercise() {
+          order.push("first");
+        },
+      },
+      {
+        name: "second",
+        async exercise() {
+          order.push("second");
+        },
+      },
+    ],
+    {
+      reporter: SilentReporter,
+      async teardown() {
+        order.push("teardown");
+      },
+    },
+  );
+  assert.deepEqual(order, ["preflight", "first", "second", "teardown"]);
+
+  const caseError = new Error("case failed");
+  const teardownError = new Error("teardown failed");
+  let caught: unknown;
+  try {
+    await runHostSuite(
+      "consolidated",
+      async () => {},
+      [
+        {
+          name: "failing",
+          async exercise() {
+            throw caseError;
+          },
+        },
+      ],
+      {
+        reporter: SilentReporter,
+        async teardown() {
+          throw teardownError;
+        },
+      },
+    );
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof AggregateError);
+  assert.ok(caught.errors.includes(teardownError));
+  assert.ok(caught.errors.length >= 2);
+});

@@ -9,7 +9,7 @@ documentation freshness. Tool caches and ignored build artifacts may be
 populated. Workflows and examples are linted in CI only, by the shared
 `saltyorg/github-actions/jactionlint` action in the `check` job.
 
-The [pinned Go-tool installer](../tools/install-go-tool.mjs) retries a confirmed
+The [pinned Go-tool installer](../tools/installtool/main.go) retries a confirmed
 module-download HTTP/2 `INTERNAL_ERROR` at most twice, after the previous command
 and its descendants have joined. All attempts share a five-minute budget.
 Compiler, checksum, authentication, missing-module, mixed stdout/stderr,
@@ -20,9 +20,7 @@ when updating that toolchain.
 
 Failed installations retain a private `.install-evidence-*` directory under
 their tool's `GOBIN`, containing `failure.json` and separate stdout/stderr files.
-A bounded, owned [reporter](../tools/report-go-tool-output.mjs) publishes the
-diagnostic; reporting failures preserve that evidence. Successful installations
-remove their temporary evidence.
+Successful installations remove their temporary evidence.
 
 The gate also runs the required, pinned [Go vulnerability scan](vulnerabilities.md)
 for the root module and locally patched Nuri. It requires the Go vulnerability

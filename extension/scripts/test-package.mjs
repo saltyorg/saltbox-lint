@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { root, manifest, targets, sha256 } from "./release-inputs.mjs";
 import { readVSIX, verifyEntries } from "./verify-package.mjs";
-import { smokeBinary } from "./test-binary.mjs";
+import { smokeBinary } from "./smoke-binary.mjs";
 import { smokeCLIArchive } from "./test-archive.mjs";
 
 const target = process.argv[2] ?? `${process.platform}-${process.arch}`;

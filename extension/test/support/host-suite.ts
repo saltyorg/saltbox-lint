@@ -14,6 +14,7 @@ export async function runHostSuite(
   options: {
     reporter?: Mocha.MochaOptions["reporter"];
     timeoutMs?: number;
+    teardown?: () => Promise<void>;
   } = {},
 ): Promise<void> {
   // Mocha 12 is ESM. Native import preserves its default export in both the
@@ -78,6 +79,13 @@ export async function runHostSuite(
     for (const result of results) {
       if (result.status === "rejected" && !failures.includes(result.reason))
         failures.push(result.reason);
+    }
+    if (options.teardown) {
+      try {
+        await options.teardown();
+      } catch (error) {
+        failures.push(error);
+      }
     }
     if (count || failures.length)
       throw new AggregateError(

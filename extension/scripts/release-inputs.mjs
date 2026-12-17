@@ -8,16 +8,9 @@ export const extension = fileURLToPath(new URL("../", import.meta.url));
 export const manifest = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url)),
 );
-export const targets = {
-  "linux-x64": ["linux", "amd64"],
-  "linux-arm64": ["linux", "arm64"],
-  "alpine-x64": ["linux", "amd64"],
-  "alpine-arm64": ["linux", "arm64"],
-  "darwin-x64": ["darwin", "amd64"],
-  "darwin-arm64": ["darwin", "arm64"],
-  "win32-x64": ["windows", "amd64"],
-  "win32-arm64": ["windows", "arm64"],
-};
+export const targets = JSON.parse(
+  readFileSync(new URL("./targets.json", import.meta.url), "utf8"),
+);
 export const sourceName = `saltbox-lint_${manifest.version}_source.tar.gz`;
 export const oniguruma = {
   version: "6.9.10",

@@ -13,7 +13,6 @@ import {
 import type { TestResources } from "../support/test-resources.ts";
 import { runHostSuite } from "../support/host-suite.ts";
 import { closeEditorTabs } from "../support/editor-tabs.ts";
-import { ownJoinedResource } from "../support/host-resources.ts";
 import { joinInstalledRuntime } from "../support/installed-runtime.ts";
 import { withHostFailureEvidence } from "../support/host-failure.ts";
 
@@ -123,80 +122,110 @@ export async function exerciseProfile(resources: TestResources): Promise<void> {
 export async function run(): Promise<void> {
   const profile = getHostProfile(process.env);
   const started = performance.now();
-  await withHostFailureEvidence(() =>
-    runHostSuite(profile, async () => {
-      const product = vscode.extensions.getExtension("saltyorg.saltbox-lint");
-      const installationState = verifyInstalledProduct(
-        process.env,
-        product && {
-          id: product.id,
-          extensionPath: product.extensionPath,
-          version: (product.packageJSON as { version?: unknown }).version,
-        },
-      );
-      const require = createRequire(__filename);
-      const mochaVersion = (
-        require("mocha/package.json") as { version: string }
-      ).version;
-      const sdkVersion = (
-        require("@vscode/test-electron/package.json") as { version: string }
-      ).version;
-      console.log(
-        "SALTBOX_EDITOR_ACCEPTANCE " +
-          JSON.stringify({
-            ...editorAcceptance({
-              expectedVersion: process.env.SALTBOX_TEST_EXPECTED_VSCODE_VERSION,
-              actualVersion: vscode.version,
-              platform: process.platform,
-              arch: process.arch,
-              mode: profile,
-              appRoot: vscode.env.appRoot,
-              controllerPath: __filename,
-              cliPath: process.env.SALTBOX_TEST_INSTALLED_CLI_PATH,
-              proxyPath:
-                process.env.SALTBOX_TEST_SAVE_SCOPE === "1"
-                  ? process.env.SALTBOX_TEST_FIXTURE_PATH
-                  : undefined,
-            }),
-            runtime: {
-              node: process.versions.node,
-              electron: process.versions.electron,
-            },
-            tools: { mocha: mochaVersion, testElectron: sdkVersion },
-            installation: {
-              state: installationState,
-              userData: process.env.SALTBOX_TEST_USER_DATA_DIR,
-              extensions: process.env.SALTBOX_TEST_EXTENSIONS_DIR,
-              workspace: process.env.SALTBOX_TEST_WORKSPACE_PATH,
-            },
-          }),
-      );
-    }, [
-      {
-        name: profile + " behavior and owned cleanup",
-        async exercise(resources) {
-          let closing:
-            Promise<{ ok: true } | { ok: false; error: unknown }> | undefined;
-          ownJoinedResource(resources, "installed product lifecycle", {
-            dispose() {
-              closing ??= joinProduct().then(
-                (): { ok: true } => ({ ok: true }),
-                (error: unknown): { ok: false; error: unknown } => ({
-                  ok: false,
-                  error,
-                }),
+  const cases =
+    profile === "normal"
+      ? [
+          {
+            name: "help-status behavior and owned cleanup",
+            async exercise(resources: TestResources) {
+              resources.defer("editor tabs", closeEditorTabs);
+              const { document } = await activatedDocument();
+              await vscode.commands.executeCommand("saltboxLint.checkDocument");
+              return (await import("./help-status.ts")).runHelpStatus(
+                document,
+                resources.signal,
               );
             },
-            async join() {
-              const outcome = await closing;
-              if (outcome && !outcome.ok) throw outcome.error;
+          },
+          {
+            name: "editing behavior and owned cleanup",
+            async exercise(resources: TestResources) {
+              resources.defer("editor tabs", closeEditorTabs);
+              return runEditing(resources);
             },
-          });
-          resources.defer("editor tabs", closeEditorTabs);
-          await exerciseProfile(resources);
-        },
+          },
+          {
+            name: "diagnostics behavior and owned cleanup",
+            async exercise(resources: TestResources) {
+              resources.defer("editor tabs", closeEditorTabs);
+              return runDiagnostics(resources);
+            },
+          },
+          {
+            name: "normal behavior and owned cleanup",
+            async exercise(resources: TestResources) {
+              resources.defer("editor tabs", closeEditorTabs);
+              await activatedDocument();
+              return (await import("./configuration.ts")).runConfiguration(
+                resources,
+              );
+            },
+          },
+        ]
+      : [
+          {
+            name: profile + " behavior and owned cleanup",
+            async exercise(resources: TestResources) {
+              resources.defer("editor tabs", closeEditorTabs);
+              await exerciseProfile(resources);
+            },
+          },
+        ];
+  await withHostFailureEvidence(() =>
+    runHostSuite(
+      profile,
+      async () => {
+        const product = vscode.extensions.getExtension("saltyorg.saltbox-lint");
+        const installationState = verifyInstalledProduct(
+          process.env,
+          product && {
+            id: product.id,
+            extensionPath: product.extensionPath,
+            version: (product.packageJSON as { version?: unknown }).version,
+          },
+        );
+        const require = createRequire(__filename);
+        const mochaVersion = (
+          require("mocha/package.json") as { version: string }
+        ).version;
+        const sdkVersion = (
+          require("@vscode/test-electron/package.json") as { version: string }
+        ).version;
+        console.log(
+          "SALTBOX_EDITOR_ACCEPTANCE " +
+            JSON.stringify({
+              ...editorAcceptance({
+                expectedVersion:
+                  process.env.SALTBOX_TEST_EXPECTED_VSCODE_VERSION,
+                actualVersion: vscode.version,
+                platform: process.platform,
+                arch: process.arch,
+                mode: profile,
+                appRoot: vscode.env.appRoot,
+                controllerPath: __filename,
+                cliPath: process.env.SALTBOX_TEST_INSTALLED_CLI_PATH,
+                proxyPath:
+                  process.env.SALTBOX_TEST_SAVE_SCOPE === "1"
+                    ? process.env.SALTBOX_TEST_FIXTURE_PATH
+                    : undefined,
+              }),
+              runtime: {
+                node: process.versions.node,
+                electron: process.versions.electron,
+              },
+              tools: { mocha: mochaVersion, testElectron: sdkVersion },
+              installation: {
+                state: installationState,
+                userData: process.env.SALTBOX_TEST_USER_DATA_DIR,
+                extensions: process.env.SALTBOX_TEST_EXTENSIONS_DIR,
+                workspace: process.env.SALTBOX_TEST_WORKSPACE_PATH,
+              },
+            }),
+        );
       },
-    ]),
+      cases,
+      { teardown: joinProduct },
+    ),
   );
   console.log(
     "SALTBOX_EDITOR_CASE " +

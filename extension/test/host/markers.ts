@@ -30,10 +30,31 @@ async function waitFor(
   test: () => boolean | Promise<boolean>,
   message: string,
 ) {
+  if (await test()) return;
   const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
+  let wake: (() => void) | undefined;
+  const listener = vscode.languages.onDidChangeDiagnostics(() => {
+    wake?.();
+  });
+  try {
+    while (Date.now() < deadline) {
+      if (await test()) return;
+      const remaining = Math.min(50, Math.max(1, deadline - Date.now()));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          wake = undefined;
+          resolve();
+        }, remaining);
+        wake = () => {
+          clearTimeout(timer);
+          wake = undefined;
+          resolve();
+        };
+      });
+    }
     if (await test()) return;
-    await pause(25);
+  } finally {
+    listener.dispose();
   }
   assert.fail(message);
 }
@@ -369,6 +390,10 @@ export async function runMarkers(parentSignal?: AbortSignal): Promise<void> {
         assert.deepEqual(await formatting(document), []);
         assert.deepEqual(await actions(document), []);
         await marker(nested, true);
+        // Newly added workspace folders start their native watcher
+        // asynchronously without a readiness event; acknowledge the nested
+        // marker explicitly so nested-ownership checks do not race FSEvents.
+        await vscode.commands.executeCommand("saltboxLint.checkDocument");
         await waitFor(
           () => diagnostics(document.uri).length > 0,
           "nested root opts in independently",

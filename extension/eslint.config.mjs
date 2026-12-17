@@ -32,6 +32,7 @@ const helpers = [
   "scripts/owned-command-posix.mjs",
   "scripts/owned-group.mjs",
   "scripts/publish-marketplace.mjs",
+  "scripts/smoke-binary.mjs",
   "scripts/verify-release.mjs",
   "scripts/stage-binary.mjs",
   "scripts/test-host.mjs",
@@ -40,9 +41,7 @@ const helpers = [
   "test/owned-command-guardian.test.mjs",
   "test/native-fixture-lifetime.test.mjs",
   "test/publish-marketplace.test.mjs",
-  "test/go-tool-install.test.mjs",
   "test/setup-npm.test.mjs",
-  "test/ci-summary.test.mjs",
   "test/testdata/*.mjs",
 ];
 
@@ -68,15 +67,6 @@ export default [
   typedProject(helpers, "./tsconfig.helpers.json"),
   {
     basePath: "..",
-    ...typedProject(
-      [
-        "tools/vulnerability.test.mjs",
-        "tools/ci-summary.mjs",
-        "tools/install-go-tool.mjs",
-        "tools/setup-npm.mjs",
-        "tools/report-go-tool-output.mjs",
-      ],
-      "./tsconfig.helpers.json",
-    ),
+    ...typedProject(["tools/setup-npm.mjs"], "./tsconfig.helpers.json"),
   },
 ];

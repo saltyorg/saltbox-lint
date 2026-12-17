@@ -203,7 +203,7 @@ function takesCallback(callback) { callback(); }
   for (const filename of [
     "scripts/host-fixture.mjs",
     "test/testdata/owned-builder.mjs",
-    "../tools/vulnerability.test.mjs",
+    "../tools/setup-npm.mjs",
   ]) {
     for (const [name, body, rule] of cases) {
       await withGateProject(async (directory) => {
@@ -240,7 +240,7 @@ test("actual helper compiler rejects a bad JSDoc argument and checks valid fixtu
   for (const filename of [
     "scripts/host-fixture.mjs",
     "test/testdata/owned-builder.mjs",
-    "../tools/vulnerability.test.mjs",
+    "../tools/setup-npm.mjs",
   ]) {
     /** @type {[argument: string, codes: number[]][]} */
     const argumentsToCheck = [

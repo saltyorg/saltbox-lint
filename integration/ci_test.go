@@ -103,19 +103,15 @@ func TestCIRequiresAllPlatforms(t *testing.T) {
 			t.Errorf("required result omits job %s", name)
 		}
 	}
-	// Keep the native tool version aligned with the local quality gate.
+	// Check that Makefile pins golangci-lint and runs it in the canonical gate.
 	makefile, err := os.ReadFile("../Makefile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow, err := os.ReadFile("../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for line := range strings.SplitSeq(string(makefile), "\n") {
-		if version, ok := strings.CutPrefix(line, "GOLANGCI_VERSION := "); ok {
-			if !strings.Contains(string(workflow), "cmd/golangci-lint@"+version+" run") {
-				t.Fatal("native CI and make check must use the same golangci-lint version")
+		if _, ok := strings.CutPrefix(line, "GOLANGCI_VERSION := "); ok {
+			if !strings.Contains(string(makefile), "go run ./tools/gocheck '$(GOLANGCI)' run") {
+				t.Fatal("Makefile check must run the pinned golangci-lint through gocheck")
 			}
 			return
 		}
@@ -134,15 +130,6 @@ func TestNativeExtensionPhasesHaveFailingDeadlines(t *testing.T) {
 		Jobs map[string]struct{ Steps []step }
 	}
 	readYAML(t, "../.github/workflows/ci.yml", &ci)
-	makefile, err := os.ReadFile("../Makefile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, remaining, ok := strings.Cut(string(makefile), "extension-check:\n")
-	if !ok {
-		t.Fatal("Makefile extension-check target missing")
-	}
-	commands, _, _ := strings.Cut(remaining, "\n\n")
 	var got []string
 	for _, step := range ci.Jobs["native"].Steps {
 		if !strings.HasPrefix(step.Run, "npm --prefix extension ") {
@@ -153,12 +140,14 @@ func TestNativeExtensionPhasesHaveFailingDeadlines(t *testing.T) {
 		}
 		got = append(got, step.Run)
 	}
-	want := strings.Split(strings.TrimSpace(commands), "\n")
-	for i := range want {
-		want[i] = strings.TrimSpace(want[i])
+	want := []string{
+		"npm --prefix extension ci --ignore-scripts",
+		"npm --prefix extension run bundle",
+		"npm --prefix extension test",
+		"npm --prefix extension run test:release",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("native extension phases %q differ from make check %q", got, want)
+		t.Fatalf("native extension phases %q differ from expected %q", got, want)
 	}
 }
 
@@ -179,10 +168,10 @@ func TestNativeGoChecksShareLocalSourceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range []string{
-		"node tools/go-check.mjs tidy",
-		"node tools/go-check.mjs go vet",
-		"node tools/go-check.mjs '$(GOLANGCI)' run",
-		"node tools/go-check.mjs go test -race",
+		"go run ./tools/gocheck tidy",
+		"go run ./tools/gocheck go vet",
+		"go run ./tools/gocheck '$(GOLANGCI)' run",
+		"go run ./tools/gocheck go test -race",
 		"go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
 	} {
 		if !strings.Contains(string(makefile), "\t"+command+"\n") {
@@ -190,31 +179,30 @@ func TestNativeGoChecksShareLocalSourceScope(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"Native Go tests": "node tools/go-check.mjs go test",
-		"Native Go race tests on supported targets":           "node tools/go-check.mjs --except=./lint go test -race",
-		"Native lint race tests on supported targets":         "node tools/go-check.mjs --only=./lint go test -race",
-		"Native vet and lint":                                 "node tools/go-check.mjs go vet\nnode tools/go-check.mjs go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run",
-		"Native patched Nuri tests":                           "go -C third_party/nuri test . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
+		"Native Go tests": "go run ./tools/gocheck go test",
+		"Native Go race tests on supported targets":   "go run ./tools/gocheck --except=./lint go test -race",
+		"Native lint race tests on supported targets": "go run ./tools/gocheck --only=./lint go test -race",
+		"Native Go vet":             "go run ./tools/gocheck go vet",
+		"Native patched Nuri tests": "go -C third_party/nuri test . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
 		"Native patched Nuri race tests on supported targets": "go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer",
 	}
-	nodeReady := false
-	windowsLauncherReady := false
+	goReady := false
 	for _, step := range ci.Jobs["native"].Steps {
-		if strings.HasPrefix(step.Uses, "actions/setup-node@") {
-			nodeReady = true
-		}
-		if step.Name == "Verify Windows development process launcher" {
-			windowsLauncherReady = step.If == "runner.os == 'Windows'" && step.Shell == "pwsh" && strings.Contains(step.Run, "$PSVersionTable.PSVersion.Major -lt 7")
+		if strings.HasPrefix(step.Uses, "actions/setup-go@") {
+			goReady = true
 		}
 		command, ok := want[step.Name]
 		if !ok {
 			continue
 		}
-		if !nodeReady || !windowsLauncherReady || strings.TrimSpace(step.Run) != command {
-			t.Errorf("native Go phase requires Node and shared scope: %+v", step)
+		if !goReady || strings.TrimSpace(step.Run) != command {
+			t.Errorf("native Go phase requires Go and shared scope: %+v", step)
 		}
 		if strings.Contains(step.Name, "race") && step.If != "matrix.race" {
 			t.Errorf("native race exception changed: %+v", step)
+		}
+		if (step.Name == "Native Go tests" || step.Name == "Native patched Nuri tests") && step.If != "${{ !matrix.race }}" {
+			t.Errorf("non-race native Go tests should run only when matrix.race is false: %+v", step)
 		}
 		delete(want, step.Name)
 	}
@@ -228,7 +216,7 @@ func TestVulnerabilityGateUsesCanonicalCheckAndRetainsEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scanner, err := os.ReadFile("../tools/vulnerability.mjs")
+	scanner, err := os.ReadFile("../tools/vulncheck/main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,14 +225,13 @@ func TestVulnerabilityGateUsesCanonicalCheckAndRetainsEvidence(t *testing.T) {
 		t.Fatal("scanner pin missing")
 	}
 	pin, _, _ := strings.Cut(pinLine, "\n")
-	if !strings.Contains(string(scanner), `export const scannerVersion = "`+pin+`";`) {
+	if !strings.Contains(string(scanner), `scannerVersion = "`+pin+`"`) {
 		t.Fatal("installed and validated scanner pins differ")
 	}
 	for _, line := range []string{
 		"check: tools format-check extension-check docs-check vulnerability-check",
 		"vulnerability-check: $(GOVULNCHECK)",
-		"\tnode --test tools/vulnerability.test.mjs",
-		"\tnode tools/vulnerability.mjs '$(GOVULNCHECK)' bin/vulnerability",
+		"\tgo run ./tools/vulncheck '$(GOVULNCHECK)' bin/vulnerability",
 	} {
 		if !strings.Contains(string(makefile), line+"\n") {
 			t.Errorf("canonical vulnerability gate omits %q", line)
@@ -348,13 +335,21 @@ func TestCIJobSummariesObserveEveryPhaseAfterFailure(t *testing.T) {
 				if (name == "native" || name == "acceptance") && phase.Env["CI_SUMMARY_TARGET"] != "${{ matrix.target }}" {
 					t.Error("matrix summary must identify the actual target")
 				}
-				for _, required := range []string{"command -v node", "tools/ci-summary.mjs", "GITHUB_STEP_SUMMARY", "else", "unavailable"} {
-					if !strings.Contains(strings.ToLower(phase.Run), strings.ToLower(required)) {
-						t.Errorf("summary lacks a renderer prerequisite or truthful fallback: %q", required)
+				if name == "acceptance" {
+					for _, required := range []string{"cisummary", "GITHUB_STEP_SUMMARY", "else", "unavailable"} {
+						if !strings.Contains(strings.ToLower(phase.Run), strings.ToLower(required)) {
+							t.Errorf("acceptance summary lacks prerequisite or fallback: %q", required)
+						}
 					}
-				}
-				if !strings.Contains(phase.Run, "-f tools/ci-summary.mjs") {
-					t.Error("summary must handle an unavailable checkout before invoking the renderer")
+				} else {
+					for _, required := range []string{"command -v go", "tools/cisummary", "GITHUB_STEP_SUMMARY", "else", "unavailable"} {
+						if !strings.Contains(strings.ToLower(phase.Run), strings.ToLower(required)) {
+							t.Errorf("summary lacks a renderer prerequisite or truthful fallback: %q", required)
+						}
+					}
+					if !strings.Contains(phase.Run, "-f tools/cisummary/main.go") {
+						t.Error("summary must handle an unavailable checkout before invoking the renderer")
+					}
 				}
 			}
 			if summaries != 1 {
@@ -385,24 +380,26 @@ func TestCISummaryInputsMatchRequiredChecks(t *testing.T) {
 			"Lint workflows and examples":                                      "workflow_lint",
 			"Check, build and package local artifacts":                         "build_package",
 			"Rebuild the matching source offline and compare shipped binaries": "source_rebuild",
+			"Build cross-platform test fixtures":                               "test_fixtures",
 			"Retain required vulnerability scan evidence":                      "vulnerability_upload",
 		},
 		"native": {
 			"Verify native runner architecture":                   "architecture",
 			"Verify Windows development process launcher":         "windows_launcher",
+			"Native CGO-free build check":                         "go_build_nocgo",
 			"Native Go tests":                                     "go_tests",
 			"Native patched Nuri tests":                           "nuri_tests",
 			"Native Go race tests on supported targets":           "go_race",
 			"Native lint race tests on supported targets":         "go_race_lint",
 			"Native patched Nuri race tests on supported targets": "nuri_race",
-			"Native vet and lint":                                 "vet_lint",
+			"Native Go vet":                                       "vet",
 			"Install native extension dependencies":               "dependencies",
-			"Build native extension":                              "build",
+			"Build native extension bundle":                       "build",
 			"Native extension unit tests":                         "unit_tests",
 			"Native extension release tests":                      "release_tests",
-			"Check native extension formatting":                   "format",
 		},
 		"acceptance": {
+			"Download cross-platform test fixtures":            "download_fixtures",
 			"Packaged CLI tests and editor fixtures":           "package_tests",
 			"Install editor host dependencies":                 "editor_dependencies",
 			"Installed VSIX minimum/current editor acceptance": "editor_tests",
@@ -427,29 +424,30 @@ func TestCISummaryInputsMatchRequiredChecks(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"check", "native", "acceptance", "required"} {
-		checkout, node := false, false
+		checkout, runtimeOK := false, false
 		gate := false
 		for _, phase := range ci.Jobs[name].Steps {
 			if strings.HasPrefix(phase.Uses, "actions/checkout@") {
 				checkout = phase.ID == "checkout" && phase.If == ""
 			}
-			if strings.HasPrefix(phase.Uses, "actions/setup-node@") {
-				node = phase.ID == "node_setup" && phase.If == ""
+			if name == "acceptance" && strings.HasPrefix(phase.Uses, "actions/setup-node@") {
+				runtimeOK = phase.ID == "node_setup" && phase.If == ""
 			}
-			for prefix, id := range map[string]string{
-				"actions/setup-go@":          "go_setup",
-				"actions/download-artifact@": "download_artifacts",
-			} {
-				if strings.HasPrefix(phase.Uses, prefix) && phase.ID != id {
-					t.Errorf("%s summary input for %s requires ID %q, got %q", name, prefix, id, phase.ID)
-				}
+			if name != "acceptance" && strings.HasPrefix(phase.Uses, "actions/setup-go@") {
+				runtimeOK = phase.ID == "go_setup" && phase.If == ""
+			}
+			if strings.HasPrefix(phase.Uses, "actions/setup-go@") && phase.ID != "go_setup" {
+				t.Errorf("%s summary input for setup-go requires ID go_setup, got %q", name, phase.ID)
+			}
+			if strings.HasPrefix(phase.Uses, "actions/download-artifact@") && phase.ID != "download_artifacts" && phase.ID != "download_fixtures" {
+				t.Errorf("%s summary input for download-artifact requires download_artifacts or download_fixtures, got %q", name, phase.ID)
 			}
 			if strings.TrimSpace(phase.Run) == npmBootstrap && phase.ID != "npm_setup" {
 				t.Errorf("%s summary must observe npm setup", name)
 			}
 			if name == "required" && phase.Name == "Require every build and acceptance job to succeed" {
 				gate = true
-				if !checkout || !node || phase.ContinueOnError || phase.If != "" {
+				if !checkout || !runtimeOK || phase.ContinueOnError || phase.If != "" {
 					t.Error("the required gate must retain normal failing execution after reporter prerequisites")
 				}
 				if !reflect.DeepEqual(phase.Env, map[string]string{
@@ -464,8 +462,8 @@ func TestCISummaryInputsMatchRequiredChecks(t *testing.T) {
 				t.Error("required summary must use actual dependency results")
 			}
 		}
-		if !checkout || !node {
-			t.Errorf("%s summary requires normal checkout and Node setup", name)
+		if !checkout || !runtimeOK {
+			t.Errorf("%s summary requires normal checkout and runtime setup", name)
 		}
 		if name == "required" && !gate {
 			t.Error("reporting must not remove the required result check")

@@ -8,24 +8,24 @@ TOOLS := $(CURDIR)/bin/tools
 GOLANGCI := $(TOOLS)/golangci-lint-$(GOLANGCI_VERSION)/golangci-lint
 GORELEASER := $(TOOLS)/goreleaser-$(GORELEASER_VERSION)/goreleaser
 GOVULNCHECK := $(TOOLS)/govulncheck-$(GOVULNCHECK_VERSION)/govulncheck
+EXT_STAMP := extension/node_modules/.saltbox-lock-stamp
 VERSION ?= dev
 
-.PHONY: tools catalog check format-check build snapshot extension-check release-artifacts docs-check docs-update rules-update fuzz-check vulnerability-check annregex-wasm-check
+.PHONY: tools catalog check format-check build snapshot extension-deps extension-check release-artifacts docs-check docs-update rules-update fuzz-check vulnerability-check annregex-wasm-check
 
 tools: $(GOLANGCI) $(GORELEASER) $(GOVULNCHECK)
 
 $(GOLANGCI):
-	GOBIN='$(dir $(GOLANGCI))' node tools/install-go-tool.mjs github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
+	GOBIN='$(dir $(GOLANGCI))' go run ./tools/installtool github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
 
 $(GORELEASER):
-	GOBIN='$(dir $(GORELEASER))' node tools/install-go-tool.mjs github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
+	GOBIN='$(dir $(GORELEASER))' go run ./tools/installtool github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 
 $(GOVULNCHECK):
-	GOBIN='$(dir $(GOVULNCHECK))' node tools/install-go-tool.mjs golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOBIN='$(dir $(GOVULNCHECK))' go run ./tools/installtool golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 vulnerability-check: $(GOVULNCHECK)
-	node --test tools/vulnerability.test.mjs
-	node tools/vulnerability.mjs '$(GOVULNCHECK)' bin/vulnerability
+	go run ./tools/vulncheck '$(GOVULNCHECK)' bin/vulnerability
 
 # Refreshes the tracked embedded catalog through Saltbox's managed Ansible
 # wrappers. Ordinary checks, builds, and snapshots use the frozen catalog.
@@ -35,33 +35,36 @@ catalog:
 format-check:
 	@set -o pipefail; files="$$(git ls-files --cached --others --exclude-standard -z -- '*.go' | while IFS= read -r -d '' path; do if [[ -e "$$path" || -L "$$path" ]]; then printf '%s\0' "$$path"; fi; done | xargs -0 -r gofmt -l)" || exit $$?; if [[ -n "$$files" ]]; then printf 'Run gofmt on:\n%s\n' "$$files"; exit 1; fi
 
+$(EXT_STAMP): extension/package-lock.json
+	npm --prefix extension ci --ignore-scripts
+	touch '$@'
+
+extension-deps: $(EXT_STAMP)
+
 # Gate commands never rewrite sources or module files. Bootstrap tools and Go
 # caches may be populated; build/release artifacts live in ignored directories.
-extension-check:
-	npm --prefix extension ci --ignore-scripts
+extension-check: $(EXT_STAMP)
 	npm --prefix extension run build
 	npm --prefix extension test
 	npm --prefix extension run test:release
 	npm --prefix extension run format:check
 
 docs-update:
-	node tools/docs/platforms.mjs --write
+	go run ./tools/docscheck --platforms-write
 
 rules-update:
 	go run ./tools/rule-reference --write
 
 docs-check:
 	go run ./tools/rule-reference
-	node --test tools/docs/docs.test.mjs
-	node tools/docs/platforms.mjs --check
-	node tools/docs/check.mjs
+	go run ./tools/docscheck --platforms-check
+	go run ./tools/docscheck
 
 check: tools format-check extension-check docs-check vulnerability-check
-	node --test tools/go-check.test.mjs
-	node tools/go-check.mjs tidy
-	node tools/go-check.mjs go vet
-	node tools/go-check.mjs '$(GOLANGCI)' run
-	node tools/go-check.mjs go test -race
+	go run ./tools/gocheck tidy
+	go run ./tools/gocheck go vet
+	go run ./tools/gocheck '$(GOLANGCI)' run
+	go run ./tools/gocheck go test -race
 	go -C third_party/nuri test -race . ./internal/grammar ./internal/oniguruma ./internal/tokenizer
 	$(GORELEASER) check
 

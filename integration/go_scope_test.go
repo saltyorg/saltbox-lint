@@ -228,11 +228,11 @@ func TestGoChecksSplitPackagesOnce(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--only=./missing", "go", "list"}, "Unknown project Go packages: ./missing"},
-		{[]string{"--except=./split,./missing", "go", "list"}, "Unknown project Go packages: ./missing"},
-		{[]string{"--only=./split", "--except=./rest", "go", "list"}, "Use --only or --except, not both"},
+		{[]string{"--only=./missing", "go", "list"}, "unknown project Go packages: ./missing"},
+		{[]string{"--except=./split,./missing", "go", "list"}, "unknown project Go packages: ./missing"},
+		{[]string{"--only=./split", "--except=./rest", "go", "list"}, "use --only or --except, not both"},
 		{[]string{"--only=./split", "tidy"}, "tidy checks whole modules and takes no package options"},
-		{[]string{"--except=.,./split,./rest", "go", "list"}, "No project Go packages selected"},
+		{[]string{"--except=.,./split,./rest", "go", "list"}, "no project Go packages selected"},
 	} {
 		out, err := f.check(c.args...)
 		if err == nil || !strings.Contains(string(out), c.want) {
@@ -280,12 +280,15 @@ type goScopeFixture struct {
 
 func newGoScopeFixture(t *testing.T) goScopeFixture {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Fatal("Go source gates require the pinned Node toolchain:", err)
+	binDir := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
 	}
-	helper, err := filepath.Abs("../tools/go-check.mjs")
-	if err != nil {
-		t.Fatal(err)
+	helper := filepath.Join(binDir, "gocheck"+ext)
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", helper, "../tools/gocheck")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build gocheck helper: %v\n%s", err, out)
 	}
 	f := goScopeFixture{t: t, root: t.TempDir(), helper: helper, tidyTemp: t.TempDir()}
 	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
@@ -324,7 +327,7 @@ func (f goScopeFixture) runOK(args ...string) []byte {
 }
 
 func (f goScopeFixture) check(args ...string) ([]byte, error) {
-	out, err := f.run(append([]string{"node", f.helper}, args...)...)
+	out, err := f.run(append([]string{f.helper}, args...)...)
 	entries, readErr := os.ReadDir(f.tidyTemp)
 	if readErr != nil || len(entries) != 0 {
 		f.t.Fatalf("check left temporary files: %v %v", entries, readErr)
