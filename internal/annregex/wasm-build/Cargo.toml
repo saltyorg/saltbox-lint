@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 # Features matter: `(?u)\w` needs regex-syntax's unicode tables, and the meta
 # engine compiles a reverse NFA only with regex's perf-dfa.
 [dependencies]
-regex = "=1.13.1"
+regex = "=1.13.2"
 regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
 # The Markdown checks' parser and sanitiser, as sb's: pulldown-cmark without
 # default features (in sb tui-markdown turns on getopts and html, which add
