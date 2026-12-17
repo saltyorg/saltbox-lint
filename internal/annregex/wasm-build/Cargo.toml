@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # engine compiles a reverse NFA only with regex's perf-dfa.
 [dependencies]
 regex = "=1.13.1"
-regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+regex-syntax = { version = "=0.8.12", default-features = false, features = ["std", "unicode"] }
 # The Markdown checks' parser and sanitiser, as sb's: pulldown-cmark without
 # default features (in sb tui-markdown turns on getopts and html, which add
 # a binary and an HTML writer, not parsing), anstyle-parse with its default
