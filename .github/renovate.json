@@ -59,6 +59,12 @@
       "enabled": false
     },
     {
+      "description": "annregex's crates pin the versions in sb-rust's Cargo.lock and ship in the committed annregex.wasm with a patched regex-automata, so they move by hand with a rebuild and PROVENANCE.md",
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["internal/annregex/wasm-build/**"],
+      "enabled": false
+    },
+    {
       "description": "Vendored upstream sources and pinned offline oracle inputs are not dependency manifests",
       "matchFileNames": ["third_party/**", "tools/oracles/**"],
       "enabled": false
