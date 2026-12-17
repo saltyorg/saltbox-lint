@@ -6,6 +6,7 @@ import {
   templatePath,
   unavailableSource,
   type Identity,
+  type IdentityAdapters,
 } from "./identity.ts";
 import { lstatSync, statSync, realpathSync, type BigIntStats } from "node:fs";
 import * as path from "node:path";
@@ -173,22 +174,30 @@ function* authorityRead<T>(
 ): Generator<AuthorityRead, T, unknown> {
   return (yield { asynchronous, immediate }) as T;
 }
-function identityRead(root: string, filename: string) {
+export interface OriginFileAdapters extends IdentityAdapters {
+  lstat?: (filename: string, options: { bigint: true }) => Promise<BigIntStats>;
+  lstatSync?: (filename: string, options: { bigint: true }) => BigIntStats;
+}
+function identityRead(
+  root: string,
+  filename: string,
+  adapters?: OriginFileAdapters,
+) {
   return authorityRead(
-    () => identify(root, filename),
-    () => identifyNow(root, filename),
+    () => identify(root, filename, adapters),
+    () => identifyNow(root, filename, adapters),
   );
 }
-function canonicalRead(filename: string) {
+function canonicalRead(filename: string, adapters?: OriginFileAdapters) {
   return authorityRead(
-    () => realpath(filename),
-    () => realpathSync.native(filename),
+    () => (adapters?.realpath ?? realpath)(filename),
+    () => (adapters?.realpathSyncNative ?? realpathSync.native)(filename),
   );
 }
-function entryRead(filename: string) {
+function entryRead(filename: string, adapters?: OriginFileAdapters) {
   return authorityRead(
-    () => lstat(filename, { bigint: true }),
-    () => lstatSync(filename, { bigint: true }),
+    () => (adapters?.lstat ?? lstat)(filename, { bigint: true }),
+    () => (adapters?.lstatSync ?? lstatSync)(filename, { bigint: true }),
   );
 }
 function targetRead(filename: string) {
@@ -250,27 +259,41 @@ export function logicalSourceCurrentNow(observation: LogicalSource): boolean {
 }
 // The original URI may be absent from every reported dependency and target.
 // Retain its captured owner separately from the current public buffer list.
-export function sourceOriginCurrent(origin: SourceOrigin): Promise<boolean> {
-  return authorityCurrent(sourceOriginChecks(origin));
+export function sourceOriginCurrent(
+  origin: SourceOrigin,
+  adapters?: OriginFileAdapters,
+): Promise<boolean> {
+  return authorityCurrent(sourceOriginChecks(origin, adapters));
 }
-export function sourceOriginCurrentNow(origin: SourceOrigin): boolean {
-  return authorityCurrentNow(sourceOriginChecks(origin));
+export function sourceOriginCurrentNow(
+  origin: SourceOrigin,
+  adapters?: OriginFileAdapters,
+): boolean {
+  return authorityCurrentNow(sourceOriginChecks(origin, adapters));
 }
 function* sourceOriginChecks(
   origin: SourceOrigin,
+  adapters?: OriginFileAdapters,
 ): Generator<AuthorityRead, boolean, unknown> {
+  const pathOps = adapters?.path ?? path;
   try {
-    const identity = yield* identityRead(origin.root, origin.sourceFilename);
+    const identity = yield* identityRead(
+      origin.root,
+      origin.sourceFilename,
+      adapters,
+    );
     if (
       identity.filename !== origin.filename ||
       identity.path !== origin.path ||
-      fileFingerprint(yield* entryRead(path.join(origin.root, rootMarker))) !==
-        origin.markerFingerprint
+      fileFingerprint(
+        yield* entryRead(pathOps.join(origin.root, rootMarker), adapters),
+      ) !== origin.markerFingerprint
     )
       return false;
     return origin.logical
       ? yield* logicalSourceChecks(origin.logical)
-      : (yield* canonicalRead(origin.sourceFilename)) === origin.filename;
+      : (yield* canonicalRead(origin.sourceFilename, adapters)) ===
+          origin.filename;
   } catch (error) {
     if (unavailableSource(error)) return false;
     throw error;

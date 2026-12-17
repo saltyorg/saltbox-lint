@@ -62,6 +62,13 @@ import {
 } from "./observations.ts";
 import type { WritableStage, WritableGuard } from "./writable-trace.ts";
 export type { WritableStage, WritableGuard } from "./writable-trace.ts";
+import {
+  computeCheckStatus,
+  isEligibleSource,
+  isTemplateSource,
+  type CheckStatus,
+} from "./source-policy.ts";
+export type { CheckStatus } from "./source-policy.ts";
 
 // Supplied only by the ownership test for its existing invocation. Normal
 // extension callbacks leave this absent; no observation channel is installed.
@@ -81,17 +88,6 @@ function writableStage(
   }
 }
 
-export interface CheckStatus {
-  state:
-    | "eligible"
-    | "checking"
-    | "current"
-    | "stale"
-    | "disabled"
-    | "missing-marker"
-    | "failed";
-  reason: string;
-}
 export interface EditorAdapters {
   runProcess: typeof runProcess;
   readFile: typeof readFile;
@@ -382,57 +378,59 @@ export class EditorIntegration implements vscode.Disposable {
       !vscode.workspace.isTrusted ||
       document.uri.scheme !== "file"
     )
-      return {
-        state: "disabled",
-        reason: "A trusted local YAML or template document is required.",
-      };
+      return computeCheckStatus({
+        trusted: vscode.workspace.isTrusted,
+        document: document && {
+          scheme: document.uri.scheme,
+          path: document.uri.path,
+          languageId: document.languageId,
+          isClosed: document.isClosed,
+        },
+        hasMarkedRoot: false,
+        eligible: false,
+        template: false,
+        pending: false,
+        hasResult: false,
+        resultCurrent: false,
+      });
     const folder = vscode.workspace
       .getWorkspaceFolder(document.uri)
       ?.uri.toString();
-    if (!folder || !this.roots.get(folder))
-      return {
-        state: "missing-marker",
-        reason:
-          "Opt in by creating a regular .saltbox-lint file in the configured source root. This command does not create it.",
-      };
-    if (!this.eligible(document))
-      return {
-        state: "disabled",
-        reason: "This source is not eligible for checking.",
-      };
+    const hasMarkedRoot = Boolean(folder && this.roots.get(folder));
+    const eligible = hasMarkedRoot && this.eligible(document);
     const key = document.uri.toString();
-    if (this.pendingCheck(document, folder))
-      return {
-        state: "checking",
-        reason: "A check for this source revision is pending.",
-      };
-    const failure = this.failures.get(key);
-    if (
-      failure &&
-      failure.token.startsWith(`${this.statusRevisionToken(document)}:`) &&
-      failure.token === this.statusToken(document)
-    )
-      return { state: "failed", reason: failure.message };
-    const result = this.results.document(key);
-    if (result)
-      return this.current(document, result.snapshot)
-        ? {
-            state: "current",
-            reason:
-              "The result matches the observed source, root and dependency revisions." +
-              (this.isTemplate(document)
-                ? " Template coverage is bounded and read-only; unsupported grammar is reported as partial coverage."
-                : ""),
-          }
-        : {
-            state: "stale",
-            reason:
-              "The source, root or dependencies changed after this result.",
-          };
-    return {
-      state: "eligible",
-      reason: "This source is eligible and has no current buffer result.",
-    };
+    const pending =
+      eligible && Boolean(folder && this.pendingCheck(document, folder));
+    let failureMessage: string | undefined;
+    if (eligible && !pending) {
+      const failure = this.failures.get(key);
+      if (
+        failure &&
+        failure.token.startsWith(`${this.statusRevisionToken(document)}:`) &&
+        failure.token === this.statusToken(document)
+      )
+        failureMessage = failure.message;
+    }
+    const result =
+      eligible && !pending && failureMessage === undefined
+        ? this.results.document(key)
+        : undefined;
+    return computeCheckStatus({
+      trusted: vscode.workspace.isTrusted,
+      document: {
+        scheme: document.uri.scheme,
+        path: document.uri.path,
+        languageId: document.languageId,
+        isClosed: document.isClosed,
+      },
+      hasMarkedRoot,
+      eligible,
+      template: eligible && this.isTemplate(document),
+      pending,
+      failureMessage,
+      hasResult: Boolean(result),
+      resultCurrent: Boolean(result && this.current(document, result.snapshot)),
+    });
   }
   private updateStatus(): void {
     const document = vscode.window.activeTextEditor?.document;
@@ -484,26 +482,36 @@ export class EditorIntegration implements vscode.Disposable {
     for (const uri of uris) this.publish(vscode.Uri.parse(uri));
   }
   private eligible(document: vscode.TextDocument): boolean {
-    return (
-      !this.disposed &&
-      vscode.workspace.isTrusted &&
-      !document.isClosed &&
-      !this.closedTabs.has(document.uri.toString()) &&
-      document.uri.scheme === "file" &&
-      (this.isTemplate(document) ||
-        (["yaml", "ansible"].includes(document.languageId) &&
-          /\.ya?ml$/i.test(document.uri.path))) &&
-      !!this.roots.get(
-        vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ?? "",
-      )
-    );
+    if (
+      this.disposed ||
+      !vscode.workspace.isTrusted ||
+      document.isClosed ||
+      this.closedTabs.has(document.uri.toString())
+    )
+      return false;
+    return isEligibleSource({
+      disposed: false,
+      trusted: true,
+      closedTab: false,
+      hasMarkedRoot: Boolean(
+        this.roots.get(
+          vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ??
+            "",
+        ),
+      ),
+      document: {
+        scheme: document.uri.scheme,
+        path: document.uri.path,
+        languageId: document.languageId,
+        isClosed: false,
+      },
+      owner: this.sourceOwners.get(document.uri.toString()),
+    });
   }
   isTemplate(document: vscode.TextDocument): boolean {
-    const identity = this.sourceOwners.get(document.uri.toString());
-    return (
-      templatePath(document.uri.path) ||
-      (identity !== undefined &&
-        (templatePath(identity.path) || templatePath(identity.filename)))
+    return isTemplateSource(
+      document.uri.path,
+      this.sourceOwners.get(document.uri.toString()),
     );
   }
 

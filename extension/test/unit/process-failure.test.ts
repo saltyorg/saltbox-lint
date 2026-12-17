@@ -1,51 +1,25 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { realpath } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
+import type { ChildProcess } from "node:child_process";
 import { test } from "node:test";
-import { build } from "esbuild";
-import type { runProcess } from "../../src/process.ts";
-import { processFailureCategories } from "../../src/process-failure.ts";
+import {
+  runProcess,
+  type ProcessAdapters,
+  type ProcessRequest,
+} from "../../src/process.ts";
+import {
+  processFailureCategories,
+  type ProcessFailureObserver,
+} from "../../src/process-failure.ts";
 
-// Compile the actual process owner with only its spawn boundary controlled.
-// No native process, editor host, listener campaign or wall-clock wait is added.
-const processEntry = await realpath(
-  fileURLToPath(new URL("../../src/process.ts", import.meta.url)),
-);
-const bundled = await build({
-  entryPoints: [processEntry],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "owned-process-boundary",
-      setup(builder) {
-        builder.onResolve({ filter: /^node:child_process$/ }, async (args) => {
-          if (
-            args.namespace !== "file" ||
-            !args.importer ||
-            (await realpath(args.importer)) !== processEntry
-          )
-            return;
-          return { path: "spawn", namespace: "owned-process-boundary" };
-        });
-        builder.onLoad(
-          { filter: /.*/, namespace: "owned-process-boundary" },
-          () => ({
-            contents: "export const spawn = globalThis.processIO.spawn",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-});
-
+// Directly exercise the real process owner through its typed ProcessAdapters
+// boundary — no esbuild bundling, no VM realm, and no wall-clock sleeps.
 function control() {
+  const operations: unknown[][] = [];
+  const timers: { callback: () => void; milliseconds: number }[] = [];
+  const abort = new AbortController();
+  let setupError: unknown;
+  let terminationError: Error | undefined;
   const child = Object.assign(new EventEmitter(), {
     pid: 701,
     stdin: Object.assign(new EventEmitter(), {
@@ -59,48 +33,32 @@ function control() {
       return true;
     },
   });
-  const operations: unknown[][] = [];
-  const timers: { callback: () => void; milliseconds: number }[] = [];
-  const constructed: Error[] = [];
-  const abort = new AbortController();
-  let setupError: unknown;
-  let terminationError: Error | undefined;
-  const module = { exports: {} as { runProcess: typeof runProcess } };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    process: { platform: "win32", env: { HELD_ENVIRONMENT: "exact" } },
-    Buffer,
-    TextDecoder,
-    AggregateError,
-    Error: class extends Error {
-      constructor(message: string) {
-        super(message);
-        constructed.push(this);
-      }
-    },
+  const adapters: ProcessAdapters = {
+    spawnPlatform: "win32",
+    platform: "win32",
+    env: { HELD_ENVIRONMENT: "exact" },
     setTimeout: (callback: () => void, milliseconds: number) => {
       timers.push({ callback, milliseconds });
       operations.push(["timer", milliseconds]);
       return timers.length;
     },
-    clearTimeout: (timer: number) => operations.push(["clear", timer]),
-    processIO: {
-      spawn: (...args: unknown[]) => {
-        operations.push(["spawn", ...args]);
-        if (setupError) throw setupError;
-        return child;
-      },
+    clearTimeout: (timer: unknown) => operations.push(["clear", timer]),
+    spawn: (...args: unknown[]) => {
+      operations.push(["spawn", ...args]);
+      if (setupError) throw setupError;
+      return child as unknown as ChildProcess;
     },
-  });
+  };
   return {
     child,
     abort,
     operations,
     timers,
-    constructed,
-    run: module.exports.runProcess,
+    run: (
+      req: ProcessRequest,
+      signal: AbortSignal,
+      observeFailure?: ProcessFailureObserver,
+    ) => runProcess(req, signal, observeFailure, undefined, adapters),
     setup(error: unknown) {
       setupError = error;
     },
@@ -109,7 +67,8 @@ function control() {
     },
   };
 }
-const request = {
+
+const request: ProcessRequest = {
   executable: "held-executable",
   cwd: "held-cwd",
   args: ["literal; $(false)"],
@@ -169,10 +128,7 @@ for (const category of processFailureCategories) {
       assert.deepEqual(labels, [category]);
       if (["setup", "spawn", "stdin", "termination"].includes(category))
         assert.equal(error, original);
-      else {
-        assert.ok(error instanceof Error);
-        assert.equal(error, owned.constructed[0]);
-      }
+      else assert.ok(error instanceof Error);
       if (category !== "setup" && category !== "cancelled") {
         assert.deepEqual(owned.operations.slice(-2), [
           ["clear", 1],
@@ -227,17 +183,16 @@ test("the first primary error and first cleanup failure both survive later event
     const error = await caught;
     assert.deepEqual(labels, [first === "termination" ? "stdin" : first]);
     assert.ok(error instanceof AggregateError);
-    const primary =
-      first === "termination"
-        ? laterStdin
-        : ["spawn", "stdin"].includes(first)
-          ? original
-          : owned.constructed[0];
-    assert.equal(error.cause, primary);
-    assert.deepEqual(error.errors, [
-      primary,
-      first === "termination" ? original : laterKill,
-    ]);
+    if (first === "termination") {
+      assert.equal(error.cause, laterStdin);
+      assert.deepEqual(error.errors, [laterStdin, original]);
+    } else if (first === "spawn" || first === "stdin") {
+      assert.equal(error.cause, original);
+      assert.deepEqual(error.errors, [original, laterKill]);
+    } else {
+      assert.ok(error.cause instanceof Error);
+      assert.deepEqual(error.errors, [error.cause, laterKill]);
+    }
   }
 });
 

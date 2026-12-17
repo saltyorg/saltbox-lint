@@ -25,38 +25,62 @@ export async function canonicalRoot(
 ): Promise<string> {
   return realpath(path.resolve(folder, override || "."));
 }
+export interface IdentityAdapters {
+  path?: Pick<
+    typeof path,
+    "dirname" | "basename" | "join" | "relative" | "sep"
+  >;
+  realpath?: (filename: string) => Promise<string>;
+  realpathSyncNative?: (filename: string) => string;
+}
 export async function identify(
   root: string,
   filename: string,
+  adapters: IdentityAdapters = {},
 ): Promise<Identity> {
+  const pathOps = adapters.path ?? path;
+  const resolveReal = adapters.realpath ?? realpath;
   let canonical: string;
   try {
-    canonical = await realpath(filename);
+    canonical = await resolveReal(filename);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    canonical = path.join(
-      await realpath(path.dirname(filename)),
-      path.basename(filename),
+    canonical = pathOps.join(
+      await resolveReal(pathOps.dirname(filename)),
+      pathOps.basename(filename),
     );
   }
-  return sourceIdentity(root, canonical);
+  return sourceIdentity(root, canonical, pathOps);
 }
-export function identifyNow(root: string, filename: string): Identity {
+export function identifyNow(
+  root: string,
+  filename: string,
+  adapters: IdentityAdapters = {},
+): Identity {
+  const pathOps = adapters.path ?? path;
+  const resolveReal = adapters.realpathSyncNative ?? realpathSync.native;
   let canonical: string;
   try {
     // Match promises.realpath's native spelling, including Windows drive case.
-    canonical = realpathSync.native(filename);
+    canonical = resolveReal(filename);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    canonical = path.join(
-      realpathSync.native(path.dirname(filename)),
-      path.basename(filename),
+    canonical = pathOps.join(
+      resolveReal(pathOps.dirname(filename)),
+      pathOps.basename(filename),
     );
   }
-  return sourceIdentity(root, canonical);
+  return sourceIdentity(root, canonical, pathOps);
 }
-function sourceIdentity(root: string, canonical: string): Identity {
-  const relative = path.relative(root, canonical).split(path.sep).join("/");
+function sourceIdentity(
+  root: string,
+  canonical: string,
+  pathOps: Pick<typeof path, "relative" | "sep"> = path,
+): Identity {
+  const relative = pathOps
+    .relative(root, canonical)
+    .split(pathOps.sep)
+    .join("/");
   try {
     sourcePath(relative);
   } catch {

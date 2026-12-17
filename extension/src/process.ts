@@ -44,8 +44,13 @@ export interface ProcessAdapters {
     args: readonly string[],
     options: SpawnOptions,
   ): ChildProcess;
-  /** Recovery policy only; native spawning still uses the actual host platform. */
+  /** Recovery policy only; native spawning still uses the actual host platform unless spawnPlatform is also set. */
   platform?: NodeJS.Platform;
+  /** Spawn/termination platform override for deterministic cross-platform unit tests. */
+  spawnPlatform?: NodeJS.Platform;
+  env?: Readonly<NodeJS.ProcessEnv>;
+  setTimeout?(callback: () => void, milliseconds: number): unknown;
+  clearTimeout?(timer: unknown): void;
   /** POSIX child termination before a native exit receipt. */
   killChild?(context: Readonly<ProcessTerminationContext>): void;
   killGroup?(context: Readonly<ProcessTerminationContext>): void;
@@ -240,6 +245,13 @@ function runOwnedProcess(
     return Promise.reject(rejected(new Error("Canceled"), "cancelled"));
   return new Promise((resolve, reject) => {
     let failAfterSpawn: ((error: unknown) => void) | undefined;
+    const spawnPlatform = adapters.spawnPlatform ?? process.platform;
+    const scheduleTimer =
+      adapters.setTimeout ??
+      ((callback: () => void, ms: number) => setTimeout(callback, ms));
+    const cancelTimer =
+      adapters.clearTimeout ??
+      ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>));
     try {
       const child = (adapters.spawn ?? spawn)(
         request.executable,
@@ -248,7 +260,7 @@ function runOwnedProcess(
           cwd: request.cwd,
           shell: false,
           windowsHide: true,
-          detached: process.platform !== "win32",
+          detached: spawnPlatform !== "win32",
           // Commands without a source snapshot need no parent-owned input pipe.
           // A fast child may close stdin before even an empty end reaches it.
           // The fourth pipe is the CLI's owner lifetime. It is never written
@@ -261,7 +273,7 @@ function runOwnedProcess(
             "pipe",
           ],
           env: {
-            ...process.env,
+            ...(adapters.env ?? process.env),
             ...request.env,
             SALTBOX_LINT_EDITOR_PROCESS: "1",
             [processLifetimeEnvironment]: String(processLifetimeDescriptor),
@@ -302,7 +314,7 @@ function runOwnedProcess(
         });
         try {
           // Windows editor invocations self-assign to a kill-on-close Job before CLI work.
-          if (process.platform === "win32") child.kill();
+          if (spawnPlatform === "win32") child.kill();
           else {
             const kill = childOnly ? adapters.killChild : adapters.killGroup;
             if (kill) kill.call(adapters, context);
@@ -327,7 +339,7 @@ function runOwnedProcess(
         failure ??= firstFailure(new Error("Canceled"), "cancelled");
         killTree("abort");
       };
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: unknown;
       child.on("error", (error) => {
         failure ??= firstFailure(error, "spawn");
       });
@@ -360,7 +372,7 @@ function runOwnedProcess(
       // 'exit' precedes 'close': kill remaining descendants before waiting for their pipes.
       child.once("exit", () => killTree("exit"));
       child.once("close", (code, exitSignal) => {
-        clearTimeout(timer);
+        cancelTimer(timer);
         signal.removeEventListener("abort", abort);
         observe(() => lifecycle?.closed?.(code, exitSignal));
         let outputText = "";
@@ -475,7 +487,7 @@ function runOwnedProcess(
         failure ??= firstFailure(error as Error, "setup");
         killTree("setup");
       };
-      timer = setTimeout(() => {
+      timer = scheduleTimer(() => {
         failure ??= firstFailure(
           new Error("Saltbox Lint process timed out"),
           "timeout",
