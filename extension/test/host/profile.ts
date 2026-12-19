@@ -1,4 +1,5 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
 import assert from "node:assert/strict";
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,51 +13,64 @@ import {
 import { ownJoinedResource } from "../support/host-resources.ts";
 import { setTimeout as pause } from "node:timers/promises";
 
-export async function runProfile(parentSignal?: AbortSignal): Promise<void> {
+export interface ProfileAdapters {
+  vscode: VscodeApi;
+  env: NodeJS.ProcessEnv;
+}
+
+export async function runProfile(
+  parentSignal?: AbortSignal,
+  adapters: Partial<ProfileAdapters> = {},
+): Promise<void> {
   await withTestResources(
     { cleanupTimeoutMs: 15000, operationSignal: parentSignal },
-    profile,
+    (resources) => profile(resources, adapters),
   );
   console.log(
     "PASS bounded phase profile: 6 source/apply/idempotence samples; no concurrent builds",
   );
 }
 
-async function profile(resources: TestResources): Promise<void> {
+async function profile(
+  resources: TestResources,
+  adapters: Partial<ProfileAdapters>,
+): Promise<void> {
+  const api = adapters.vscode ?? runtimeVscode();
+  const env = adapters.env ?? process.env;
   const operation: TestResources["operation"] = (name, perform) =>
     resources.operation(name, (signal) => {
       signal.throwIfAborted();
       return perform(signal);
     });
-  const product = vscode.extensions.getExtension("saltyorg.saltbox-lint")!;
+  const product = api.extensions.getExtension("saltyorg.saltbox-lint")!;
   await operation("profile product activation", () => product.activate());
   const executable = join(product.extensionPath, "bin", "saltbox-lint");
-  const directory = process.env.SALTBOX_QUALIFICATION_FIXTURES!;
-  const destination = process.env.SALTBOX_QUALIFICATION_OUTPUT!;
-  const root = vscode.workspace.workspaceFolders![0].uri;
-  const uri = vscode.Uri.joinPath(root, "profile.yml");
+  const directory = env.SALTBOX_QUALIFICATION_FIXTURES!;
+  const destination = env.SALTBOX_QUALIFICATION_OUTPUT!;
+  const root = api.workspace.workspaceFolders![0].uri;
+  const uri = api.Uri.joinPath(root, "profile.yml");
   await operation("profile initial source", () =>
-    vscode.workspace.fs.writeFile(uri, Buffer.from("value: initial\n")),
+    api.workspace.fs.writeFile(uri, Buffer.from("value: initial\n")),
   );
   const document = await operation("profile source document", () =>
-    vscode.workspace.openTextDocument(uri),
+    api.workspace.openTextDocument(uri),
   );
   await operation("profile source editor", () =>
-    vscode.window.showTextDocument(document, { preview: false }),
+    api.window.showTextDocument(document, { preview: false }),
   );
   await operation("profile initial check", () =>
-    vscode.commands.executeCommand("saltboxLint.checkDocument"),
+    api.commands.executeCommand("saltboxLint.checkDocument"),
   );
   const adapter = ownJoinedResource(
     resources,
     "profile component",
-    new EditorIntegration(executable),
+    new EditorIntegration(executable, { vscode: api }),
   );
   const replace = async (source: string) => {
-    const edit = new vscode.WorkspaceEdit();
+    const edit = new api.WorkspaceEdit();
     edit.replace(
       uri,
-      new vscode.Range(
+      new api.Range(
         document.positionAt(0),
         document.positionAt(document.getText().length),
       ),
@@ -64,7 +78,7 @@ async function profile(resources: TestResources): Promise<void> {
     );
     assert.equal(
       await operation("profile replace source", () =>
-        vscode.workspace.applyEdit(edit),
+        api.workspace.applyEdit(edit),
       ),
       true,
     );
@@ -109,7 +123,7 @@ async function profile(resources: TestResources): Promise<void> {
       assert.equal(direct.length, parsed.edits.length);
       start = performance.now();
       const edits = await operation("profile installed format", () =>
-        vscode.commands.executeCommand<vscode.TextEdit[]>(
+        api.commands.executeCommand<vscode.TextEdit[]>(
           "vscode.executeFormatDocumentProvider",
           uri,
           { tabSize: 2, insertSpaces: true },
@@ -117,12 +131,12 @@ async function profile(resources: TestResources): Promise<void> {
       );
       const sdk = performance.now() - start;
       assert.ok(edits?.length);
-      const edit = new vscode.WorkspaceEdit();
+      const edit = new api.WorkspaceEdit();
       edit.set(uri, edits);
       start = performance.now();
       assert.equal(
         await operation("profile apply format", () =>
-          vscode.workspace.applyEdit(edit),
+          api.workspace.applyEdit(edit),
         ),
         true,
       );
@@ -160,7 +174,7 @@ async function profile(resources: TestResources): Promise<void> {
             application,
             rawEdits: parsed.edits.length,
             sdkEdits: edits.length,
-            diagnostics: vscode.languages.getDiagnostics(uri).length,
+            diagnostics: api.languages.getDiagnostics(uri).length,
             idempotent: true,
           }) + "\n",
         ),

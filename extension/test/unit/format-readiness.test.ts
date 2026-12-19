@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
 import { test, type TestContext } from "node:test";
-import { build } from "esbuild";
+import type * as vscode from "vscode";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import {
+  checkFormatReadiness,
+  type FormatReadinessEditor,
+} from "../host/format-readiness.ts";
 
 type Stage = "defaults" | "template" | "early";
 
@@ -255,76 +258,34 @@ async function formatter(t: TestContext, stage: Stage) {
       if (stage === this.kind) throw faults.join;
     }
   }
-  const bundle = await build({
-    entryPoints: ["test/host/format-readiness.ts"],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    logLevel: "error",
-    plugins: [
-      {
-        name: "private-formatter-adapters",
-        setup(builder) {
-          const replacements = new Map([
-            ["vscode", "module.exports = globalThis.sdk"],
-            [
-              "editor",
-              "exports.EditorIntegration = class extends globalThis.Editor { async format(...args) { return [...await super.format(...args)] } }; exports.tabDocumentUris = tab => [tab.input.uri]",
-            ],
-            ["ui", "exports.componentUI = () => ({})"],
-            ["tabs", "exports.closeEditorTabs = globalThis.selectedClose"],
-          ]);
-          for (const [filter, name] of [
-            [/^vscode$/, "vscode"],
-            [/src\/editor\.ts$/, "editor"],
-            [/component-ui\.ts$/, "ui"],
-            [/editor-tabs\.ts$/, "tabs"],
-          ] as const)
-            builder.onResolve({ filter }, () => ({
-              path: name,
-              namespace: "private-formatter",
-            }));
-          builder.onLoad(
-            { filter: /.*/, namespace: "private-formatter" },
-            ({ path }) => ({ contents: replacements.get(path), loader: "js" }),
-          );
-        },
-      },
-    ],
-  });
-  const module = {
-    exports: {} as {
-      checkFormatReadiness(
-        executable: string,
-        original: Document,
-      ): Promise<void>;
-    },
-  };
-  runInNewContext(bundle.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    sdk,
-    Editor,
-    selectedClose,
-    process: {
-      ...process,
-      env: {
-        ...process.env,
-        SALTBOX_TEST_PROFILE_ROOT: profile,
-        SALTBOX_TEST_WORKSPACE_PATH: workspace,
-      },
-    },
-    console: { log() {} },
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-  });
   return {
     run: () =>
-      module.exports.checkFormatReadiness("private-executable", original),
+      checkFormatReadiness(
+        "private-executable",
+        original as unknown as vscode.TextDocument,
+        undefined,
+        {
+          vscode: sdk as unknown as VscodeApi,
+          createEditor: (bin, options) =>
+            new Editor(
+              bin,
+              options as {
+                roots?: { lstat: typeof import("node:fs/promises").lstat };
+              },
+            ) as unknown as FormatReadinessEditor,
+          closeTabs: (signal, uris) =>
+            selectedClose(signal, uris as unknown as readonly Uri[]),
+          tabUris: (tab) => [
+            (tab as unknown as { input: { uri: vscode.Uri } }).input.uri,
+          ],
+          env: {
+            ...process.env,
+            SALTBOX_TEST_PROFILE_ROOT: profile,
+            SALTBOX_TEST_WORKSPACE_PATH: workspace,
+          },
+          log: () => {},
+        },
+      ),
     calls,
     faults,
     listeners: () => tabListeners.size,

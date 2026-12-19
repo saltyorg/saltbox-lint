@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
 import { withTestResources } from "../support/test-resources.ts";
 import { workspaceFixtureDirectory } from "../support/workspace-fixture.ts";
 import { closeEditorTabs } from "../support/editor-tabs.ts";
@@ -12,9 +13,10 @@ export function changeWorkspace(
   remove: number,
   uri: vscode.Uri | undefined,
   signal: AbortSignal,
+  api: VscodeApi = runtimeVscode(),
 ): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
-  const expected = uri ?? vscode.workspace.workspaceFolders?.[index]?.uri;
+  const expected = uri ?? api.workspace.workspaceFolders?.[index]?.uri;
   assert.ok(expected, "workspace mutation identifies its target");
   return new Promise((resolve, reject) => {
     let finished = false;
@@ -29,7 +31,7 @@ export function changeWorkspace(
         reject(error);
       }
     };
-    const listener = vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+    const listener = api.workspace.onDidChangeWorkspaceFolders((event) => {
       const changed = uri ? event.added : event.removed;
       if (
         !changed.some((folder) => folder.uri.toString() === expected.toString())
@@ -41,7 +43,7 @@ export function changeWorkspace(
     });
     try {
       if (
-        vscode.workspace.updateWorkspaceFolders(
+        api.workspace.updateWorkspaceFolders(
           index,
           remove,
           ...(uri ? [{ uri }] : []),
@@ -58,11 +60,12 @@ export function changeWorkspace(
 export async function checkNestedWorkspaceAlias(
   original: vscode.TextDocument,
   parentSignal: AbortSignal,
+  api: VscodeApi = runtimeVscode(),
 ): Promise<void> {
   await withTestResources(
     { cleanupTimeoutMs: 5000, operationSignal: parentSignal },
     async (owner) => {
-      const folder = vscode.workspace.getWorkspaceFolder(original.uri)!;
+      const folder = api.workspace.getWorkspaceFolder(original.uri)!;
       const fixture = await workspaceFixtureDirectory(
         folder.uri.fsPath,
         "saltbox-nested-owner-",
@@ -79,30 +82,27 @@ export async function checkNestedWorkspaceAlias(
         process.platform === "win32" ? "junction" : "dir",
       );
       owner.defer("restore nested alias editor", () =>
-        vscode.window
+        api.window
           .showTextDocument(original, { preview: false })
           .then(() => {}),
       );
-      const config = vscode.workspace.getConfiguration(
-        "saltboxLint",
-        folder.uri,
-      );
+      const config = api.workspace.getConfiguration("saltboxLint", folder.uri);
       const previous = config.inspect<string>("root")?.workspaceFolderValue;
       owner.defer("restore nested alias root", () =>
         config.update(
           "root",
           previous,
-          vscode.ConfigurationTarget.WorkspaceFolder,
+          api.ConfigurationTarget.WorkspaceFolder,
         ),
       );
-      const opened = await vscode.workspace.openTextDocument(
-        vscode.Uri.file(join(publicPath, "roles/example/defaults/main.yml")),
+      const opened = await api.workspace.openTextDocument(
+        api.Uri.file(join(publicPath, "roles/example/defaults/main.yml")),
       );
       const document = (
-        await vscode.window.showTextDocument(opened, { preview: false })
+        await api.window.showTextDocument(opened, { preview: false })
       ).document;
       owner.defer("close nested alias document", (signal) =>
-        closeEditorTabs(signal, [document.uri]),
+        closeEditorTabs(signal, [document.uri], api),
       );
       assert.notEqual(
         document.uri.fsPath,
@@ -116,51 +116,52 @@ export async function checkNestedWorkspaceAlias(
       await config.update(
         "root",
         publicPath,
-        vscode.ConfigurationTarget.WorkspaceFolder,
+        api.ConfigurationTarget.WorkspaceFolder,
       );
       const diagnostics = () =>
-        vscode.languages
+        api.languages
           .getDiagnostics(document.uri)
           .filter((d) => d.source === "saltbox-lint");
-      await vscode.commands.executeCommand("saltboxLint.checkDocument");
+      await api.commands.executeCommand("saltboxLint.checkDocument");
       assert.ok(
         diagnostics().length > 0,
         "parent owns an actual cached buffer result",
       );
-      const nested = vscode.Uri.file(join(publicPath, "roles/example"));
+      const nested = api.Uri.file(join(publicPath, "roles/example"));
       owner.defer("remove nested alias workspace", async (signal) => {
         const index =
-          vscode.workspace.workspaceFolders?.findIndex(
+          api.workspace.workspaceFolders?.findIndex(
             (f) => f.uri.toString() === nested.toString(),
           ) ?? -1;
-        if (index >= 0) await changeWorkspace(index, 1, undefined, signal);
+        if (index >= 0) await changeWorkspace(index, 1, undefined, signal, api);
       });
       await changeWorkspace(
-        vscode.workspace.workspaceFolders!.length,
+        api.workspace.workspaceFolders!.length,
         0,
         nested,
         owner.signal,
+        api,
       );
       assert.equal(
-        vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString(),
+        api.workspace.getWorkspaceFolder(document.uri)?.uri.toString(),
         nested.toString(),
       );
-      await vscode.commands.executeCommand("saltboxLint.checkDocument");
+      await api.commands.executeCommand("saltboxLint.checkDocument");
       assert.deepEqual(
         diagnostics(),
         [],
         "unmarked nested owner withdraws the parent result",
       );
-      await vscode.workspace.fs.writeFile(
-        vscode.Uri.joinPath(nested, ".saltbox-lint"),
+      await api.workspace.fs.writeFile(
+        api.Uri.joinPath(nested, ".saltbox-lint"),
         new Uint8Array(),
       );
-      await vscode.commands.executeCommand("saltboxLint.checkDocument");
+      await api.commands.executeCommand("saltboxLint.checkDocument");
       assert.ok(
         diagnostics().length > 0,
         "nested owner has a fresh buffer result",
       );
-      const edits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+      const edits = await api.commands.executeCommand<vscode.TextEdit[]>(
         "vscode.executeFormatDocumentProvider",
         document.uri,
         { tabSize: 2, insertSpaces: true },
@@ -169,11 +170,11 @@ export async function checkNestedWorkspaceAlias(
         edits.length > 0,
         "aliased nested ownership preserves installed formatting",
       );
-      const index = vscode.workspace.workspaceFolders!.findIndex(
+      const index = api.workspace.workspaceFolders!.findIndex(
         (f) => f.uri.toString() === nested.toString(),
       );
-      await changeWorkspace(index, 1, undefined, owner.signal);
-      await vscode.commands.executeCommand("saltboxLint.checkDocument");
+      await changeWorkspace(index, 1, undefined, owner.signal, api);
+      await api.commands.executeCommand("saltboxLint.checkDocument");
       assert.ok(
         diagnostics().length > 0,
         "parent checks resume after nested workspace removal",
@@ -186,7 +187,7 @@ export async function checkNestedWorkspaceAlias(
             publicRoot: publicPath,
             nativeRoot: await realpath(native),
             nested: nested.toString(),
-            workspaceRemoved: !vscode.workspace.workspaceFolders!.some(
+            workspaceRemoved: !api.workspace.workspaceFolders!.some(
               (folder) => folder.uri.toString() === nested.toString(),
             ),
           }),

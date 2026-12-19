@@ -17,21 +17,17 @@ import {
   type TestResources,
 } from "../support/test-resources.ts";
 import { ownJoinedResource } from "../support/host-resources.ts";
-import { referencePathFromRoot } from "../support/navigation-reference.ts";
+import { waitForCondition } from "../support/wait-for.ts";
+import {
+  assertReferenceCanonicalOwner,
+  referencePathFromRoot,
+} from "../support/navigation-reference.ts";
+export { assertReferenceCanonicalOwner };
 import {
   holdProcessAdmission,
   observeDocumentChange,
 } from "../support/process-admission.ts";
 import { runProcess } from "../../src/process.ts";
-export function assertReferenceCanonicalOwner(
-  referenceFilename: string,
-  ownerFilename: string,
-) {
-  assert.equal(
-    realpathSync.native(referenceFilename),
-    realpathSync.native(ownerFilename),
-  );
-}
 
 async function replace(document: vscode.TextDocument, text: string) {
   const edit = new vscode.WorkspaceEdit();
@@ -60,14 +56,8 @@ function target(location: vscode.Location | vscode.LocationLink) {
 function targetRange(location: vscode.Location | vscode.LocationLink) {
   return "range" in location ? location.range : location.targetSelectionRange;
 }
-async function waitFor(predicate: () => Promise<boolean>, message: string) {
-  const until = Date.now() + 10000;
-  while (Date.now() < until) {
-    if (await predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.fail(message);
-}
+const waitFor = (predicate: () => Promise<boolean>, message: string) =>
+  waitForCondition(predicate, message, { timeoutMs: 10000, intervalMs: 50 });
 async function runNestedNavigation(
   document: vscode.TextDocument,
   original: string,

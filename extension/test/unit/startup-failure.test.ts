@@ -13,18 +13,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as paths from "node:path";
 import * as filesystem from "node:fs";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
 import type * as vscode from "vscode";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import { runActiveProject } from "../host/active-project.ts";
 import {
   reportStartupFailure,
   startupFailureReport,
+  type StartupFailureAdapters,
 } from "../host/startup-failure.ts";
 
-test("startup failure reports actual public identities without contents or private state", () => {
-  const temporary = mkdtempSync(join(tmpdir(), "saltbox-startup-report-"));
+function runStartupIdentityAssertions(
+  pathModel: { join: typeof join; normalize: (p: string) => string } = paths,
+  fsAdapters: Partial<StartupFailureAdapters> = {},
+) {
+  const translate = (p: string) => p.replaceAll("\\", "/");
+  const temporary = pathModel.normalize(
+    translate(
+      mkdtempSync(translate(join(tmpdir(), "saltbox-startup-report-"))),
+    ),
+  );
   try {
     const uri = (path: string) => ({
       fsPath: path,
@@ -32,36 +40,46 @@ test("startup failure reports actual public identities without contents or priva
       toString: () => `file://${path}`,
     });
     const roots = ["one", "two"].map((name) => ({
-      uri: uri(join(temporary, name)),
+      uri: uri(pathModel.join(temporary, name)),
     }));
     for (const root of roots) {
-      mkdirSync(join(root.uri.fsPath, "roles/example/defaults"), {
-        recursive: true,
-      });
-      writeFileSync(join(root.uri.fsPath, ".saltbox-lint"), "");
+      mkdirSync(
+        translate(pathModel.join(root.uri.fsPath, "roles/example/defaults")),
+        {
+          recursive: true,
+        },
+      );
       writeFileSync(
-        join(root.uri.fsPath, "roles/example/defaults/main.yml"),
+        translate(pathModel.join(root.uri.fsPath, ".saltbox-lint")),
+        "",
+      );
+      writeFileSync(
+        translate(
+          pathModel.join(root.uri.fsPath, "roles/example/defaults/main.yml"),
+        ),
         "private fixture text\n",
       );
     }
-    const appRoot = join(temporary, "sdk");
-    mkdirSync(appRoot);
+    const appRoot = pathModel.join(temporary, "sdk");
+    mkdirSync(translate(appRoot));
     writeFileSync(
-      join(appRoot, "product.json"),
+      translate(pathModel.join(appRoot, "product.json")),
       JSON.stringify({
         commit: "actual shipped SDK commit",
         version: "actual shipped SDK version",
         privateField: "must not report this",
       }),
     );
-    const extensionPath = join(temporary, "installed");
-    mkdirSync(join(extensionPath, "dist"), { recursive: true });
+    const extensionPath = pathModel.join(temporary, "installed");
+    mkdirSync(translate(pathModel.join(extensionPath, "dist")), {
+      recursive: true,
+    });
     writeFileSync(
-      join(extensionPath, "dist/extension.js"),
+      translate(pathModel.join(extensionPath, "dist/extension.js")),
       "actual runtime bytes",
     );
     const uris = roots.map((root) =>
-      uri(join(root.uri.fsPath, "roles/example/defaults/main.yml")),
+      uri(pathModel.join(root.uri.fsPath, "roles/example/defaults/main.yml")),
     );
     const document = {
       uri: uris[1],
@@ -131,7 +149,9 @@ test("startup failure reports actual public identities without contents or priva
       roots as unknown as vscode.WorkspaceFolder[],
       uris as unknown as vscode.Uri[],
       () => uris as unknown as vscode.Uri[],
-      join(extensionPath, "dist/extension.js"),
+      pathModel.join(extensionPath, "dist/extension.js"),
+      undefined,
+      fsAdapters,
     );
     // URI values must be serialized strings rather than SDK objects.
     const expectedDocument = {
@@ -214,27 +234,35 @@ test("startup failure reports actual public identities without contents or priva
       roots as unknown as vscode.WorkspaceFolder[],
       uris as unknown as vscode.Uri[],
       () => [],
-      join(extensionPath, "dist/extension.js"),
+      pathModel.join(extensionPath, "dist/extension.js"),
+      undefined,
+      fsAdapters,
     );
     assert.deepEqual(unavailable.roots[0].displayedDiagnostics, {
       available: false,
       reason: "diagnostics unavailable",
     });
     assert.ok(unavailable.activeEditor.available);
-    rmSync(join(appRoot, "product.json"));
+    rmSync(translate(pathModel.join(appRoot, "product.json")));
     const missingSDK = startupFailureReport(
       api as unknown as typeof vscode,
       roots as unknown as vscode.WorkspaceFolder[],
       uris as unknown as vscode.Uri[],
       () => [],
-      join(extensionPath, "dist/extension.js"),
+      pathModel.join(extensionPath, "dist/extension.js"),
+      undefined,
+      fsAdapters,
     );
     assert.ok(missingSDK.sdk.available);
     assert.equal(missingSDK.sdk.value.version, "actual public SDK version");
     assert.equal(missingSDK.sdk.value.product.available, false);
   } finally {
-    rmSync(temporary, { recursive: true, force: true });
+    rmSync(translate(temporary), { recursive: true, force: true });
   }
+}
+
+test("startup failure reports actual public identities without contents or private state", () => {
+  runStartupIdentityAssertions();
 });
 
 test("failure reporting preserves the original error through collection and logger failures", () => {
@@ -274,117 +302,22 @@ test("failure reporting preserves the original error through collection and logg
   );
 });
 
-test("startup identity assertions retain exact paths under POSIX and Windows separators", async () => {
+test("startup identity assertions retain exact paths under POSIX and Windows separators", () => {
   // Execute the ordinary identity test and real collector with both path
   // contracts on every host. This is a separator model, not a native OS run.
-  const bundled = await build({
-    stdin: {
-      contents: readFileSync("test/unit/startup-failure.test.ts", "utf8"),
-      resolveDir: join(process.cwd(), "test/unit"),
-      sourcefile: "startup-failure.test.ts",
-      loader: "ts",
-    },
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    packages: "external",
-    logLevel: "error",
-  });
-  const require = createRequire(import.meta.url);
+  const translate = (path: string) => path.replaceAll("\\", "/");
   for (const model of [paths.posix, paths.win32]) {
-    const registered: { name: string; run: () => void }[] = [];
-    const created: string[] = [];
-    const translate = (path: string) => path.replaceAll("\\", "/");
-    const modeledFS = {
-      ...filesystem,
-      mkdirSync: (path: string, options: filesystem.MakeDirectoryOptions) =>
-        mkdirSync(translate(path), options),
-      readFileSync: (path: string, options: BufferEncoding) =>
-        readFileSync(translate(path), options),
-      writeFileSync: (path: string, content: string) =>
-        writeFileSync(translate(path), content),
-      rmSync: (path: string, options: filesystem.RmOptions) =>
-        rmSync(translate(path), options),
-      mkdtempSync: (prefix: string) => {
-        const actual = mkdtempSync(translate(prefix));
-        created.push(actual);
-        return model.normalize(translate(actual));
-      },
-    };
-    const module = { exports: {} };
-    runInNewContext(bundled.outputFiles[0].text, {
-      require: (name: string) => {
-        if (name === "node:path") return { ...paths, join: model.join };
-        if (name === "node:fs") return modeledFS;
-        if (name === "node:os") return { tmpdir: () => translate(tmpdir()) };
-        if (name === "node:test")
-          return {
-            test: (name: string, run: () => void) =>
-              registered.push({ name, run }),
-          };
-        return require(name);
-      },
-      module,
-      exports: module.exports,
-      process,
-      Buffer,
-      console,
-      setTimeout,
-      clearTimeout,
+    runStartupIdentityAssertions(model, {
+      join: model.join,
+      readFileSync: ((path: string, options?: BufferEncoding) =>
+        options
+          ? readFileSync(translate(path), options)
+          : readFileSync(translate(path))) as typeof readFileSync,
     });
-    const identityTest = registered.find(
-      ({ name }) =>
-        name ===
-        "startup failure reports actual public identities without contents or private state",
-    );
-    assert.ok(identityTest);
-    try {
-      identityTest.run();
-    } finally {
-      const survivors = created.filter((path) => filesystem.existsSync(path));
-      for (const path of survivors)
-        rmSync(path, { recursive: true, force: true });
-      assert.deepEqual(
-        survivors,
-        [],
-        "identity test must clean its own fixtures",
-      );
-    }
   }
 });
 
 test("real startup call site collects only on rejection and preserves that failure", async () => {
-  const bundled = await build({
-    entryPoints: ["test/host/active-project.ts"],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    plugins: [
-      {
-        name: "startup-public-api",
-        setup(builder) {
-          builder.onResolve(
-            { filter: /^vscode$|editor\.ts$|startup-failure\.ts$/ },
-            ({ path }) => ({ path, namespace: "startup-test" }),
-          );
-          builder.onLoad(
-            { filter: /.*/, namespace: "startup-test" },
-            ({ path }) => ({
-              contents:
-                path === "vscode"
-                  ? "module.exports = globalThis.api"
-                  : path.endsWith("editor.ts")
-                    ? "exports.tabDocumentUris = () => []; exports.EditorIntegration = class {};"
-                    : "exports.startupFailureReport = () => { globalThis.captures++; return {}; }; exports.reportStartupFailure = globalThis.reportStartupFailure;",
-              loader: "js",
-            }),
-          );
-        },
-      },
-    ],
-  });
   const original = new Error("original public query rejection");
   const afterStartup = new Error("stop after successful startup");
   const aggregateCause = (failure: unknown, message: string): unknown => {
@@ -414,6 +347,7 @@ test("real startup call site collects only on rejection and preserves that failu
   ]) {
     const owner = mkdtempSync(join(tmpdir(), "saltbox-startup-owner-"));
     let reportedError: unknown;
+    let captures = 0;
     let clockReads = 0;
     let controlCleanupCount = 0;
     try {
@@ -442,62 +376,56 @@ test("real startup call site collects only on rejection and preserves that failu
         ),
       );
       let diagnosticQueryCount = 0;
-      const context = {
-        captures: 0,
-        reportStartupFailure: (error: unknown, capture: () => unknown) => {
-          reportedError = error;
-          return reportStartupFailure(error, capture, () => {});
-        },
-        api: {
-          workspace: {
-            workspaceFolders: roots,
-            textDocuments: [],
-            getConfiguration: () => ({
-              inspect: () => {
-                throw afterStartup;
-              },
-            }),
-          },
-          Uri: {
-            file: fileUri,
-            joinPath: (base: ReturnType<typeof fileUri>, ...parts: string[]) =>
-              fileUri(join(base.fsPath, ...parts)),
-          },
-          window: {},
-          extensions: { getExtension: () => ({ activate: async () => {} }) },
-          languages: {
-            createDiagnosticCollection: () => ({
-              dispose() {
-                controlCleanupCount++;
-              },
-            }),
-            getDiagnostics: (uri?: ReturnType<typeof fileUri>) => {
-              if (!uri) return [];
-              assert.equal(uri.scheme, "file");
-              assert.ok(nativeSources.includes(uri.fsPath));
-              assert.equal(uri.toString(), pathToFileURL(uri.fsPath).href);
-              diagnosticQueryCount++;
-              if (outcome === "predicate rejection") throw original;
-              return outcome === "success" ? [{ source: "saltbox-lint" }] : [];
+      const api = {
+        workspace: {
+          workspaceFolders: roots,
+          textDocuments: [],
+          getConfiguration: () => ({
+            inspect: () => {
+              throw afterStartup;
             },
+          }),
+        },
+        Uri: {
+          file: fileUri,
+          joinPath: (base: ReturnType<typeof fileUri>, ...parts: string[]) =>
+            fileUri(join(base.fsPath, ...parts)),
+        },
+        window: {},
+        extensions: { getExtension: () => ({ activate: async () => {} }) },
+        languages: {
+          createDiagnosticCollection: () => ({
+            dispose() {
+              controlCleanupCount++;
+            },
+          }),
+          getDiagnostics: (uri?: ReturnType<typeof fileUri>) => {
+            if (!uri) return [];
+            assert.equal(uri.scheme, "file");
+            assert.ok(nativeSources.includes(uri.fsPath));
+            assert.equal(uri.toString(), pathToFileURL(uri.fsPath).href);
+            diagnosticQueryCount++;
+            if (outcome === "predicate rejection") throw original;
+            return outcome === "success" ? [{ source: "saltbox-lint" }] : [];
           },
         },
-        module: { exports: {} as { runActiveProject: () => Promise<void> } },
-        exports: {},
-        require: createRequire(import.meta.url),
-        process: { env: { SALTBOX_TEST_WORKSPACE_PATH: owner } },
-        console: { log() {}, error() {} },
-        __filename: "actual-test-controller",
-        Date: { now: () => (clockReads++ === 0 ? 0 : 10001) },
-        setTimeout,
-        clearTimeout,
-        AbortController,
-        Buffer,
-      };
-      context.exports = context.module.exports;
-      runInNewContext(bundled.outputFiles[0].text, context);
+      } as unknown as VscodeApi;
       await assert.rejects(
-        context.module.exports.runActiveProject(),
+        runActiveProject(undefined, {
+          vscode: api,
+          env: { SALTBOX_TEST_WORKSPACE_PATH: owner },
+          now: () => (clockReads++ === 0 ? 0 : 10001),
+          controllerPath: "actual-test-controller",
+          tabUris: () => [],
+          reportFailure: (error: unknown, capture: () => unknown) => {
+            reportedError = error;
+            return reportStartupFailure(error, capture, () => {});
+          },
+          captureFailure: (() => {
+            captures++;
+            return {};
+          }) as unknown as typeof startupFailureReport,
+        }),
         (failure) => {
           const body = aggregateCause(
             failure,
@@ -547,7 +475,7 @@ test("real startup call site collects only on rejection and preserves that failu
           return true;
         },
       );
-      assert.equal(context.captures, outcome === "success" ? 0 : 1);
+      assert.equal(captures, outcome === "success" ? 0 : 1);
       assert.ok(diagnosticQueryCount > 0);
       assert.equal(controlCleanupCount, 1);
       assert.deepEqual(readdirSync(owner).sort(), ["one", "two"]);

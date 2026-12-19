@@ -13,15 +13,9 @@ import { diagnosticTransition } from "../support/diagnostic-transition.ts";
 import { ownJoinedResource } from "../support/host-resources.ts";
 import { CodeActionEvidence } from "../support/code-action-evidence.ts";
 import { initialCodeActions } from "./initial-code-actions.ts";
-async function waitFor(
-  predicate: () => boolean,
-  message: string,
-): Promise<void> {
-  const end = Date.now() + 15000;
-  while (!predicate() && Date.now() < end)
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.ok(predicate(), message);
-}
+import { waitForCondition } from "../support/wait-for.ts";
+const waitFor = (predicate: () => boolean, message: string) =>
+  waitForCondition(predicate, message, { timeoutMs: 15000, intervalMs: 50 });
 async function replace(document: vscode.TextDocument, text: string) {
   const edit = new vscode.WorkspaceEdit();
   edit.replace(

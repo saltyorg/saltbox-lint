@@ -15,9 +15,14 @@ function observe<T>(read: () => T) {
   }
 }
 
-function fileIdentity(path: string) {
+export interface StartupFailureAdapters {
+  join: typeof join;
+  readFileSync: typeof readFileSync;
+}
+
+function fileIdentity(path: string, read: typeof readFileSync = readFileSync) {
   try {
-    const bytes = readFileSync(path);
+    const bytes = read(path);
     return {
       path,
       available: true,
@@ -76,7 +81,10 @@ export function startupFailureReport(
   tabUris: (tab: vscode.Tab) => readonly vscode.Uri[],
   controllerPath: string,
   fixturePath?: string,
+  adapters: Partial<StartupFailureAdapters> = {},
 ) {
+  const joinPath = adapters.join ?? join;
+  const read = adapters.readFileSync ?? readFileSync;
   const product = observe(() => {
     const extension = api.extensions.getExtension("saltyorg.saltbox-lint");
     if (!extension) throw new Error("installed product unavailable");
@@ -89,14 +97,15 @@ export function startupFailureReport(
       isActive: extension.isActive,
       runtime:
         typeof main === "string"
-          ? fileIdentity(join(extension.extensionPath, main))
+          ? fileIdentity(joinPath(extension.extensionPath, main), read)
           : { available: false, reason: "product main unavailable" },
       cli: fileIdentity(
-        join(
+        joinPath(
           extension.extensionPath,
           "bin",
           "saltbox-lint" + (process.platform === "win32" ? ".exe" : ""),
         ),
+        read,
       ),
     };
   });
@@ -172,18 +181,20 @@ export function startupFailureReport(
               "roles/late/defaults/main.yml",
             ]
           : []),
-      ].map((relative) => fileIdentity(join(root.uri.fsPath, relative))),
+      ].map((relative) =>
+        fileIdentity(joinPath(root.uri.fsPath, relative), read),
+      ),
     })),
     sdk: observe(() => {
-      const path = join(api.env.appRoot, "product.json");
+      const path = joinPath(api.env.appRoot, "product.json");
       return {
         version: api.version,
         appRoot: api.env.appRoot,
         appName: api.env.appName,
-        productFile: fileIdentity(path),
+        productFile: fileIdentity(path, read),
         product: observe(() => {
           const product: Record<string, unknown> = JSON.parse(
-            readFileSync(path, "utf8"),
+            read(path, "utf8"),
           );
           return {
             commit: product.commit ?? null,
@@ -203,9 +214,9 @@ export function startupFailureReport(
       execPath: process.execPath,
     },
     product,
-    controller: fileIdentity(controllerPath),
+    controller: fileIdentity(controllerPath, read),
     fixtureExecutable: fixturePath
-      ? fileIdentity(fixturePath)
+      ? fileIdentity(fixturePath, read)
       : { available: false, reason: "no component fixture executable" },
   };
 }

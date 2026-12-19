@@ -3,20 +3,11 @@ import { test, type TestContext } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
 import type * as vscode from "vscode";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import { changeWorkspace } from "../host/nested-workspace.ts";
 import { fixtureUri } from "../support/navigation-fixture.ts";
 
-const bundle = await build({
-  entryPoints: ["test/host/nested-workspace.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function fixture(t: TestContext) {
@@ -63,28 +54,16 @@ async function fixture(t: TestContext) {
       return update();
     },
   };
-  const module = {
-    exports: {} as Pick<
-      typeof import("../host/nested-workspace.ts"),
-      "changeWorkspace"
-    >,
-  };
-  const require = createRequire(import.meta.url);
-  runInNewContext(bundle.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    process,
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    require: (name: string) =>
-      name === "vscode" ? { workspace } : require(name),
-  });
+  const api = { workspace } as unknown as VscodeApi;
   return {
     target: folder.uri,
     listeners,
-    change: module.exports.changeWorkspace,
+    change: (
+      index: number,
+      remove: number,
+      uri: vscode.Uri | undefined,
+      signal: AbortSignal,
+    ) => changeWorkspace(index, remove, uri, signal, api),
     setUpdate(value: () => boolean) {
       update = value;
     },

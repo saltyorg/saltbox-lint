@@ -1,45 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import type { assertReferenceCanonicalOwner } from "../host/navigation.ts";
-
-const bundled = await build({
-  entryPoints: ["test/host/navigation.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
-
-function fixtureAssertion(resolver: typeof realpathSync) {
-  const module = {
-    exports: {} as {
-      assertReferenceCanonicalOwner: typeof assertReferenceCanonicalOwner;
-    },
-  };
-  const require = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string): unknown =>
-      name === "vscode"
-        ? {}
-        : name === "node:fs"
-          ? {
-              ...(require(name) as typeof import("node:fs")),
-              realpathSync: resolver,
-            }
-          : (require(name) as unknown),
-  });
-  return module.exports.assertReferenceCanonicalOwner;
-}
+import { assertReferenceCanonicalOwner } from "../support/navigation-reference.ts";
 
 test("installed reference owner assertion shares native canonical spelling and rejects another owner", () => {
   const alias = "d:\\workspace\\roles\\readonly\\templates\\reverse.yaml";
@@ -62,11 +27,15 @@ test("installed reference owner assertion shares native canonical spelling and r
     return canonical;
   };
   const resolver = Object.assign(javascript, { native });
-  const check = fixtureAssertion(resolver as typeof realpathSync);
-  check(alias, expected);
+  assertReferenceCanonicalOwner(alias, expected, resolver);
   assert.deepEqual(calls, [alias, expected]);
   owner = other;
-  assert.throws(() => check(alias, expected), { code: "ERR_ASSERTION" });
+  assert.throws(
+    () => assertReferenceCanonicalOwner(alias, expected, resolver),
+    {
+      code: "ERR_ASSERTION",
+    },
+  );
   assert.deepEqual(calls, [alias, expected, alias, expected]);
 });
 
@@ -86,11 +55,15 @@ test("installed reference owner assertion checks real aliases and refuses same-b
       process.platform === "win32" ? "junction" : "dir",
     );
     const alias = join(aliases, "reverse.yml");
-    const check = fixtureAssertion(realpathSync);
     assert.deepEqual(readFileSync(alias), readFileSync(expected));
-    check(alias, expected);
+    assertReferenceCanonicalOwner(alias, expected, realpathSync);
     assert.deepEqual(readFileSync(alias), readFileSync(other));
-    assert.throws(() => check(alias, other), { code: "ERR_ASSERTION" });
+    assert.throws(
+      () => assertReferenceCanonicalOwner(alias, other, realpathSync),
+      {
+        code: "ERR_ASSERTION",
+      },
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

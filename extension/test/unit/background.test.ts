@@ -8,129 +8,171 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanupDependencies } from "../support/dependency-cleanup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
+import { MarkedRoots } from "../../src/roots.ts";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import { cleanupDependencies } from "../support/dependency-cleanup.ts";
+import { createVscodeHostDouble, mockUri } from "../support/vscode-double.ts";
 
-async function owner(entry: string, io: Record<string, unknown>) {
-  const bundled = await build({
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    plugins: [
-      {
-        name: "background-io",
-        setup(builder) {
-          builder.onResolve({ filter: /^vscode$/ }, ({ path }) => ({
-            path,
-            namespace: "background-io",
-          }));
-          builder.onLoad(
-            { filter: /.*/, namespace: "background-io" },
-            ({ path }) => ({
-              contents: `module.exports = globalThis.io[${JSON.stringify(path)}]`,
-              loader: "js",
-            }),
-          );
-        },
-      },
-    ],
+test("opening a document owns background rejection without delaying admission", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "saltbox-bg-open-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = await realpath(directory);
+  await writeFile(join(root, ".saltbox-lint"), "");
+  const docPath = join(root, "main.yml");
+  await writeFile(docPath, "a: 1\n");
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
+  const document = {
+    uri: mockUri(docPath),
+    languageId: "yaml",
+    version: 1,
+    isClosed: false,
+    isDirty: false,
+    getText: () => "a: 1\n",
+  } as unknown as vscode.TextDocument;
+  const host = createVscodeHostDouble({
+    folders: [folder],
+    documents: [document],
   });
-  const module = { exports: {} };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    process,
-    console,
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    io,
-  });
-  return module.exports as {
-    EditorIntegration: {
-      prototype: {
-        open: (document: unknown) => void;
-        checkBackground: (document: unknown) => void;
-      };
-    };
-    MarkedRoots: typeof import("../../src/roots.ts").MarkedRoots;
-  };
-}
+  t.after(() => host.dispose());
 
-test("opening a document owns background rejection without delaying admission", async () => {
-  const { EditorIntegration } = await owner("src/editor.ts", { vscode: {} });
-  let reject!: (error: Error) => void;
-  const held = new Promise<void>((_resolve, fail) => {
-    reject = fail;
-  });
-  // Observe the same operation independently so the original source can be
-  // tested red without letting an intentionally missing handler escape Node.
-  const settled = held.catch(() => {});
-  const failures: { error: unknown; manual: boolean }[] = [];
-  let admitted = 0;
-  const integration = Object.assign(
-    Object.create(EditorIntegration.prototype),
-    {
-      closedTabs: new Set(["file:///document"]),
-      eligibilityChanged: { fire() {} },
-      check: () => {
-        admitted++;
-        return held;
-      },
-      error: (error: unknown, manual: boolean) =>
-        failures.push({ error, manual }),
-    },
-  );
-  const document = { uri: { toString: () => "file:///document" } };
-  assert.equal(integration.open(document), undefined);
-  assert.equal(admitted, 1);
-  assert.equal(integration.closedTabs.size, 0);
-  assert.deepEqual(failures, []);
   const original = new Error("readiness rejected");
-  reject(original);
-  await settled;
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(failures, [{ error: original, manual: false }]);
-});
-
-test("startup background check preserves check-only admission and reports rejection", async () => {
-  const { EditorIntegration } = await owner("src/editor.ts", { vscode: {} });
-  const original = new Error("initial check rejected");
-  const checked: unknown[] = [];
-  const reported: unknown[] = [];
-  const integration = Object.assign(
-    Object.create(EditorIntegration.prototype),
-    {
-      // No tab cache or eligibility emitter exists here. Startup checks must
-      // preserve the original check-only entry rather than opening a tab.
-      check: (document: unknown) => {
-        checked.push(document);
-        return Promise.reject(original);
-      },
-      error: (error: unknown, manual: boolean) => {
-        assert.equal(manual, false);
-        reported.push(error);
-      },
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let watcherCount = 0;
+  host.raw.workspace.createFileSystemWatcher = () => {
+    if (++watcherCount === 2) throw original;
+    return {
+      dispose() {},
+      onDidCreate: () => ({ dispose() {} }),
+      onDidChange: () => ({ dispose() {} }),
+      onDidDelete: () => ({ dispose() {} }),
+    };
+  };
+  const editor = new EditorIntegration("fixture-cli", {
+    vscode: host.api,
+    roots: {
+      lstat: ((...args: Parameters<typeof lstat>) => {
+        entered.resolve();
+        return gate.promise.then(() => lstat(...args));
+      }) as typeof lstat,
     },
-  );
-  const document = { identity: "already-open-at-activation" };
-  assert.equal(integration.checkBackground(document), undefined);
-  assert.deepEqual(checked, [document]);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(reported, [original]);
+  });
+  let eligibilityEvents = 0;
+  const sub = editor.onDidChangeEligibility(() => {
+    eligibilityEvents++;
+  });
+  try {
+    await entered.promise;
+    // Close first so open() must clear closedTabs and emit eligibility.
+    editor.close(document);
+    const beforeOpen = eligibilityEvents;
+    assert.equal(editor.open(document), undefined);
+    assert.equal(
+      eligibilityEvents,
+      beforeOpen + 1,
+      "opening a document emits eligibility synchronously without waiting for readiness",
+    );
+    assert.equal(host.outputLines.length, 0);
+    gate.resolve();
+    await editor.join().catch(() => undefined);
+    assert.ok(
+      host.outputLines.includes(original.message),
+      "background rejection from open() is reported to output rather than escaping",
+    );
+  } finally {
+    sub.dispose();
+    gate.resolve();
+    editor.dispose();
+    await editor.join().catch(() => undefined);
+  }
 });
 
-test("event probe reports failure while readiness retains the original rejection", async (test) => {
+test("startup background check preserves check-only admission and reports rejection", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "saltbox-bg-startup-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = await realpath(directory);
+  await writeFile(join(root, ".saltbox-lint"), "");
+  const docPath = join(root, "main.yml");
+  await writeFile(docPath, "a: 1\n");
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
+  const document = {
+    uri: mockUri(docPath),
+    languageId: "yaml",
+    version: 1,
+    isClosed: false,
+    isDirty: false,
+    getText: () => "a: 1\n",
+  } as unknown as vscode.TextDocument;
+  const host = createVscodeHostDouble({
+    folders: [folder],
+    documents: [document],
+  });
+  t.after(() => host.dispose());
+
+  const original = new Error("initial check rejected");
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let watcherCount = 0;
+  host.raw.workspace.createFileSystemWatcher = () => {
+    if (++watcherCount === 2) throw original;
+    return {
+      dispose() {},
+      onDidCreate: () => ({ dispose() {} }),
+      onDidChange: () => ({ dispose() {} }),
+      onDidDelete: () => ({ dispose() {} }),
+    };
+  };
+  const editor = new EditorIntegration("fixture-cli", {
+    vscode: host.api,
+    roots: {
+      lstat: ((...args: Parameters<typeof lstat>) => {
+        entered.resolve();
+        return gate.promise.then(() => lstat(...args));
+      }) as typeof lstat,
+    },
+  });
+  let eligibilityEvents = 0;
+  const sub = editor.onDidChangeEligibility(() => {
+    eligibilityEvents++;
+  });
+  try {
+    await entered.promise;
+    const beforeCheck = eligibilityEvents;
+    assert.equal(editor.checkBackground(document), undefined);
+    assert.equal(
+      eligibilityEvents,
+      beforeCheck,
+      "startup checkBackground preserves check-only entry without firing tab-open eligibility",
+    );
+    gate.resolve();
+    await editor.join().catch(() => undefined);
+    assert.ok(
+      host.outputLines.includes(original.message),
+      "startup background check reports rejection through editor error handling",
+    );
+  } finally {
+    sub.dispose();
+    gate.resolve();
+    editor.dispose();
+    await editor.join().catch(() => undefined);
+  }
+});
+
+test("event probe reports failure while readiness retains the original rejection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "saltbox-root-readiness-"));
-  test.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const root = await realpath(directory);
   await writeFile(join(root, ".saltbox-lint"), "");
   const original = new Error("canonical watcher registration failed");
@@ -142,33 +184,32 @@ test("event probe reports failure while readiness retains the original rejection
     onDidDelete: () => disposable,
   };
   let registrations = 0;
-  const io = {
-    vscode: {
-      EventEmitter: class {
-        event = () => disposable;
-        fire() {}
-        dispose() {}
-      },
-      RelativePattern: class {},
-      Disposable: { from: () => disposable },
-      Uri: { file: (path: string) => ({ fsPath: path }) },
-      workspace: {
-        workspaceFolders: [
-          {
-            uri: { scheme: "file", fsPath: root, toString: () => "root" },
-          },
-        ],
-        getConfiguration: () => ({ get: () => "" }),
-        createFileSystemWatcher: () => {
-          if (++registrations > 1) throw original;
-          return watcher;
+  const api = {
+    EventEmitter: class {
+      event = () => disposable;
+      fire() {}
+      dispose() {}
+    },
+    RelativePattern: class {},
+    Disposable: { from: () => disposable },
+    Uri: { file: (path: string) => ({ fsPath: path }) },
+    workspace: {
+      workspaceFolders: [
+        {
+          uri: { scheme: "file", fsPath: root, toString: () => "root" },
         },
+      ],
+      getConfiguration: () => ({ get: () => "" }),
+      createFileSystemWatcher: () => {
+        if (++registrations > 1) throw original;
+        return watcher;
       },
     },
-  };
-  const { MarkedRoots } = await owner("src/roots.ts", io);
+  } as unknown as VscodeApi;
   const reported: unknown[] = [];
-  const roots = new MarkedRoots((error) => reported.push(error));
+  const roots = new MarkedRoots((error) => reported.push(error), {
+    vscode: api,
+  });
   try {
     roots.configure();
     await assert.rejects(roots.ready(), (error) => error === original);
@@ -177,13 +218,14 @@ test("event probe reports failure while readiness retains the original rejection
     await assert.rejects(roots.ready(), (error) => error === original);
   } finally {
     roots.dispose();
+    await roots.join().catch(() => undefined);
   }
 });
 
 for (const replaceOwner of [false, true]) {
-  test(`root readiness joins a replacement ${replaceOwner ? "owner" : "probe"} when older work is pending`, async (test) => {
+  test(`root readiness joins a replacement ${replaceOwner ? "owner" : "probe"} when older work is pending`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "saltbox-root-overlap-"));
-    test.after(() => rm(directory, { recursive: true, force: true }));
+    t.after(() => rm(directory, { recursive: true, force: true }));
     const root = await realpath(directory);
     await writeFile(join(root, ".saltbox-lint"), "");
     const replacement = join(root, "replacement");
@@ -203,38 +245,37 @@ for (const replaceOwner of [false, true]) {
     let watched = false;
     let held = false;
     let reads = 0;
-    const { MarkedRoots } = await owner("src/roots.ts", {
-      vscode: {
-        EventEmitter: class {
-          event = () => disposable;
-          fire() {}
-          dispose() {}
-        },
-        RelativePattern: class {},
-        Disposable: { from: () => disposable },
-        Uri: { file: (path: string) => ({ fsPath: path }) },
-        workspace: {
-          workspaceFolders: [
-            { uri: { scheme: "file", fsPath: root, toString: () => "root" } },
-          ],
-          getConfiguration: () => ({ get: () => configuredRoot }),
-          createFileSystemWatcher: () => {
-            const marker = !watched;
-            watched = true;
-            return {
-              ...disposable,
-              onDidCreate: () => disposable,
-              onDidChange: () => disposable,
-              onDidDelete: (listener: () => void) => {
-                if (marker) changed = listener;
-                return disposable;
-              },
-            };
-          },
+    const api = {
+      EventEmitter: class {
+        event = () => disposable;
+        fire() {}
+        dispose() {}
+      },
+      RelativePattern: class {},
+      Disposable: { from: () => disposable },
+      Uri: { file: (path: string) => ({ fsPath: path }) },
+      workspace: {
+        workspaceFolders: [
+          { uri: { scheme: "file", fsPath: root, toString: () => "root" } },
+        ],
+        getConfiguration: () => ({ get: () => configuredRoot }),
+        createFileSystemWatcher: () => {
+          const marker = !watched;
+          watched = true;
+          return {
+            ...disposable,
+            onDidCreate: () => disposable,
+            onDidChange: () => disposable,
+            onDidDelete: (listener: () => void) => {
+              if (marker) changed = listener;
+              return disposable;
+            },
+          };
         },
       },
-    });
+    } as unknown as VscodeApi;
     const roots = new MarkedRoots(undefined, {
+      vscode: api,
       lstat: (async (...args: Parameters<typeof lstat>) => {
         const stat = await lstat(...args);
         if (held) {
@@ -386,9 +427,9 @@ test("admission cleanup cancels its owner and joins the complete check before re
   assert.equal(aliasRefreshDisposed, true);
 });
 
-test("disposing before root readiness joins its original probe and seals later configuration", async (test) => {
+test("disposing before root readiness joins its original probe and seals later configuration", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "saltbox-root-cancellation-"));
-  test.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const root = await realpath(directory);
   await writeFile(join(root, ".saltbox-lint"), "");
   const entered = Promise.withResolvers<void>(),
@@ -402,36 +443,34 @@ test("disposing before root readiness joins its original probe and seals later c
     onDidChange: () => disposable,
     onDidDelete: () => disposable,
   };
-  const { MarkedRoots } = await owner("src/roots.ts", {
-    vscode: {
-      EventEmitter: class {
-        event = () => disposable;
-        fire() {}
-        dispose() {}
-      },
-      RelativePattern: class {},
-      Disposable: { from: () => disposable },
-      Uri: { file: (path: string) => ({ fsPath: path }) },
-      workspace: {
-        workspaceFolders: [
-          { uri: { scheme: "file", fsPath: root, toString: () => "root" } },
-        ],
-        getConfiguration: () => ({ get: () => "" }),
-        createFileSystemWatcher: () => {
-          watchers++;
-          return watcher;
-        },
+  const api = {
+    EventEmitter: class {
+      event = () => disposable;
+      fire() {}
+      dispose() {}
+    },
+    RelativePattern: class {},
+    Disposable: { from: () => disposable },
+    Uri: { file: (path: string) => ({ fsPath: path }) },
+    workspace: {
+      workspaceFolders: [
+        { uri: { scheme: "file", fsPath: root, toString: () => "root" } },
+      ],
+      getConfiguration: () => ({ get: () => "" }),
+      createFileSystemWatcher: () => {
+        watchers++;
+        return watcher;
       },
     },
-  });
-  const native = await import("node:fs/promises");
+  } as unknown as VscodeApi;
   const roots = new MarkedRoots(() => {}, {
-    lstat: (async (...args: Parameters<typeof native.lstat>) => {
+    vscode: api,
+    lstat: (async (...args: Parameters<typeof lstat>) => {
       probes++;
       entered.resolve();
       await release.promise;
-      return Reflect.apply(native.lstat, undefined, args);
-    }) as typeof native.lstat,
+      return lstat(...args);
+    }) as typeof lstat,
   });
   roots.configure();
   await entered.promise;

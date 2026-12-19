@@ -1,24 +1,13 @@
 import assert from "node:assert/strict";
-import { build } from "esbuild";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
-import type { renderDiagnostics } from "../../src/diagnostics.ts";
+import { renderDiagnostics } from "../../src/diagnostics.ts";
 import { canonicalRoot } from "../../src/identity.ts";
 import { SnapshotIndex, type Finding } from "../../src/protocol.ts";
-
-const bundled = await build({
-  entryPoints: ["src/diagnostics.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 
 const fileURI = (fsPath: string) => ({
   scheme: "file",
@@ -70,20 +59,12 @@ function renderer() {
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
     Uri: { file: fileURI },
     workspace: { textDocuments: documents },
+  } as unknown as VscodeApi;
+  return {
+    render: (findings: Finding[], index: SnapshotIndex, root: string) =>
+      renderDiagnostics(findings, index, root, new Set(), { vscode: adapter }),
+    documents,
   };
-  const module: {
-    exports: Partial<{ renderDiagnostics: typeof renderDiagnostics }>;
-  } = { exports: {} };
-  const require = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    Buffer,
-    require: (name: string): unknown =>
-      name === "vscode" ? adapter : require(name),
-  });
-  assert.ok(module.exports.renderDiagnostics);
-  return { render: module.exports.renderDiagnostics, documents };
 }
 
 const finding: Finding = {

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import {
   mkdtemp,
   realpath,
@@ -15,33 +13,18 @@ import {
 import { unlinkSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import { Dependencies } from "../../src/dependencies.ts";
-import { hash, type AnalysisRecord } from "../../src/protocol.ts";
-import { observeAnalysis } from "../../src/observations.ts";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
+import { hash } from "../../src/protocol.ts";
+import { createVscodeHostDouble, mockUri } from "../support/vscode-double.ts";
 
-const bundled = await build({
-  entryPoints: ["src/editor.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "alias-event-api",
-      setup(builder) {
-        builder.onResolve({ filter: /^vscode$/ }, () => ({
-          path: "vscode",
-          namespace: "alias-event-api",
-        }));
-        builder.onLoad({ filter: /.*/, namespace: "alias-event-api" }, () => ({
-          contents: "module.exports = globalThis.aliasAPI",
-          loader: "js",
-        }));
-      },
-    },
-  ],
-});
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 for (const mode of [
   "unchanged",
@@ -67,57 +50,43 @@ for (const mode of [
       "escaped-" + root.split(/[\\/]/).at(-1) + ".yml",
     );
     const text = "[]\n";
-    const uri = (filename: string) => ({
-      scheme: "file",
-      fsPath: filename,
-      path: filename,
-      toString: () => "file://" + filename,
+    let editor: EditorIntegration | undefined;
+    const folder = {
+      uri: mockUri(root),
+      name: "root",
+      index: 0,
+    } as vscode.WorkspaceFolder;
+    const aliasDoc = {
+      uri: mockUri(alias),
+      languageId: "yaml",
+      version: 1,
+      isClosed: false,
+      isDirty: false,
+      getText: () => text,
+    } as unknown as vscode.TextDocument;
+    const host = createVscodeHostDouble({
+      folders: [folder],
+      documents: [aliasDoc],
     });
-    const folder = { uri: uri(root) };
+    const holdCheck = deferred<void>();
+    const checkEntered = deferred<void>();
+    const holdQuery = deferred<void>();
+    const queryEntered = deferred<void>();
     try {
+      await writeFile(join(root, ".saltbox-lint"), "");
       await mkdir(join(root, "roles/example/tasks"), { recursive: true });
       await writeFile(filename, text);
       await writeFile(alternate, "- debug: {}\n");
       await symlink(filename, alias, "file");
-      const record: AnalysisRecord = {
-        schema_version: 1,
-        root,
-        generation: hash("generation"),
-        complete: true,
-        sources: [
-          {
-            path: source,
-            source_sha256: hash(text),
-            files: [{ path: source, state: "read", sha256: hash(text) }],
-            identity: [],
-            discovery: [],
-            directories: [],
-          },
-        ],
-      };
-      const graph = new Dependencies();
-      const observed = await observeAnalysis(record);
-      assert.equal(observed.changed.size, 0);
-      assert.equal(
-        graph.accept(
-          folder.uri.toString(),
-          record,
-          graph.begin(),
-          true,
-          [],
-          observed.fingerprints,
-        ),
-        true,
-      );
-      const before = graph.revision(folder.uri.toString(), source);
-      const canceled: string[] = [];
-      let queryRevocations = 0;
+
       let retargeted = false;
-      // The instance's context reader retargets the alias after reading the
-      // canonical bytes, before the fingerprint's final identity checks.
+      let checkCalls = 0;
+      let lintAborted = false;
+      let queryAborted = false;
+      const scheduledTimers: (() => void)[] = [];
       const contextFiles = {
-        readFile: async (filename: string) => {
-          const bytes = await readFile(filename);
+        readFile: async (target: string) => {
+          const bytes = await readFile(target);
           if (mode === "retargeted during read" && !retargeted) {
             retargeted = true;
             unlinkSync(alias);
@@ -126,56 +95,84 @@ for (const mode of [
           return bytes;
         },
       };
-      const module = {
-        exports: {} as {
-          EditorIntegration: {
-            prototype: {
-              removeFile: (uri: unknown) => void;
-              settleContext: () => Promise<void>;
-            };
-          };
-        },
-      };
-      runInNewContext(bundled.outputFiles[0].text, {
-        module,
-        exports: module.exports,
-        require: createRequire(import.meta.url),
-        process,
-        console,
-        Buffer,
-        AbortController,
-        setTimeout,
-        clearTimeout,
-        aliasAPI: {
-          Uri: {
-            file: uri,
-            parse: (value: string) => uri(value.slice("file://".length)),
-          },
-          workspace: { getWorkspaceFolder: () => folder, textDocuments: [] },
+      const checkWire = JSON.stringify({
+        schema_version: 2,
+        diagnostics: [],
+        fixes: [],
+        analysis: {
+          schema_version: 1,
+          root,
+          generation: hash("generation"),
+          complete: true,
+          sources: [
+            {
+              path: source,
+              source_sha256: hash(text),
+              files: [{ path: source, state: "read", sha256: hash(text) }],
+              identity: [],
+              discovery: [],
+              directories: [],
+            },
+          ],
         },
       });
-      const editor = Object.assign(
-        Object.create(module.exports.EditorIntegration.prototype),
+      editor = new EditorIntegration("fixture-cli", {
+        vscode: host.api,
+        contextFiles,
+        schedule: (fn) => {
+          scheduledTimers.push(fn);
+          return () => {};
+        },
+        runProcess: async (request, signal) => {
+          if (request.args[0] === "--version") return "0.0.0-test";
+          if (request.args[0] === "rules")
+            return JSON.stringify({ schema_version: 1, rules: [] });
+          if (request.args[0] === "query") {
+            queryEntered.resolve();
+            signal?.addEventListener(
+              "abort",
+              () => {
+                queryAborted = true;
+                holdQuery.resolve();
+              },
+              { once: true },
+            );
+            await holdQuery.promise;
+            throw new Error("Canceled");
+          }
+          checkCalls++;
+          if (checkCalls === 1) return checkWire;
+          checkEntered.resolve();
+          signal?.addEventListener(
+            "abort",
+            () => {
+              lintAborted = true;
+              holdCheck.resolve();
+            },
+            { once: true },
+          );
+          await holdCheck.promise;
+          return checkWire;
+        },
+      });
+      await editor.ready();
+      // Establish real source ownership and canonical dependency observations.
+      await editor.check(aliasDoc, true);
+      assert.equal(editor.status(aliasDoc).state, "current");
+
+      // Admit one pending lint check and one pending navigation query so the
+      // context event's exact cancellation and query revocation are observable.
+      const pendingCheck = editor.check(aliasDoc, true);
+      const pendingQuery = editor.navigation.definition(
+        aliasDoc,
+        { line: 0, character: 0 } as vscode.Position,
         {
-          roots: { folder: () => folder, get: () => root },
-          disposed: false,
-          sourceOwners: new Map([
-            [uri(alias).toString(), { root, filename, path: source }],
-          ]),
-          dependencies: graph,
-          adapters: { contextFiles },
-          nextRevision: 0,
-          revokeQueries() {
-            queryRevocations++;
-          },
-          updateStatus() {},
-          lint: { cancel: (key: string) => canceled.push(key) },
-          formatting: { cancel() {} },
-          queueFile() {},
-          queueCoverage() {},
-          results: { hasCompleteScan: () => true },
+          isCancellationRequested: false,
+          onCancellationRequested: () => ({ dispose() {} }),
         },
       );
+      await Promise.all([checkEntered.promise, queryEntered.promise]);
+
       if (mode === "retargeted") {
         unlinkSync(alias);
         symlinkSync(alternate, alias, "file");
@@ -192,27 +189,53 @@ for (const mode of [
       }
       if (mode === "changed canonical bytes")
         await writeFile(filename, "- debug: {}\n");
-      editor.removeFile(uri(mode === "unchanged canonical" ? filename : alias));
+
+      editor.removeFile(
+        mockUri(mode === "unchanged canonical" ? filename : alias),
+      );
       await editor.settleContext();
+
       if (mode === "unchanged" || mode === "unchanged canonical") {
         assert.equal(
-          graph.revision(folder.uri.toString(), source),
-          before,
-          "unchanged alias keeps canonical dependency revision",
-        );
-        assert.deepEqual(
-          canceled,
-          [],
+          lintAborted,
+          false,
           "unchanged alias keeps pending canonical work",
         );
-        assert.equal(queryRevocations, 0);
+        assert.equal(
+          queryAborted,
+          false,
+          "unchanged alias does not revoke active queries",
+        );
+        holdCheck.resolve();
+        await pendingCheck;
+        assert.equal(
+          editor.status(aliasDoc).state,
+          "current",
+          "unchanged alias keeps canonical dependency revision",
+        );
       } else {
-        assert.ok(graph.revision(folder.uri.toString(), source) > before);
-        assert.ok(canceled.includes(uri(alias).toString()));
-        assert.equal(queryRevocations, 1);
+        assert.equal(
+          lintAborted,
+          true,
+          "changed/invalidated alias cancels pending canonical work",
+        );
+        assert.equal(
+          queryAborted,
+          true,
+          "changed/invalidated alias revokes active queries",
+        );
+        holdCheck.resolve();
+        await pendingCheck;
         if (mode === "retargeted during read") assert.equal(retargeted, true);
       }
+      holdQuery.resolve();
+      await Promise.allSettled([pendingCheck, pendingQuery]);
     } finally {
+      holdCheck.resolve();
+      holdQuery.resolve();
+      editor?.dispose();
+      await editor?.join().catch(() => undefined);
+      host.dispose();
       await rm(external, { force: true });
       await rm(root, { recursive: true, force: true });
     }

@@ -1,6 +1,7 @@
 import { hostTemporaryDirectory } from "../support/host-temporary.ts";
 import { diagnosticCode } from "./diagnostic-code.ts";
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { rm, writeFile, symlink, readFile, realpath } from "node:fs/promises";
@@ -18,52 +19,76 @@ import {
   reportStartupFailure,
   startupFailureReport,
 } from "./startup-failure.ts";
+import { waitForCondition } from "../support/wait-for.ts";
+
+export interface ActiveProjectAdapters {
+  vscode: VscodeApi;
+  env: Readonly<NodeJS.ProcessEnv>;
+  now: () => number;
+  controllerPath: string;
+  tabUris: (tab: vscode.Tab) => readonly vscode.Uri[];
+  reportFailure: (error: unknown, capture: () => unknown) => never;
+  captureFailure: typeof startupFailureReport;
+}
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const findings = (uri: vscode.Uri) =>
-  vscode.languages
-    .getDiagnostics(uri)
-    .filter((d) => d.source === "saltbox-lint");
-async function waitFor(predicate: () => boolean, message: string) {
-  const deadline = Date.now() + 10000;
-  while (!predicate() && Date.now() < deadline) await pause(25);
-  assert.ok(predicate(), message);
-}
-async function replace(document: vscode.TextDocument, text: string) {
-  const edit = new vscode.WorkspaceEdit();
-  edit.replace(
-    document.uri,
-    new vscode.Range(
-      document.positionAt(0),
-      document.positionAt(document.getText().length),
-    ),
-    text,
-  );
-  assert.equal(await vscode.workspace.applyEdit(edit), true);
-}
-const show = async (document: vscode.TextDocument) =>
-  vscode.window.showTextDocument(
-    document.isClosed
-      ? await vscode.workspace.openTextDocument(document.uri)
-      : document,
-    { preview: false },
-  );
+
 export async function runActiveProject(
   parentSignal?: AbortSignal,
+  adapters: Partial<ActiveProjectAdapters> = {},
 ): Promise<void> {
+  const api = adapters.vscode ?? runtimeVscode();
+  const env = adapters.env ?? process.env;
+  const now = adapters.now ?? Date.now;
+  const tabUris = adapters.tabUris ?? ((tab) => tabDocumentUris(tab, api));
+  const reportFailure = adapters.reportFailure ?? reportStartupFailure;
+  const captureFailure = adapters.captureFailure ?? startupFailureReport;
+  const findings = (uri: vscode.Uri) =>
+    api.languages
+      .getDiagnostics(uri)
+      .filter((d) => d.source === "saltbox-lint");
+  const waitFor = (predicate: () => boolean, message: string) =>
+    waitForCondition(predicate, message, {
+      timeoutMs: 10000,
+      intervalMs: 25,
+      vscode: api,
+      now,
+    });
+  async function replace(document: vscode.TextDocument, text: string) {
+    const edit = new api.WorkspaceEdit();
+    edit.replace(
+      document.uri,
+      new api.Range(
+        document.positionAt(0),
+        document.positionAt(document.getText().length),
+      ),
+      text,
+    );
+    assert.equal(await api.workspace.applyEdit(edit), true);
+  }
+  const show = async (document: vscode.TextDocument) =>
+    api.window.showTextDocument(
+      document.isClosed
+        ? await api.workspace.openTextDocument(document.uri)
+        : document,
+      { preview: false },
+    );
   return withTestResources(
     { cleanupTimeoutMs: 5000, operationSignal: parentSignal },
     async (resources) => {
-      const roots = vscode.workspace.workspaceFolders!;
-      const config = vscode.workspace.getConfiguration("saltboxLint");
-      const temporary = await hostTemporaryDirectory("saltbox-active-project-");
+      const roots = api.workspace.workspaceFolders!;
+      const config = api.workspace.getConfiguration("saltboxLint");
+      const temporary = await hostTemporaryDirectory(
+        "saltbox-active-project-",
+        env,
+      );
       resources.defer("remove active-project fixtures", () =>
         rm(temporary, { recursive: true, force: true }),
       );
       const log = join(temporary, "process.log");
       const fixtureEnv: NodeJS.ProcessEnv = {};
       const filesystem = { readFile, realpath };
-      const component = process.env.SALTBOX_TEST_SAVE_SCOPE === "1";
+      const component = env.SALTBOX_TEST_SAVE_SCOPE === "1";
       if (component) fixtureEnv.SALTBOX_TEST_PROCESS_LOG = log;
       const invocations = () =>
         existsSync(log)
@@ -78,8 +103,9 @@ export async function runActiveProject(
         ? ownJoinedResource(
             resources,
             "active-project adapter",
-            new EditorIntegration(process.env.SALTBOX_TEST_FIXTURE_PATH!, {
+            new EditorIntegration(env.SALTBOX_TEST_FIXTURE_PATH!, {
               ...componentUI(resources),
+              vscode: api,
               runProcess: (request, signal, observer) =>
                 runProcess({ ...request, env: fixtureEnv }, signal, observer),
               readFile: ((...args: Parameters<typeof readFile>) =>
@@ -93,47 +119,45 @@ export async function runActiveProject(
       );
       if (editor)
         subscriptions.push(
-          vscode.workspace.onDidOpenTextDocument((document) =>
+          api.workspace.onDidOpenTextDocument((document) =>
             editor.open(document),
           ),
-          vscode.workspace.onDidChangeTextDocument((event) => {
+          api.workspace.onDidChangeTextDocument((event) => {
             if (event.contentChanges.length) editor.change(event.document);
           }),
-          vscode.workspace.onDidSaveTextDocument((document) =>
+          api.workspace.onDidSaveTextDocument((document) =>
             editor.saved(document),
           ),
-          vscode.workspace.onDidCloseTextDocument((document) =>
+          api.workspace.onDidCloseTextDocument((document) =>
             editor.close(document),
           ),
-          vscode.window.tabGroups.onDidChangeTabs((event) => {
+          api.window.tabGroups.onDidChangeTabs((event) => {
             for (const [tabs, operation] of [
               [event.closed, "close"],
               [event.opened, "open"],
             ] as const)
               for (const tab of tabs)
-                for (const uri of tabDocumentUris(tab)) {
-                  const document = vscode.workspace.textDocuments.find(
+                for (const uri of tabUris(tab)) {
+                  const document = api.workspace.textDocuments.find(
                     (doc) => doc.uri.toString() === uri.toString(),
                   );
                   if (document) editor[operation](document);
                 }
           }),
-          vscode.workspace.onDidChangeConfiguration((event) => {
+          api.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration("saltboxLint.root"))
               editor.configureRoots();
           }),
-          vscode.workspace.onDidChangeWorkspaceFolders(() =>
+          api.workspace.onDidChangeWorkspaceFolders(() =>
             editor.configureRoots(),
           ),
         );
       else {
-        const product = vscode.extensions.getExtension(
-          "saltyorg.saltbox-lint",
-        )!;
+        const product = api.extensions.getExtension("saltyorg.saltbox-lint")!;
         assert.ok(product);
-        if (process.env.SALTBOX_TEST_VSIX) {
+        if (env.SALTBOX_TEST_VSIX) {
           assert.equal(
-            verifyInstalledProduct(process.env, {
+            verifyInstalledProduct(env, {
               id: product.id,
               extensionPath: product.extensionPath,
               version: (product.packageJSON as { version?: unknown }).version,
@@ -151,18 +175,18 @@ export async function runActiveProject(
         if (editor) await editor.check(document, true);
         else {
           await show(document);
-          await vscode.commands.executeCommand("saltboxLint.checkDocument");
+          await api.commands.executeCommand("saltboxLint.checkDocument");
         }
       };
       const workspaceCheck = () =>
         editor
           ? editor.checkWorkspace()
-          : vscode.commands.executeCommand("saltboxLint.checkWorkspace");
+          : api.commands.executeCommand("saltboxLint.checkWorkspace");
       const actions = async (document: vscode.TextDocument) => {
-        const range = new vscode.Range(0, 0, document.lineCount, 0);
+        const range = new api.Range(0, 0, document.lineCount, 0);
         const result = editor
           ? editor.actions(document, range)
-          : await vscode.commands.executeCommand<vscode.CodeAction[]>(
+          : await api.commands.executeCommand<vscode.CodeAction[]>(
               "vscode.executeCodeActionProvider",
               document.uri,
               range,
@@ -181,27 +205,27 @@ export async function runActiveProject(
         }
       };
       const uris = roots.map((root) =>
-        vscode.Uri.joinPath(root.uri, "roles/example/defaults/main.yml"),
+        api.Uri.joinPath(root.uri, "roles/example/defaults/main.yml"),
       );
       const savedUris = await Promise.all(
-        uris.map(async (uri) => vscode.Uri.file(await realpath(uri.fsPath))),
+        uris.map(async (uri) => api.Uri.file(await realpath(uri.fsPath))),
       );
-      const closed = vscode.Uri.joinPath(
+      const closed = api.Uri.joinPath(
         roots[0].uri,
         "roles/example/defaults/closed.yml",
       );
-      const related = vscode.Uri.joinPath(
+      const related = api.Uri.joinPath(
         roots[0].uri,
         "roles/example/defaults/related.yml",
       );
-      const savedClosed = vscode.Uri.file(await realpath(closed.fsPath));
-      const savedOverviewSecond = vscode.Uri.file(
+      const savedClosed = api.Uri.file(await realpath(closed.fsPath));
+      const savedOverviewSecond = api.Uri.file(
         await realpath(
-          vscode.Uri.joinPath(roots[1].uri, "roles/example/defaults/saved.yml")
+          api.Uri.joinPath(roots[1].uri, "roles/example/defaults/saved.yml")
             .fsPath,
         ),
       );
-      const other = vscode.languages.createDiagnosticCollection(
+      const other = api.languages.createDiagnosticCollection(
         "active-project-control",
       );
       resources.defer("control diagnostics", () => other.dispose());
@@ -213,17 +237,14 @@ export async function runActiveProject(
             "initial full scan is held before publishing",
           );
           assert.notEqual(
-            vscode.window.activeTextEditor?.document.uri.scheme,
+            api.window.activeTextEditor?.document.uri.scheme,
             "file",
           );
           assert.ok(invocations()[0].endsWith(" ."));
           assert.equal(findings(savedUris[0]).length, 0);
           delete fixtureEnv.SALTBOX_TEST_PROCESS_GATE;
           editor.refresh([
-            vscode.Uri.joinPath(
-              roots[0].uri,
-              "roles/example/defaults/saved.yml",
-            ),
+            api.Uri.joinPath(roots[0].uri, "roles/example/defaults/saved.yml"),
           ]);
           await rm(startupGate);
         }
@@ -233,16 +254,17 @@ export async function runActiveProject(
             "startup without file context shows both cached projects",
           );
         } catch (error) {
-          reportStartupFailure(error, () => ({
-            ...startupFailureReport(
-              vscode,
+          reportFailure(error, () => ({
+            ...captureFailure(
+              api,
               roots,
               uris,
-              tabDocumentUris,
-              __filename,
-              component ? process.env.SALTBOX_TEST_FIXTURE_PATH : undefined,
+              tabUris,
+              adapters.controllerPath ??
+                (typeof __filename === "string" ? __filename : ""),
+              component ? env.SALTBOX_TEST_FIXTURE_PATH : undefined,
             ),
-            sourceFacts: diagnosticSourceFacts(vscode, roots, uris),
+            sourceFacts: diagnosticSourceFacts(api, roots, uris),
           }));
         }
         assert.equal(
@@ -270,10 +292,7 @@ export async function runActiveProject(
           // This file's fingerprint is unchanged from the first selected check.
           // Even an echo that needs no selected check must retain full coverage.
           editor.refresh([
-            vscode.Uri.joinPath(
-              roots[0].uri,
-              "roles/example/defaults/saved.yml",
-            ),
+            api.Uri.joinPath(roots[0].uri, "roles/example/defaults/saved.yml"),
           ]);
           await rm(startupGate);
           await waitFor(
@@ -319,10 +338,7 @@ export async function runActiveProject(
             filesystem.readFile = originalRead;
           }
           editor.refresh([
-            vscode.Uri.joinPath(
-              roots[0].uri,
-              "roles/example/defaults/saved.yml",
-            ),
+            api.Uri.joinPath(roots[0].uri, "roles/example/defaults/saved.yml"),
           ]);
           await waitFor(
             () => savedUris.every((uri) => findings(uri).length > 0),
@@ -332,13 +348,12 @@ export async function runActiveProject(
             "PASS failed full scans retain coverage intent without retries",
           );
         }
-        const first = await vscode.workspace.openTextDocument(uris[0]);
-        const second = await vscode.workspace.openTextDocument(uris[1]);
-        const readme = await vscode.workspace.openTextDocument(
-          vscode.Uri.joinPath(roots[0].uri, "README.md"),
+        const first = await api.workspace.openTextDocument(uris[0]);
+        const second = await api.workspace.openTextDocument(uris[1]);
+        const readme = await api.workspace.openTextDocument(
+          api.Uri.joinPath(roots[0].uri, "README.md"),
         );
-        const relatedDocument =
-          await vscode.workspace.openTextDocument(related);
+        const relatedDocument = await api.workspace.openTextDocument(related);
         await show(readme);
         await show(second);
         await show(relatedDocument);
@@ -348,8 +363,8 @@ export async function runActiveProject(
         await check(relatedDocument);
         await show(first);
         await pause(400);
-        const control = new vscode.Diagnostic(
-          new vscode.Range(0, 0, 0, 1),
+        const control = new api.Diagnostic(
+          new api.Range(0, 0, 0, 1),
           "other extension",
         );
         control.source = "active-project-control";
@@ -394,7 +409,7 @@ export async function runActiveProject(
             await config.update(
               "activeProjectOnly",
               false,
-              vscode.ConfigurationTarget.Workspace,
+              api.ConfigurationTarget.Workspace,
             );
             await waitFor(
               () => uris.every((uri) => findings(uri).length > 0),
@@ -403,7 +418,7 @@ export async function runActiveProject(
             await config.update(
               "activeProjectOnly",
               undefined,
-              vscode.ConfigurationTarget.Workspace,
+              api.ConfigurationTarget.Workspace,
             );
             await waitFor(
               () => findings(second.uri).length === 0,
@@ -417,7 +432,7 @@ export async function runActiveProject(
                 "editor and display-setting switches must not invoke CLI",
               );
             assert.ok(
-              vscode.languages
+              api.languages
                 .getDiagnostics(second.uri)
                 .some((d) => d.source === "active-project-control"),
             );
@@ -431,23 +446,23 @@ export async function runActiveProject(
               () => findings(second.uri).length > 0,
               "second selected before panel focus",
             );
-            await vscode.commands.executeCommand(
+            await api.commands.executeCommand(
               "workbench.action.closeOtherEditors",
             );
-            const scratch = await vscode.workspace.openTextDocument({
+            const scratch = await api.workspace.openTextDocument({
               content: "scratch",
             });
             await show(scratch);
             assert.ok(findings(second.uri).length > 0);
             assert.equal(findings(first.uri).length, 0);
-            await vscode.commands.executeCommand(
+            await api.commands.executeCommand(
               "workbench.action.closeActiveEditor",
             );
-            await vscode.commands.executeCommand(
+            await api.commands.executeCommand(
               "workbench.action.closeActiveEditor",
             );
             await waitFor(
-              () => !vscode.window.activeTextEditor,
+              () => !api.window.activeTextEditor,
               "all editors closed",
             );
             // Closed-buffer findings are revoked; untouched saved findings still establish scope.
@@ -461,8 +476,8 @@ export async function runActiveProject(
           },
         );
         // Reopening through a new document after close also exercises cached lifetime boundaries.
-        const a = await vscode.workspace.openTextDocument(uris[0]);
-        const b = await vscode.workspace.openTextDocument(uris[1]);
+        const a = await api.workspace.openTextDocument(uris[0]);
+        const b = await api.workspace.openTextDocument(uris[1]);
         await show(a);
         await check(a);
         await show(b);
@@ -489,7 +504,7 @@ export async function runActiveProject(
               const [uri, hash, id, report] = stale.arguments!;
               await editor.applyShared(uri, hash, id, report);
             } else
-              await vscode.commands.executeCommand(
+              await api.commands.executeCommand(
                 stale.command,
                 ...(stale.arguments ?? []),
               );
@@ -499,7 +514,7 @@ export async function runActiveProject(
         await run(
           "related locations invalidated while hidden stay invalidated",
           async () => {
-            const doc = await vscode.workspace.openTextDocument(related);
+            const doc = await api.workspace.openTextDocument(related);
             await show(doc);
             await check(doc);
             assert.ok(
@@ -522,11 +537,11 @@ export async function runActiveProject(
           "hidden saved related locations and closed tabs cannot resurrect stale cache",
           async () => {
             await show(b);
-            const relatedClosed = vscode.Uri.joinPath(
+            const relatedClosed = api.Uri.joinPath(
               roots[0].uri,
               "roles/example/defaults/related-closed.yml",
             );
-            const savedRelatedClosed = vscode.Uri.file(
+            const savedRelatedClosed = api.Uri.file(
               await realpath(relatedClosed.fsPath),
             );
             await replace(b, b.getText() + "# unsaved\n");
@@ -541,11 +556,11 @@ export async function runActiveProject(
               ),
               "hidden saved cache must strip stale related locations",
             );
-            const doc = await vscode.workspace.openTextDocument(closed);
+            const doc = await api.workspace.openTextDocument(closed);
             await show(doc);
             await check(doc);
             assert.ok(findings(doc.uri).length > 0);
-            await vscode.commands.executeCommand(
+            await api.commands.executeCommand(
               "workbench.action.closeActiveEditor",
             );
             await waitFor(
@@ -566,8 +581,8 @@ export async function runActiveProject(
           await run(
             "late hidden save and closed-file results update cache without publishing",
             async () => {
-              const late = await vscode.workspace.openTextDocument(
-                vscode.Uri.joinPath(roots[0].uri, "late.yml"),
+              const late = await api.workspace.openTextDocument(
+                api.Uri.joinPath(roots[0].uri, "late.yml"),
               );
               await show(late);
               await check(late);
@@ -587,10 +602,8 @@ export async function runActiveProject(
                 await rm(gate);
                 await waitFor(
                   () =>
-                    editor.actions(
-                      late,
-                      new vscode.Range(0, 0, late.lineCount, 0),
-                    ).length > 0,
+                    editor.actions(late, new api.Range(0, 0, late.lineCount, 0))
+                      .length > 0,
                   "late hidden result accepted",
                 );
                 assert.equal(
@@ -618,16 +631,13 @@ export async function runActiveProject(
                 delete fixtureEnv.SALTBOX_TEST_PROCESS_GATE;
                 await rm(gate, { force: true });
               }
-              const closed = vscode.Uri.joinPath(
-                roots[0].uri,
-                "hidden-new.yml",
-              );
+              const closed = api.Uri.joinPath(roots[0].uri, "hidden-new.yml");
               await show(b);
-              await vscode.workspace.fs.writeFile(
+              await api.workspace.fs.writeFile(
                 closed,
                 Buffer.from('value: "{{ new\n }}"\n'),
               );
-              const savedNew = vscode.Uri.file(await realpath(closed.fsPath));
+              const savedNew = api.Uri.file(await realpath(closed.fsPath));
               await pause(600);
               assert.equal(findings(savedNew).length, 0);
               await show(readme);
@@ -636,7 +646,7 @@ export async function runActiveProject(
                 "new hidden closed-file result cached",
               );
               await show(b);
-              await vscode.workspace.fs.delete(closed);
+              await api.workspace.fs.delete(closed);
               await pause(600);
               await show(readme);
               assert.equal(
@@ -651,18 +661,18 @@ export async function runActiveProject(
             "saved rendering cannot commit related locations invalidated while hidden",
             async () => {
               const originalRead = filesystem.readFile;
-              const rendered = vscode.Uri.joinPath(
+              const rendered = api.Uri.joinPath(
                 roots[0].uri,
                 "roles/example/defaults/a-related.yml",
               );
-              const sentinel = vscode.Uri.joinPath(
+              const sentinel = api.Uri.joinPath(
                 roots[0].uri,
                 "roles/example/defaults/z-gate.yml",
               );
               const renderedFilename = await filesystem.realpath(
                 rendered.fsPath,
               );
-              const savedRendered = vscode.Uri.file(renderedFilename);
+              const savedRendered = api.Uri.file(renderedFilename);
               const sentinelFilename = await filesystem.realpath(
                 sentinel.fsPath,
               );
@@ -730,39 +740,36 @@ export async function runActiveProject(
         await run(
           "external roots, aliases and known unmarked owners use existing project ownership",
           async () => {
-            const parent = vscode.Uri.joinPath(roots[0].uri, "..");
+            const parent = api.Uri.joinPath(roots[0].uri, "..");
             assert.equal(
               spawnSync("git", ["init", "-q", parent.fsPath]).status,
               0,
             );
-            await vscode.workspace.fs.writeFile(
-              vscode.Uri.joinPath(parent, ".saltbox-lint"),
+            await api.workspace.fs.writeFile(
+              api.Uri.joinPath(parent, ".saltbox-lint"),
               new Uint8Array(),
             );
-            const externalDirectory = vscode.Uri.joinPath(parent, "external");
-            await vscode.workspace.fs.createDirectory(externalDirectory);
-            const external = vscode.Uri.joinPath(
-              externalDirectory,
-              "README.md",
-            );
-            await vscode.workspace.fs.writeFile(
+            const externalDirectory = api.Uri.joinPath(parent, "external");
+            await api.workspace.fs.createDirectory(externalDirectory);
+            const external = api.Uri.joinPath(externalDirectory, "README.md");
+            await api.workspace.fs.writeFile(
               external,
               Buffer.from("external project context\n"),
             );
-            const rootConfig = vscode.workspace.getConfiguration(
+            const rootConfig = api.workspace.getConfiguration(
               "saltboxLint",
               roots[0].uri,
             );
             await rootConfig.update(
               "root",
               "..",
-              vscode.ConfigurationTarget.WorkspaceFolder,
+              api.ConfigurationTarget.WorkspaceFolder,
             );
-            const externalDoc = await vscode.workspace.openTextDocument(
-              vscode.Uri.file(await realpath(external.fsPath)),
+            const externalDoc = await api.workspace.openTextDocument(
+              api.Uri.file(await realpath(external.fsPath)),
             );
             assert.equal(
-              vscode.workspace.getWorkspaceFolder(externalDoc.uri),
+              api.workspace.getWorkspaceFolder(externalDoc.uri),
               undefined,
               "canonical external context has no known workspace owner",
             );
@@ -785,15 +792,15 @@ export async function runActiveProject(
                 findings(related).length > 0 && findings(b.uri).length === 0,
               "ownerless external Markdown selects containing source root",
             );
-            const alias = vscode.Uri.joinPath(roots[0].uri, "external-alias");
+            const alias = api.Uri.joinPath(roots[0].uri, "external-alias");
             await symlink(
               externalDirectory.fsPath,
               alias.fsPath,
               process.platform === "win32" ? "junction" : "dir",
             );
             await show(
-              await vscode.workspace.openTextDocument(
-                vscode.Uri.joinPath(alias, "README.md"),
+              await api.workspace.openTextDocument(
+                api.Uri.joinPath(alias, "README.md"),
               ),
             );
             assert.ok(findings(related).length > 0);
@@ -802,17 +809,17 @@ export async function runActiveProject(
             // ownership checks acknowledge each marker change through the
             // documented manual refresh; the markers profile owns the
             // watcher-only marker transitions.
-            await vscode.workspace.fs.delete(
-              vscode.Uri.joinPath(roots[1].uri, ".saltbox-lint"),
+            await api.workspace.fs.delete(
+              api.Uri.joinPath(roots[1].uri, ".saltbox-lint"),
             );
-            const unmarked = await vscode.workspace.openTextDocument(
-              vscode.Uri.joinPath(roots[1].uri, "README.md"),
+            const unmarked = await api.workspace.openTextDocument(
+              api.Uri.joinPath(roots[1].uri, "README.md"),
             );
             await show(unmarked);
             await check(unmarked);
             await waitFor(
               () =>
-                vscode.languages
+                api.languages
                   .getDiagnostics()
                   .every(([, ds]) =>
                     ds.every((d) => d.source !== "saltbox-lint"),
@@ -824,8 +831,8 @@ export async function runActiveProject(
               () => findings(related).length > 0,
               "external owner restored",
             );
-            await vscode.workspace.fs.delete(
-              vscode.Uri.joinPath(parent, ".saltbox-lint"),
+            await api.workspace.fs.delete(
+              api.Uri.joinPath(parent, ".saltbox-lint"),
             );
             // The active external file has no workspace folder, so a document
             // check cannot refresh its owner. Both roots are now unmarked, so
@@ -840,7 +847,7 @@ export async function runActiveProject(
             await config.update(
               "activeProjectOnly",
               false,
-              vscode.ConfigurationTarget.Workspace,
+              api.ConfigurationTarget.Workspace,
             );
             assert.equal(
               findings(related).length,
@@ -850,10 +857,10 @@ export async function runActiveProject(
             await config.update(
               "activeProjectOnly",
               undefined,
-              vscode.ConfigurationTarget.Workspace,
+              api.ConfigurationTarget.Workspace,
             );
-            await vscode.workspace.fs.writeFile(
-              vscode.Uri.joinPath(roots[1].uri, ".saltbox-lint"),
+            await api.workspace.fs.writeFile(
+              api.Uri.joinPath(roots[1].uri, ".saltbox-lint"),
               new Uint8Array(),
             );
             await show(b);
@@ -862,10 +869,10 @@ export async function runActiveProject(
               () => findings(b.uri).length > 0,
               "re-enabled project has fresh findings",
             );
-            assert.equal(vscode.workspace.updateWorkspaceFolders(1, 1), true);
+            assert.equal(api.workspace.updateWorkspaceFolders(1, 1), true);
             await waitFor(
               () =>
-                vscode.workspace.workspaceFolders?.length === 1 &&
+                api.workspace.workspaceFolders?.length === 1 &&
                 findings(b.uri).length === 0,
               "removed active project cannot retain findings",
             );

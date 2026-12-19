@@ -1,54 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import {
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
-import { rmSync, symlinkSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import type { TextDocument } from "vscode";
-import type { EditorIntegration } from "../../src/editor.ts";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
 import { hash } from "../../src/protocol.ts";
-import { Scheduler } from "../../src/scheduler.ts";
-
-const bundled = await build({
-  entryPoints: ["src/editor.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "writable-api",
-      setup(builder) {
-        builder.onResolve(
-          { filter: /^vscode$|^\.\/process\.ts$/ },
-          ({ path }) => ({ path, namespace: "writable-api" }),
-        );
-        builder.onLoad(
-          { filter: /.*/, namespace: "writable-api" },
-          ({ path }) => ({
-            contents:
-              path === "vscode"
-                ? "module.exports = globalThis.api"
-                : "exports.runProcess = globalThis.api.runProcess",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-});
+import {
+  createVscodeHostDouble,
+  MockRange,
+  mockUri,
+} from "../support/vscode-double.ts";
 
 test("pending writable requests and final application retain the original source owner without watcher delivery", async () => {
   const root = await realpath(
@@ -61,145 +26,83 @@ test("pending writable requests and final application retain the original source
   const administrative = join(root, ".git");
   const alias = join(root, "alias");
   const text = "a:  1\n";
-  const uri = (filename: string) => ({
-    scheme: "file",
-    path: filename.replaceAll("\\", "/"),
-    fsPath: filename,
-    toString: () => `file://${filename}`,
-  });
-  const folder = { uri: uri(root) };
-  let applied = 0;
-  let beforeApplyPlan: (() => void) | undefined;
-  let beforeIdentity: (() => void) | undefined;
-  let afterIdentity: (() => void) | undefined;
-  let afterImmediateSource: (() => void) | undefined;
-  let finalStats = 0;
-  let finalIdentities = 0;
-  let handoffs = 0;
-  let enter!: () => void;
-  let release!: (wire: string) => void;
-  const documents: TextDocument[] = [];
-  const mismatches: string[] = [];
-  const workspace = {
-    isTrusted: true,
-    textDocuments: documents,
-    getWorkspaceFolder: () => folder,
-    applyEdit: async () => {
-      applied++;
-      return true;
-    },
-  };
-  class Position {
-    line: number;
-    character: number;
-    constructor(line: number, character: number) {
-      this.line = line;
-      this.character = character;
-    }
-  }
-  class Range {
-    start: Position;
-    end: Position;
-    constructor(start: Position, end: Position) {
-      this.start = start;
-      this.end = end;
-    }
-  }
-  class WorkspaceEdit {
-    set() {
-      beforeApplyPlan?.();
-    }
-  }
-  const module = {
-    exports: {} as { EditorIntegration: typeof EditorIntegration },
-  };
-  const originalRequire = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) =>
-      name === "node:fs/promises"
-        ? {
-            ...fs,
-            stat: async (filename: string) => {
-              const entry = await fs.stat(filename);
-              if (beforeIdentity || afterIdentity) finalStats++;
-              return entry;
-            },
-            realpath: async (filename: string) => {
-              if (filename === join(alias, "main.yaml")) {
-                const before = beforeIdentity;
-                beforeIdentity = undefined;
-                if (before) {
-                  finalIdentities++;
-                  assert.equal(
-                    finalStats,
-                    1,
-                    "physical stat precedes identity",
-                  );
-                  before();
-                }
-              }
-              const canonical = await fs.realpath(filename);
-              if (filename === join(alias, "main.yaml")) {
-                const after = afterIdentity;
-                afterIdentity = undefined;
-                if (after) {
-                  finalIdentities++;
-                  assert.equal(
-                    finalStats,
-                    1,
-                    "physical stat precedes identity",
-                  );
-                  after();
-                }
-              }
-              return canonical;
-            },
-          }
-        : name === "node:fs"
-          ? {
-              ...syncFs,
-              statSync: (filename: string) => {
-                const entry = syncFs.statSync(filename);
-                if (filename === join(alias, "main.yaml")) {
-                  const after = afterImmediateSource;
-                  afterImmediateSource = undefined;
-                  if (after) {
-                    handoffs++;
-                    queueMicrotask(after);
-                  }
-                }
-                return entry;
-              },
-            }
-          : originalRequire(name),
-    process,
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    api: {
-      workspace,
-      Uri: { file: uri },
-      Position,
-      Range,
-      WorkspaceEdit,
-      TextEdit: {
-        replace: (range: Range, newText: string) => ({ range, newText }),
-      },
-      runProcess: async () => {
-        enter();
-        return new Promise<string>((done) => {
-          release = done;
-        });
-      },
-    },
-  });
+  const aliasFile = join(alias, "main.yaml");
   const retarget = (destination: string) => {
     rmSync(alias, { recursive: true, force: true });
     symlinkSync(destination, alias, "junction");
   };
+
+  let beforeApplyPlan: (() => void) | undefined;
+  let beforeIdentity: (() => void) | undefined;
+  let afterIdentity: (() => void) | undefined;
+  let afterImmediateSource: (() => void) | undefined;
+
+  const edits = [
+    {
+      range: {
+        start: { line: 1, column: 4 },
+        end: { line: 1, column: 5 },
+      },
+      span: { start: 3, end: 4 },
+      text: "",
+    },
+  ];
+  const formatWire = JSON.stringify({
+    schema_version: 1,
+    path: "roles/demo/defaults/main.yaml",
+    source_sha256: hash(text),
+    status: "ready",
+    edits,
+  });
+  const checkWire = JSON.stringify({
+    schema_version: 2,
+    diagnostics: [
+      {
+        path: "roles/demo/defaults/main.yaml",
+        range: {
+          start: { line: 1, column: 4 },
+          end: { line: 1, column: 5 },
+        },
+        span: { start: 3, end: 4 },
+        rule_id: "demo-fix",
+        severity: "warning",
+        message: "fixable",
+        fix_id: "fix",
+      },
+    ],
+    fixes: [
+      {
+        id: "fix",
+        path: "roles/demo/defaults/main.yaml",
+        message: "Apply fix",
+        edits,
+      },
+    ],
+    analysis: {
+      schema_version: 1,
+      root,
+      generation: hash("gen"),
+      complete: true,
+      sources: [
+        {
+          path: "roles/demo/defaults/main.yaml",
+          source_sha256: hash(text),
+          files: [
+            {
+              path: "roles/demo/defaults/main.yaml",
+              state: "read",
+              sha256: hash(text),
+            },
+          ],
+          identity: [],
+          discovery: [],
+          directories: [],
+        },
+      ],
+    },
+  });
+
+  const mismatches: string[] = [];
   try {
     for (const directory of [
       original,
@@ -211,8 +114,144 @@ test("pending writable requests and final application retain the original source
       await mkdir(directory, { recursive: true });
       await writeFile(join(directory, "main.yaml"), text);
     }
-    // The stubbed root owner stands for a marked root; requests pin its marker.
     await writeFile(join(root, ".saltbox-lint"), "");
+    await writeFile(join(other, ".saltbox-lint"), "");
+
+    const makeCase = async (onFormatEnter: () => Promise<string>) => {
+      let applied = 0;
+      let finalStats = 0;
+      let finalIdentities = 0;
+      let handoffs = 0;
+      let buffer = text;
+      const state = { version: 1, isClosed: false, isDirty: false };
+      const document = {
+        uri: mockUri(aliasFile),
+        languageId: "yaml",
+        get isClosed() {
+          return state.isClosed;
+        },
+        get isDirty() {
+          return state.isDirty;
+        },
+        get version() {
+          return state.version;
+        },
+        getText: () => buffer,
+      } as unknown as vscode.TextDocument;
+      const folder = {
+        uri: mockUri(root),
+        name: "root",
+        index: 0,
+      } as vscode.WorkspaceFolder;
+      const host = createVscodeHostDouble({
+        folders: [folder],
+        documents: [document],
+        onApplyEdit: async () => {
+          applied++;
+          return true;
+        },
+      });
+      const BaseWorkspaceEdit = host.raw.WorkspaceEdit;
+      host.raw.WorkspaceEdit = class extends BaseWorkspaceEdit {
+        override set(uri: vscode.Uri, list: vscode.TextEdit[]) {
+          beforeApplyPlan?.();
+          super.set(uri, list);
+        }
+      };
+      // MockRange needs intersection() for editor.actions()
+      const BaseRange = host.raw.Range;
+      host.raw.Range = class extends BaseRange {
+        intersection() {
+          return this;
+        }
+      };
+      const editor = new EditorIntegration("controlled-formatter", {
+        vscode: host.api,
+        schedule: () => () => {},
+        stat: (async (filename: string) => {
+          const entry = await fs.stat(filename);
+          if (beforeIdentity || afterIdentity) finalStats++;
+          return entry;
+        }) as typeof fs.stat,
+        files: {
+          realpath: async (filename: string) => {
+            if (filename === aliasFile) {
+              const before = beforeIdentity;
+              beforeIdentity = undefined;
+              if (before) {
+                finalIdentities++;
+                assert.equal(finalStats, 1, "physical stat precedes identity");
+                before();
+              }
+            }
+            const canonical = await fs.realpath(filename);
+            if (filename === aliasFile) {
+              const after = afterIdentity;
+              afterIdentity = undefined;
+              if (after) {
+                finalIdentities++;
+                assert.equal(finalStats, 1, "physical stat precedes identity");
+                after();
+              }
+            }
+            return canonical;
+          },
+          statSync: ((filename: string) => {
+            const entry = syncFs.statSync(filename, { bigint: true });
+            if (filename === aliasFile) {
+              const after = afterImmediateSource;
+              afterImmediateSource = undefined;
+              if (after) {
+                handoffs++;
+                queueMicrotask(after);
+              }
+            }
+            return entry;
+          }) as (
+            filename: string,
+            options: { bigint: true },
+          ) => syncFs.BigIntStats,
+        },
+        runProcess: async (request) => {
+          if (request.args[0] === "--version") return "0.0.0-test";
+          if (request.args[0] === "rules")
+            return JSON.stringify({ schema_version: 1, rules: [] });
+          if (request.args[0] === "check") return checkWire;
+          return onFormatEnter();
+        },
+      });
+      await editor.ready();
+      return {
+        editor,
+        host,
+        document,
+        state,
+        setBuffer: (next: string) => {
+          buffer = next;
+        },
+        applied: () => applied,
+        finalIdentities: () => finalIdentities,
+        handoffs: () => handoffs,
+        async sharedReportId() {
+          await editor.check(document, true);
+          const actions = editor.actions(
+            document,
+            new MockRange(0, 0, 1, 0) as unknown as vscode.Range,
+          );
+          const shared = actions.find(
+            (a) => a.command?.command === "saltboxLint.applySharedFix",
+          );
+          assert.ok(shared?.command?.arguments);
+          return shared.command.arguments[3] as string;
+        },
+        async close() {
+          editor.dispose();
+          await editor.join().catch(() => undefined);
+          host.dispose();
+        },
+      };
+    };
+
     for (const operation of [
       "canonical",
       "lint-fixes",
@@ -249,202 +288,148 @@ test("pending writable requests and final application retain the original source
         )
           continue;
         retarget(original);
-        workspace.isTrusted = true;
-        documents.length = 0;
-        applied = 0;
-        finalStats = 0;
-        finalIdentities = 0;
-        handoffs = 0;
-        let entered!: () => void;
-        const reached = new Promise<void>((done) => {
-          entered = done;
-        });
-        enter = entered;
-        let buffer = text;
-        const document = {
-          uri: uri(join(alias, "main.yaml")),
-          languageId: "yaml",
-          isClosed: false,
-          isDirty: false,
-          version: 1,
-          getText: () => buffer,
-        } as unknown as TextDocument;
-        documents.push(document);
-        let activeRoot: string | undefined = root;
-        let dependency = 0;
-        const revisions = new WeakMap<TextDocument, number>();
-        const rootRevisions = new Map<string, number>();
-        const formatting = new Scheduler();
-        const editor = Object.assign(
-          Object.create(module.exports.EditorIntegration.prototype) as Pick<
-            EditorIntegration,
-            "format" | "fixAll" | "applyShared"
-          > & {
-            snapshot(document: TextDocument): Promise<unknown>;
-          },
-          {
-            disposed: false,
-            executable: "controlled-formatter",
-            closedTabs: new Set(),
-            sourceOwners: new Map(),
-            canonicalRoots: new Map(),
-            documentFolders: new Map(),
-            checking: new Map(),
-            rootRevisions,
-            documentRevisions: revisions,
-            nextRevision: 0,
-            roots: {
-              ready: async () => {},
-              refresh: async () => {},
-              get: () => activeRoot,
-              watchSource() {},
-            },
-            dependencies: {
-              revision: () => dependency,
-              admissionRevision: () => 0,
-            },
-            eligibilityChanged: { fire() {} },
-            publish() {},
-            output: { appendLine() {} },
-            error(error: unknown) {
-              throw error;
-            },
-            formatting,
-          },
-        );
-        const cancellation = new AbortController();
-        const token = {
-          get isCancellationRequested() {
-            return cancellation.signal.aborted;
-          },
-          onCancellationRequested(callback: (event: unknown) => unknown) {
-            const canceled = () => {
-              callback(undefined);
-            };
-            cancellation.signal.addEventListener("abort", canceled);
-            return {
-              dispose() {
-                cancellation.signal.removeEventListener("abort", canceled);
-              },
-            };
-          },
-        };
-        const wire = JSON.stringify({
-          schema_version: 1,
-          path: "roles/demo/defaults/main.yaml",
-          source_sha256: hash(text),
-          status: "ready",
-          edits: [
-            {
-              range: {
-                start: { line: 1, column: 4 },
-                end: { line: 1, column: 5 },
-              },
-              span: { start: 3, end: 4 },
-              text: "",
-            },
-          ],
-        });
-        let pending: Promise<unknown>;
-        if (operation === "shared") {
-          const snapshot = await editor.snapshot(document);
-          Object.assign(editor, {
-            results: {
-              document: () => ({
-                id: "report",
-                snapshot,
-                report: {
-                  fixes: new Map([
-                    [
-                      "fix",
-                      {
-                        id: "fix",
-                        path: "roles/demo/defaults/main.yaml",
-                        edits: JSON.parse(wire).edits,
-                      },
-                    ],
-                  ]),
-                },
-              }),
-            },
-          });
-          pending = Promise.resolve();
-        } else {
-          pending =
-            operation === "fixAll"
-              ? editor.fixAll(document.uri)
-              : editor.format(document, operation, token);
-          await reached;
-        }
-        if (change === "template") retarget(template);
-        if (change === "other YAML") retarget(other);
-        if (change === "missing") await rm(join(original, "main.yaml"));
-        if (change === "escape") retarget(external);
-        if (change === "root") activeRoot = other;
-        if (change === "marker") activeRoot = undefined;
-        if (change === "version") Reflect.set(document, "version", 2);
-        if (change === "hash") buffer += "# edit\n";
-        if (change === "closed") Reflect.set(document, "isClosed", true);
-        if (change === "untrusted") workspace.isTrusted = false;
-        if (change === "dependency") dependency++;
-        if (change === "document revision") revisions.set(document, 999);
-        if (change === "canceled") cancellation.abort();
-        if (change === "final identity missing")
-          beforeIdentity = () => rmSync(join(original, "main.yaml"));
-        if (change === "final identity template")
-          afterIdentity = () => retarget(template);
-        if (change === "final identity other YAML")
-          afterIdentity = () => retarget(other);
-        if (change === "final identity escape")
-          afterIdentity = () => retarget(external);
-        if (change === "final identity administrative")
-          afterIdentity = () => retarget(administrative);
-        if (change === "final identity directory")
-          afterIdentity = () => {
-            rmSync(join(original, "main.yaml"));
-            // The source retains its spelling but ceases to be a file.
-            syncFs.mkdirSync(join(original, "main.yaml"));
-          };
-        if (change === "promise handoff missing")
-          afterIdentity = () => {
-            afterImmediateSource = () => rmSync(join(original, "main.yaml"));
-          };
-        if (change === "promise handoff other YAML")
-          afterIdentity = () => {
-            afterImmediateSource = () => retarget(other);
-          };
-        if (operation === "shared")
-          pending = editor.applyShared(
-            document.uri,
-            hash(text),
-            "fix",
-            "report",
-          );
-        else release(wire);
-        const result = await pending;
-        const count =
-          operation === "canonical" || operation === "lint-fixes"
-            ? (result as unknown[]).length
-            : applied;
-        if (count !== (change === "stable" ? 1 : 0))
-          mismatches.push(`${operation}: ${change}, received ${count}`);
-        if (
-          change.startsWith("final identity") ||
-          change.startsWith("promise handoff")
-        )
-          assert.equal(
-            finalIdentities,
-            1,
-            `${operation}: reached final identity`,
-          );
-        if (change.startsWith("promise handoff"))
-          assert.equal(handoffs, 1, `${operation}: reached Promise handoff`);
-        formatting.dispose();
-        if (change === "final identity directory")
-          rmSync(join(original, "main.yaml"), { recursive: true, force: true });
+        await writeFile(join(root, ".saltbox-lint"), "");
         await writeFile(join(original, "main.yaml"), text);
+        let enter!: () => void;
+        let release!: (wire: string) => void;
+        const reached = new Promise<void>((done) => {
+          enter = done;
+        });
+        const c = await makeCase(() => {
+          enter();
+          return new Promise<string>((done) => {
+            release = done;
+          });
+        });
+        try {
+          const cancellation = new AbortController();
+          const token = {
+            get isCancellationRequested() {
+              return cancellation.signal.aborted;
+            },
+            onCancellationRequested(callback: (event: unknown) => unknown) {
+              const canceled = () => {
+                callback(undefined);
+              };
+              cancellation.signal.addEventListener("abort", canceled);
+              return {
+                dispose() {
+                  cancellation.signal.removeEventListener("abort", canceled);
+                },
+              };
+            },
+          } as vscode.CancellationToken;
+
+          let reportId: string | undefined;
+          let pending: Promise<unknown>;
+          if (operation === "shared") {
+            reportId = await c.sharedReportId();
+            pending = Promise.resolve();
+          } else {
+            if (change === "dependency") await c.editor.check(c.document, true);
+            pending =
+              operation === "fixAll"
+                ? c.editor.fixAll(c.document.uri)
+                : c.editor.format(c.document, operation, token);
+            await reached;
+          }
+
+          if (change === "template") retarget(template);
+          if (change === "other YAML") retarget(other);
+          if (change === "missing") await rm(join(original, "main.yaml"));
+          if (change === "escape") retarget(external);
+          if (change === "root") {
+            c.host.settings.set("root", "roles/other/defaults");
+            c.editor.configureRoots();
+            await c.editor.ready();
+          }
+          if (change === "marker") {
+            await rm(join(root, ".saltbox-lint"), { force: true });
+            c.editor.configureRoots();
+            await c.editor.ready();
+          }
+          if (change === "version") c.state.version = 2;
+          if (change === "hash") c.setBuffer(text + "# edit\n");
+          if (change === "closed") c.state.isClosed = true;
+          if (change === "untrusted") c.host.setTrusted(false);
+          if (change === "dependency") {
+            await writeFile(join(original, "main.yaml"), text + "# changed\n");
+            c.editor.removeFile(mockUri(join(original, "main.yaml")));
+            await c.editor.settleContext();
+            await writeFile(join(original, "main.yaml"), text);
+          }
+          if (change === "document revision") c.editor.change(c.document);
+          if (change === "canceled") cancellation.abort();
+          if (change === "final identity missing")
+            beforeIdentity = () => rmSync(join(original, "main.yaml"));
+          if (change === "final identity template")
+            afterIdentity = () => retarget(template);
+          if (change === "final identity other YAML")
+            afterIdentity = () => retarget(other);
+          if (change === "final identity escape")
+            afterIdentity = () => retarget(external);
+          if (change === "final identity administrative")
+            afterIdentity = () => retarget(administrative);
+          if (change === "final identity directory")
+            afterIdentity = () => {
+              rmSync(join(original, "main.yaml"));
+              syncFs.mkdirSync(join(original, "main.yaml"));
+            };
+          if (change === "promise handoff missing")
+            afterIdentity = () => {
+              afterImmediateSource = () => rmSync(join(original, "main.yaml"));
+            };
+          if (change === "promise handoff other YAML")
+            afterIdentity = () => {
+              afterImmediateSource = () => retarget(other);
+            };
+
+          if (operation === "shared")
+            pending = c.editor.applyShared(
+              c.document.uri,
+              hash(text),
+              "fix",
+              reportId!,
+            );
+          else release(formatWire);
+
+          const result = await pending;
+          const count =
+            operation === "canonical" || operation === "lint-fixes"
+              ? (result as unknown[]).length
+              : c.applied();
+          if (count !== (change === "stable" ? 1 : 0))
+            mismatches.push(`${operation}: ${change}, received ${count}`);
+          if (
+            change.startsWith("final identity") ||
+            change.startsWith("promise handoff")
+          )
+            assert.equal(
+              c.finalIdentities(),
+              1,
+              `${operation}: reached final identity`,
+            );
+          if (change.startsWith("promise handoff"))
+            assert.equal(
+              c.handoffs(),
+              1,
+              `${operation}: reached Promise handoff`,
+            );
+        } finally {
+          release?.(formatWire);
+          beforeIdentity = afterIdentity = afterImmediateSource = undefined;
+          await c.close();
+          if (change === "final identity directory")
+            rmSync(join(original, "main.yaml"), {
+              recursive: true,
+              force: true,
+            });
+          await writeFile(join(root, ".saltbox-lint"), "");
+          await writeFile(join(original, "main.yaml"), text);
+        }
       }
     }
+
     // A command can also lose ownership after its formatting result was accepted.
     const finalChanges = [
       "template",
@@ -457,157 +442,91 @@ test("pending writable requests and final application retain the original source
       (operation) => finalChanges.map((change) => ({ operation, change })),
     )) {
       retarget(original);
-      workspace.isTrusted = true;
-      applied = 0;
-      finalStats = 0;
-      finalIdentities = 0;
-      handoffs = 0;
-      const document = {
-        uri: uri(join(alias, "main.yaml")),
-        languageId: "yaml",
-        isClosed: false,
-        isDirty: false,
-        version: 1,
-        getText: () => text,
-      } as unknown as TextDocument;
-      documents.splice(0, documents.length, document);
-      const formatting = new Scheduler();
-      const editor = Object.assign(
-        Object.create(module.exports.EditorIntegration.prototype) as Pick<
-          EditorIntegration,
-          "format" | "fixAll" | "applyShared"
-        > & {
-          snapshot(document: TextDocument): Promise<unknown>;
-        },
-        {
-          disposed: false,
-          executable: "controlled-formatter",
-          closedTabs: new Set(),
-          sourceOwners: new Map(),
-          canonicalRoots: new Map(),
-          documentFolders: new Map(),
-          checking: new Map(),
-          rootRevisions: new Map(),
-          documentRevisions: new WeakMap(),
-          nextRevision: 0,
-          roots: {
-            ready: async () => {},
-            refresh: async () => {},
-            get: () => root,
-            watchSource() {},
-          },
-          dependencies: { revision: () => 0, admissionRevision: () => 0 },
-          eligibilityChanged: { fire() {} },
-          publish() {},
-          output: { appendLine() {} },
-          error(error: unknown) {
-            throw error;
-          },
-          formatting,
-        },
-      );
-      const edits = [
-        {
-          range: {
-            start: { line: 1, column: 4 },
-            end: { line: 1, column: 5 },
-          },
-          span: { start: 3, end: 4 },
-          text: "",
-        },
-      ];
-      let pending: Promise<unknown>;
-      if (operation === "shared") {
-        const snapshot = await editor.snapshot(document);
-        Object.assign(editor, {
-          results: {
-            document: () => ({
-              id: "report",
-              snapshot,
-              report: {
-                fixes: new Map([
-                  [
-                    "fix",
-                    {
-                      id: "fix",
-                      path: "roles/demo/defaults/main.yaml",
-                      edits,
-                    },
-                  ],
-                ]),
-              },
-            }),
-          },
+      await writeFile(join(root, ".saltbox-lint"), "");
+      await writeFile(join(original, "main.yaml"), text);
+      let enter!: () => void;
+      let release!: (wire: string) => void;
+      const reached = new Promise<void>((done) => {
+        enter = done;
+      });
+      const c = await makeCase(() => {
+        enter();
+        return new Promise<string>((done) => {
+          release = done;
         });
-        beforeApplyPlan = () => {
-          if (change === "template") retarget(template);
-          if (change === "final identity missing")
-            beforeIdentity = () => rmSync(join(original, "main.yaml"));
-          if (change === "final identity other YAML")
-            afterIdentity = () => retarget(other);
-          if (change === "promise handoff missing")
-            afterIdentity = () => {
-              afterImmediateSource = () => rmSync(join(original, "main.yaml"));
-            };
-          if (change === "promise handoff other YAML")
-            afterIdentity = () => {
-              afterImmediateSource = () => retarget(other);
-            };
-        };
-        pending = editor.applyShared(document.uri, hash(text), "fix", "report");
-      } else {
-        let entered!: () => void;
-        const reached = new Promise<void>((done) => {
-          entered = done;
-        });
-        enter = entered;
-        pending = editor.fixAll(document.uri);
-        await reached;
-        beforeApplyPlan = () => {
-          if (change === "template") retarget(template);
-          if (change === "final identity missing")
-            beforeIdentity = () => rmSync(join(original, "main.yaml"));
-          if (change === "final identity other YAML")
-            afterIdentity = () => retarget(other);
-          if (change === "promise handoff missing")
-            afterIdentity = () => {
-              afterImmediateSource = () => rmSync(join(original, "main.yaml"));
-            };
-          if (change === "promise handoff other YAML")
-            afterIdentity = () => {
-              afterImmediateSource = () => retarget(other);
-            };
-        };
-        release(
-          JSON.stringify({
-            schema_version: 1,
-            path: "roles/demo/defaults/main.yaml",
-            source_sha256: hash(text),
-            status: "ready",
-            edits,
-          }),
-        );
-      }
+      });
       try {
+        let pending: Promise<unknown>;
+        if (operation === "shared") {
+          const reportId = await c.sharedReportId();
+          beforeApplyPlan = () => {
+            if (change === "template") retarget(template);
+            if (change === "final identity missing")
+              beforeIdentity = () => rmSync(join(original, "main.yaml"));
+            if (change === "final identity other YAML")
+              afterIdentity = () => retarget(other);
+            if (change === "promise handoff missing")
+              afterIdentity = () => {
+                afterImmediateSource = () =>
+                  rmSync(join(original, "main.yaml"));
+              };
+            if (change === "promise handoff other YAML")
+              afterIdentity = () => {
+                afterImmediateSource = () => retarget(other);
+              };
+          };
+          pending = c.editor.applyShared(
+            c.document.uri,
+            hash(text),
+            "fix",
+            reportId,
+          );
+        } else {
+          pending = c.editor.fixAll(c.document.uri);
+          await reached;
+          beforeApplyPlan = () => {
+            if (change === "template") retarget(template);
+            if (change === "final identity missing")
+              beforeIdentity = () => rmSync(join(original, "main.yaml"));
+            if (change === "final identity other YAML")
+              afterIdentity = () => retarget(other);
+            if (change === "promise handoff missing")
+              afterIdentity = () => {
+                afterImmediateSource = () =>
+                  rmSync(join(original, "main.yaml"));
+              };
+            if (change === "promise handoff other YAML")
+              afterIdentity = () => {
+                afterImmediateSource = () => retarget(other);
+              };
+          };
+          release(formatWire);
+        }
         await pending;
-        if (applied !== 0)
+        if (c.applied() !== 0)
           mismatches.push(
-            `${operation}: ${change} at final application, received ${applied}`,
+            `${operation}: ${change} at final application, received ${c.applied()}`,
           );
         if (
           change.startsWith("final identity") ||
           change.startsWith("promise handoff")
         )
           assert.equal(
-            finalIdentities,
+            c.finalIdentities(),
             1,
             `${operation}: final application identity`,
           );
         if (change.startsWith("promise handoff"))
-          assert.equal(handoffs, 1, `${operation}: final application handoff`);
+          assert.equal(
+            c.handoffs(),
+            1,
+            `${operation}: final application handoff`,
+          );
       } finally {
+        release?.(formatWire);
         beforeApplyPlan = undefined;
-        formatting.dispose();
+        beforeIdentity = afterIdentity = afterImmediateSource = undefined;
+        await c.close();
         await writeFile(join(original, "main.yaml"), text);
       }
     }

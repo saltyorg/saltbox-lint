@@ -24,13 +24,10 @@ import {
   holdProcessAdmission,
   observeDocumentChange,
 } from "../support/process-admission.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 const jinja = '---\nvalue: "{{ value\n }}"\n';
-async function waitFor(test: () => boolean, message: string) {
-  const deadline = Date.now() + 10000;
-  while (!test() && Date.now() < deadline)
-    await new Promise((r) => setTimeout(r, 25));
-  assert.ok(test(), message);
-}
+const waitFor = (test: () => boolean, message: string) =>
+  waitForCondition(test, message, { timeoutMs: 10000, intervalMs: 25 });
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function diagnostics(uri: vscode.Uri) {
   return vscode.languages

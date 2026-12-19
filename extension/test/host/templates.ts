@@ -23,6 +23,7 @@ import {
   classifyClosedFileEvent,
   observeClosedFileEvent,
 } from "../support/closed-file-event.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 
 async function replace(document: vscode.TextDocument, text: string) {
   const edit = new vscode.WorkspaceEdit();
@@ -48,14 +49,8 @@ function findings(document: vscode.TextDocument) {
     .getDiagnostics(document.uri)
     .filter((item) => item.source === "saltbox-lint");
 }
-async function waitFor(predicate: () => Promise<boolean>, reason: string) {
-  const until = Date.now() + 10000;
-  while (Date.now() < until) {
-    if (await predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.fail(reason);
-}
+const waitFor = (predicate: () => Promise<boolean>, reason: string) =>
+  waitForCondition(predicate, reason, { timeoutMs: 10000, intervalMs: 50 });
 
 export async function runTemplates(parentSignal?: AbortSignal): Promise<void> {
   return withTestResources(

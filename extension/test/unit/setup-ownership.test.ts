@@ -1,38 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { build } from "esbuild";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as vscode from "vscode";
-import type { EditorIntegration } from "../../src/editor.ts";
-import type { RuleHelp } from "../../src/help.ts";
-import type { MarkedRoots } from "../../src/roots.ts";
+import { EditorIntegration, type EditorAdapters } from "../../src/editor.ts";
+import { RuleHelp } from "../../src/help.ts";
+import { MarkedRoots, type RootAdapters } from "../../src/roots.ts";
 import type { ProcessRequest } from "../../src/process.ts";
-import type {
-  ProviderRegistration,
+import {
   updateProviders,
+  type ProviderRegistration,
 } from "../../src/providers.ts";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 import {
   deferred,
   withNavigationFixture,
 } from "../support/navigation-fixture.ts";
-
-const bundled = await build({
-  stdin: {
-    contents:
-      'export { EditorIntegration } from "./src/editor.ts"; export { RuleHelp } from "./src/help.ts"; export { MarkedRoots } from "./src/roots.ts"; export { updateProviders } from "./src/providers.ts";',
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
 
 function fixture(
   fail?: string,
@@ -164,29 +148,30 @@ function fixture(
       registerDocumentFormattingEditProvider: () => acquire("formatter"),
     },
   };
-  const module = {
-    exports: {} as {
-      EditorIntegration: typeof EditorIntegration;
-      RuleHelp: typeof RuleHelp;
-      MarkedRoots: typeof MarkedRoots;
-      updateProviders: typeof updateProviders;
-    },
-  };
-  const nativeRequire = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) => (name === "vscode" ? api : nativeRequire(name)),
-    process,
-    Buffer,
-    AbortController,
-    Error,
-    AggregateError,
-    setTimeout,
-    clearTimeout,
-  });
+  const vscodeApi = api as unknown as VscodeApi;
   return {
-    ...module.exports,
+    EditorIntegration: class extends EditorIntegration {
+      constructor(executable: string, adapters: Partial<EditorAdapters> = {}) {
+        super(executable, { ...adapters, vscode: vscodeApi });
+      }
+    },
+    RuleHelp: class extends RuleHelp {
+      constructor(executable: string) {
+        super(executable, undefined, { vscode: vscodeApi });
+      }
+    },
+    MarkedRoots: class extends MarkedRoots {
+      constructor(
+        onError?: (error: unknown) => void,
+        adapters: Partial<RootAdapters> = {},
+      ) {
+        super(onError, { ...adapters, vscode: vscodeApi });
+      }
+    },
+    updateProviders: (
+      editor: Parameters<typeof updateProviders>[0],
+      registrations: Parameters<typeof updateProviders>[1],
+    ) => updateProviders(editor, registrations, { vscode: vscodeApi }),
     api,
     acquired,
     released,

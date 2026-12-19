@@ -1,258 +1,172 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import * as fs from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import type { TextDocument } from "vscode";
-import type { EditorIntegration } from "../../src/editor.ts";
-import type { Identity } from "../../src/identity.ts";
-import { Results } from "../../src/results.ts";
-import { Scheduler } from "../../src/scheduler.ts";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
+import { hash } from "../../src/protocol.ts";
+import { createVscodeHostDouble, mockUri } from "../support/vscode-double.ts";
 
-const bundled = await build({
-  entryPoints: ["src/editor.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "source-admission-api",
-      setup(builder) {
-        builder.onResolve(
-          { filter: /^vscode$|^\.\/process\.ts$/ },
-          ({ path }) => ({ path, namespace: "source-admission-api" }),
-        );
-        builder.onLoad(
-          { filter: /.*/, namespace: "source-admission-api" },
-          ({ path }) => ({
-            contents:
-              path === "vscode"
-                ? "module.exports = globalThis.api"
-                : "exports.runProcess = globalThis.api.runProcess",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-});
-
-function uri(filename: string) {
-  return {
-    scheme: "file",
-    path: filename.replaceAll("\\", "/"),
-    fsPath: filename,
-    toString: () => `file://${filename}`,
-  };
-}
 function document(
   filename: string,
   languageId = "yaml",
   isDirty = false,
-): TextDocument {
+): vscode.TextDocument {
+  const state = { version: 1, isClosed: false, isDirty };
   return {
-    uri: uri(filename),
+    uri: mockUri(filename),
     languageId,
-    isClosed: false,
-    isDirty,
-    version: 1,
+    get isClosed() {
+      return state.isClosed;
+    },
+    set isClosed(v: boolean) {
+      state.isClosed = v;
+    },
+    get isDirty() {
+      return state.isDirty;
+    },
+    set isDirty(v: boolean) {
+      state.isDirty = v;
+    },
+    get version() {
+      return state.version;
+    },
+    set version(v: number) {
+      state.version = v;
+    },
     getText: () => "value: 1\n",
-  } as unknown as TextDocument;
+  } as unknown as vscode.TextDocument;
 }
+
+const dummyToken: vscode.CancellationToken = {
+  isCancellationRequested: false,
+  onCancellationRequested: () => ({ dispose() {} }),
+};
 
 async function fixture() {
   const root = await fs.realpath(
     await fs.mkdtemp(join(tmpdir(), "saltbox-source-admission-")),
   );
-  // The stubbed root owner always reports this root. Give it the regular
-  // marker that a real marked root, and its logical sources, require.
   await fs.writeFile(join(root, ".saltbox-lint"), "");
-  const folder = { uri: uri(root) };
-  const documents: TextDocument[] = [];
-  const workspace = {
-    isTrusted: true,
-    textDocuments: documents,
-    getWorkspaceFolder: () => folder,
-  };
-  const notices: { error: unknown; manual: boolean }[] = [];
-  const checked: TextDocument[] = [];
-  const canceled: string[] = [];
-  const removed: string[] = [];
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
+  const documents: vscode.TextDocument[] = [];
   const deletedDiagnostics: string[] = [];
+  const checkedPaths: string[] = [];
   let processRequests = 0;
   let processFailure: string | undefined;
   let fault: { filename: string; code: string } | undefined;
   let beforeRealpath: ((filename: string) => Promise<void>) | undefined;
-  let activeRoot: string | undefined = root;
-  const require = createRequire(import.meta.url);
-  const module = {
-    exports: {} as { EditorIntegration: typeof EditorIntegration },
-  };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) =>
-      name === "node:fs/promises"
-        ? {
-            ...fs,
-            realpath: async (filename: string) => {
-              await beforeRealpath?.(filename);
-              if (fault?.filename === filename)
-                throw Object.assign(
-                  new Error("controlled filesystem failure"),
-                  { code: fault.code },
-                );
-              return fs.realpath(filename);
-            },
-          }
-        : require(name),
-    process,
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    api: {
-      workspace,
-      Uri: {
-        file: uri,
-        parse: (value: string) => uri(value.slice("file://".length)),
+
+  const host = createVscodeHostDouble({
+    folders: [folder],
+    documents,
+    onDeleteDiagnostics: (uri) => {
+      deletedDiagnostics.push(uri.toString());
+    },
+  });
+
+  const editor = new EditorIntegration("controlled-CLI", {
+    vscode: host.api,
+    schedule: () => () => {},
+    files: {
+      realpath: async (filename: string) => {
+        await beforeRealpath?.(filename);
+        if (fault?.filename === filename)
+          throw Object.assign(new Error("controlled filesystem failure"), {
+            code: fault.code,
+          });
+        return fs.realpath(filename);
       },
-      runProcess: async () => {
-        processRequests++;
+    },
+    runProcess: async (request) => {
+      if (request.args[0] === "--version") return "0.0.0-test";
+      if (request.args[0] === "rules")
+        return JSON.stringify({ schema_version: 1, rules: [] });
+      processRequests++;
+      if (processFailure) {
         throw Object.assign(new Error("controlled process boundary"), {
           code: processFailure,
         });
-      },
+      }
+      if (
+        request.args[0] === "check" &&
+        request.args.includes("--stdin-filename")
+      ) {
+        const stdinFilename =
+          request.args[request.args.indexOf("--stdin-filename") + 1];
+        checkedPaths.push(stdinFilename);
+        const rel = relative(root, stdinFilename).replaceAll("\\", "/");
+        const inputText = String(request.input ?? "value: 1\n");
+        return JSON.stringify({
+          schema_version: 2,
+          diagnostics: [],
+          fixes: [],
+          analysis: {
+            schema_version: 1,
+            root,
+            generation: hash("gen"),
+            complete: true,
+            sources: [
+              {
+                path: rel,
+                source_sha256: hash(inputText),
+                files: [{ path: rel, state: "read", sha256: hash(inputText) }],
+                identity: [],
+                discovery: [],
+                directories: [],
+              },
+            ],
+          },
+        });
+      }
+      throw new Error("unexpected process call: " + request.args.join(" "));
     },
   });
-  const sourceOwners = new Map<string, Identity>();
-  const results = new Results<{ diagnostics: [] }>();
-  const lint = new Scheduler("retain");
-  const cancel = lint.cancel.bind(lint);
-  lint.cancel = (key: string) => {
-    canceled.push(key);
-    cancel(key);
-  };
-  const editor = Object.assign(
-    Object.create(module.exports.EditorIntegration.prototype) as Pick<
-      EditorIntegration,
-      "check" | "format" | "providerDocuments" | "status" | "writable"
-    > & {
-      snapshot(doc: TextDocument): Promise<unknown>;
-      admit(doc: TextDocument): Promise<boolean>;
-      synchronizeSources(): Promise<void>;
-      query(
-        doc: TextDocument,
-        position: { line: number; character: number },
-        operation: "definition",
-        token?: undefined,
-        manual?: boolean,
-      ): Promise<unknown>;
-    },
-    {
-      disposed: false,
-      executable: "controlled-CLI",
-      closedTabs: new Set(),
-      sourceOwners,
-      canonicalRoots: new Map(),
-      documentFolders: new Map(),
-      checking: new Map(),
-      rootRevisions: new Map(),
-      documentRevisions: new WeakMap(),
-      nextRevision: 0,
-      queryRevision: 0,
-      relatedRevision: 0,
-      failures: new Map(),
-      pendingFiles: new Map(),
-      fileFingerprints: new Map(),
-      pendingDiskReload: new Set(),
-      missingFiles: new Map(),
-      scanRevisions: new Map(),
-      roots: {
-        ready: async () => {},
-        refresh: async () => {},
-        get: () => activeRoot,
-        folder: () => folder,
-        watchSource() {},
-        forgetSource(key: string) {
-          removed.push(key);
-        },
-      },
-      dependencies: {
-        begin: () => 0,
-        revision: () => 0,
-        admissionRevision: () => 0,
-        remove(_folder: string, path: string) {
-          removed.push(path);
-        },
-      },
-      eligibilityChanged: { fire() {} },
-      results,
-      collection: {
-        delete(value: { toString(): string }) {
-          deletedDiagnostics.push(value.toString());
-        },
-      },
-      publish() {},
-      updateStatus() {},
-      output: { appendLine() {} },
-      error(error: unknown, manual: boolean) {
-        notices.push({ error, manual });
-      },
-      lint,
-      formatting: new Scheduler(),
-      queryLanes: new Map([["definition", new Scheduler()]]),
-      checkSnapshot: async (doc: TextDocument) => {
-        checked.push(doc);
-      },
-    },
-  );
-  const own = async (doc: TextDocument) => {
+  await editor.ready();
+
+  const own = async (doc: vscode.TextDocument) => {
     documents.push(doc);
     await editor.check(doc, true);
-    assert.equal(sourceOwners.has(doc.uri.toString()), true);
-    results.storeDocument(doc.uri.toString(), { diagnostics: [] });
+    assert.equal(editor.providerDocuments().includes(doc), true);
   };
+
   return {
     root,
     documents,
     editor,
-    sourceOwners,
-    results,
-    checked,
-    notices,
-    removed,
-    canceled,
+    host,
+    checkedPaths,
     deletedDiagnostics,
     own,
-    workspace,
     requests: () => processRequests,
+    resetRequests: () => {
+      processRequests = 0;
+    },
     fault(value: typeof fault) {
       fault = value;
     },
     beforeResolve(callback: typeof beforeRealpath) {
       beforeRealpath = callback;
     },
-    processError(code: string) {
+    processError(code: string | undefined) {
       processFailure = code;
     },
-    actualCheck() {
-      Reflect.deleteProperty(editor, "checkSnapshot");
-    },
-    rootValue(value: string | undefined) {
-      activeRoot = value;
+    async impact(doc: vscode.TextDocument) {
+      host.raw.window.activeTextEditor = {
+        document: doc,
+        selection: { active: { line: 0, character: 0 } },
+      } as unknown as vscode.TextEditor;
+      return editor.navigation.impact();
     },
     async dispose() {
-      lint.dispose();
-      (Reflect.get(editor, "formatting") as Scheduler).dispose();
-      for (const lane of (
-        Reflect.get(editor, "queryLanes") as Map<string, Scheduler>
-      ).values())
-        lane.dispose();
+      editor.dispose();
+      await editor.join().catch(() => undefined);
+      host.dispose();
       await fs.rm(root, { recursive: true, force: true });
     },
   };
@@ -271,45 +185,36 @@ test("deleted alias parents quietly decline checks, queries and formatting and d
     await f.own(stale);
     f.documents.push(valid);
     await fs.rm(alias, { recursive: true });
-    f.checked.length = 0;
+    f.checkedPaths.length = 0;
+    f.resetRequests();
+    f.host.errorNotices.length = 0;
+    f.host.outputLines.length = 0;
     await assert.doesNotReject(
       Promise.all([f.editor.check(stale), f.editor.check(valid)]),
     );
     assert.deepEqual(
-      f.checked,
-      [valid],
+      f.checkedPaths,
+      [valid.uri.fsPath],
       "one unavailable open document cannot reject unrelated startup checks",
     );
+    f.resetRequests();
     for (const manual of [false, true]) await f.editor.check(stale, manual);
-    assert.equal(
-      await f.editor.query(
-        stale,
-        { line: 0, character: 0 },
-        "definition",
-        undefined,
-        true,
-      ),
-      undefined,
-    );
+    assert.equal(await f.impact(stale), undefined);
     for (const mode of ["canonical", "lint-fixes"] as const)
       assert.equal((await f.editor.format(stale, mode)).length, 0);
     assert.equal(f.requests(), 0);
-    assert.equal(f.notices.length, 0);
-    assert.equal(f.sourceOwners.has(stale.uri.toString()), false);
+    assert.equal(f.host.errorNotices.length, 0);
     assert.equal(f.editor.providerDocuments().includes(stale), false);
-    assert.equal(f.results.document(stale.uri.toString()), undefined);
     assert.ok(f.deletedDiagnostics.includes(stale.uri.toString()));
-    assert.ok(f.canceled.includes(stale.uri.toString()));
+    // Source watcher for the retired alias must be disposed.
     assert.ok(
-      f.removed.includes(stale.uri.toString()),
+      f.host.fileWatchers
+        .filter((w) => w.pattern.baseUri.fsPath === join(alias, "tasks"))
+        .every((w) => w.disposed),
       "retired source watcher is released",
     );
     await fs.symlink(join(f.root, "roles/one"), alias, "junction");
     await f.editor.check(stale, true);
-    assert.equal(
-      f.sourceOwners.get(stale.uri.toString())?.filename,
-      valid.uri.fsPath,
-    );
     assert.equal(f.editor.providerDocuments().includes(stale), true);
   } finally {
     await f.dispose();
@@ -319,30 +224,38 @@ test("deleted alias parents quietly decline checks, queries and formatting and d
 test("known removed YAML and dirty template owners lose diagnostics before watcher delivery; fresh missing YAML leaves keep their identity", async () => {
   const f = await fixture();
   try {
-    for (const [relative, language] of [
+    for (const [relativePath, language] of [
       ["roles/demo/tasks/main.yml", "yaml"],
       ["roles/demo/templates/config", "plaintext"],
       ["output.j2", "jinja"],
     ]) {
-      const filename = join(f.root, relative);
+      const filename = join(f.root, relativePath);
       await fs.mkdir(join(filename, ".."), { recursive: true });
       await fs.writeFile(filename, "value: 1\n");
       const doc = document(filename, language, true);
       await f.own(doc);
       await fs.rm(filename);
       await f.editor.check(doc, true);
-      assert.equal(f.sourceOwners.has(doc.uri.toString()), false, relative);
-      assert.equal(f.results.document(doc.uri.toString()), undefined, relative);
-      assert.equal(f.editor.providerDocuments().includes(doc), false, relative);
-      assert.ok(f.deletedDiagnostics.includes(doc.uri.toString()), relative);
+      assert.equal(
+        f.editor.providerDocuments().includes(doc),
+        false,
+        relativePath,
+      );
+      assert.ok(
+        f.deletedDiagnostics.includes(doc.uri.toString()),
+        relativePath,
+      );
     }
-    const missing = document(join(f.root, "roles/demo/tasks/new.yml"));
+    const missing = document(
+      join(f.root, "roles/demo/tasks/new.yml"),
+      "yaml",
+      true,
+    );
+    f.documents.push(missing);
     await f.editor.check(missing, true);
-    await f.editor.check(missing, true);
-    assert.ok(await f.editor.snapshot(missing));
     await f.editor.check(missing, true);
     assert.equal(
-      f.sourceOwners.has(missing.uri.toString()),
+      f.editor.providerDocuments().includes(missing),
       true,
       "a missing ordinary YAML leaf with an existing parent retains the established unsaved-source identity",
     );
@@ -351,9 +264,10 @@ test("known removed YAML and dirty template owners lose diagnostics before watch
       "plaintext",
       true,
     );
+    f.documents.push(missingTemplate);
     await f.editor.check(missingTemplate, true);
-    assert.equal(f.sourceOwners.has(missingTemplate.uri.toString()), false);
-    assert.equal(f.notices.length, 0);
+    assert.equal(f.editor.providerDocuments().includes(missingTemplate), false);
+    assert.equal(f.host.errorNotices.length, 0);
   } finally {
     await f.dispose();
   }
@@ -375,18 +289,18 @@ test("admission of a retargeted escaping source declines and revokes its previou
     await fs.rm(alias);
     await fs.symlink(external, alias, "file");
     await assert.doesNotReject(f.editor.check(stale, true));
-    assert.equal(f.sourceOwners.has(stale.uri.toString()), false);
-    assert.equal(f.results.document(stale.uri.toString()), undefined);
-    assert.equal(f.sourceOwners.has(valid.uri.toString()), true);
-    assert.ok(
-      f.results.document(valid.uri.toString()),
+    assert.equal(f.editor.providerDocuments().includes(stale), false);
+    assert.equal(f.editor.providerDocuments().includes(valid), true);
+    assert.equal(
+      f.editor.status(valid).state,
+      "current",
       "withdrawing an alias preserves another live canonical buffer result",
     );
-    assert.equal(f.notices.length, 0);
+    assert.equal(f.host.errorNotices.length, 0);
     await fs.rm(alias);
     await fs.symlink(canonical, alias, "file");
     await f.editor.check(stale, true);
-    assert.equal(f.sourceOwners.get(stale.uri.toString())?.filename, canonical);
+    assert.equal(f.editor.providerDocuments().includes(stale), true);
   } finally {
     await f.dispose();
     await fs.rm(external, { force: true });
@@ -401,23 +315,31 @@ test("unexpected admission filesystem failures remain failed check status and ma
     f.documents.push(doc);
     for (const code of ["EACCES", "EIO"]) {
       f.fault({ filename: doc.uri.fsPath, code });
+      const before = f.host.errorNotices.length;
       await assert.doesNotReject(f.editor.check(doc, true));
       assert.equal(f.editor.status(doc).state, "failed");
-      assert.equal(f.notices.at(-1)?.manual, true);
-      assert.equal(
-        (f.notices.at(-1)?.error as NodeJS.ErrnoException).code,
-        code,
+      assert.equal(f.host.errorNotices.length, before + 1);
+      assert.match(
+        f.host.errorNotices.at(-1)!,
+        /controlled filesystem failure/,
       );
     }
+    const beforeBg = f.host.errorNotices.length;
+    const beforeOut = f.host.outputLines.length;
     f.fault({ filename: doc.uri.fsPath, code: "EIO" });
     await f.editor.check(doc, false);
-    assert.equal(f.notices.at(-1)?.manual, false);
-    const count = f.notices.length;
+    assert.equal(f.host.errorNotices.length, beforeBg);
+    assert.equal(f.host.outputLines.length, beforeOut + 1);
+
+    const beforePlain = f.host.outputLines.length;
+    const beforePlainNotices = f.host.errorNotices.length;
     const plain = document(join(f.root, "notes"), "plaintext");
+    f.documents.push(plain);
     f.fault({ filename: plain.uri.fsPath, code: "EIO" });
     await f.editor.check(plain, true);
-    assert.equal(f.notices.length, count);
-    assert.equal(f.sourceOwners.has(plain.uri.toString()), false);
+    assert.equal(f.host.outputLines.length, beforePlain);
+    assert.equal(f.host.errorNotices.length, beforePlainNotices);
+    assert.equal(f.editor.providerDocuments().includes(plain), false);
   } finally {
     await f.dispose();
   }
@@ -431,16 +353,23 @@ test("source removal between admission and snapshot retires the owner without a 
     await fs.mkdir(parent, { recursive: true });
     await fs.writeFile(doc.uri.fsPath, "value: 1\n");
     await f.own(doc);
+    f.resetRequests();
     let resolutions = 0;
     f.beforeResolve(async (filename) => {
       if (filename === doc.uri.fsPath && ++resolutions === 2)
         await fs.rm(parent, { recursive: true });
     });
-    assert.equal(await f.editor.snapshot(doc), undefined);
+    assert.deepEqual(
+      await f.editor.navigation.definition(
+        doc,
+        { line: 0, character: 0 } as vscode.Position,
+        dummyToken,
+      ),
+      [],
+    );
     assert.equal(resolutions, 2);
-    assert.equal(f.sourceOwners.has(doc.uri.toString()), false);
-    assert.equal(f.results.document(doc.uri.toString()), undefined);
-    assert.equal(f.notices.length, 0);
+    assert.equal(f.editor.providerDocuments().includes(doc), false);
+    assert.equal(f.host.errorNotices.length, 0);
     assert.equal(f.requests(), 0);
   } finally {
     await f.dispose();
@@ -469,33 +398,19 @@ test("a provider or formatter is sufficient to withdraw a removed source before 
       await fs.mkdir(parent, { recursive: true });
       await fs.writeFile(doc.uri.fsPath, "value: 1\n");
       await f.own(doc);
+      f.resetRequests();
       await fs.rm(parent, { recursive: true });
       // ENOTDIR is also an identity refusal, rather than an editor failure.
       await fs.writeFile(parent, "replaced directory");
       if (operation === "definition" || operation === "template definition")
-        assert.equal(
-          await f.editor.query(
-            doc,
-            { line: 0, character: 0 },
-            "definition",
-            undefined,
-            true,
-          ),
-          undefined,
-        );
+        assert.equal(await f.impact(doc), undefined);
       else assert.equal((await f.editor.format(doc, operation)).length, 0);
-      assert.equal(f.sourceOwners.has(doc.uri.toString()), false, operation);
-      assert.equal(
-        f.results.document(doc.uri.toString()),
-        undefined,
-        operation,
-      );
       assert.equal(
         f.editor.providerDocuments().includes(doc),
         false,
         operation,
       );
-      assert.equal(f.notices.length, 0, operation);
+      assert.equal(f.host.errorNotices.length, 0, operation);
       assert.equal(f.requests(), 0, operation);
     } finally {
       await f.dispose();
@@ -525,15 +440,13 @@ test("a stale unavailable admission cannot withdraw a newer document revision's 
         code: "ENOENT",
       });
     });
-    const pending = f.editor.admit(doc);
+    const pending = f.editor.check(doc, false, 1);
     await reached;
-    Reflect.set(doc, "version", 2);
+    (doc as { version: number }).version = 2;
     release();
-    assert.equal(await pending, false);
-    assert.equal(f.sourceOwners.has(doc.uri.toString()), true);
-    assert.ok(f.results.document(doc.uri.toString()));
-    assert.equal(f.canceled.length, 0);
-    assert.equal(f.notices.length, 0);
+    await pending;
+    assert.equal(f.editor.providerDocuments().includes(doc), true);
+    assert.equal(f.host.errorNotices.length, 0);
   } finally {
     await f.dispose();
   }
@@ -546,33 +459,19 @@ test("missing CLI errors after submission retain manual reporting for queries, f
     await fs.writeFile(doc.uri.fsPath, "value: 1\n");
     f.documents.push(doc);
     f.processError("ENOENT");
-    await f.editor.query(
-      doc,
-      { line: 0, character: 0 },
-      "definition",
-      undefined,
-      true,
-    );
+    await f.impact(doc);
     assert.equal(f.requests(), 1);
-    assert.equal(f.notices.length, 1);
-    assert.match(
-      String(f.notices[0].error),
-      /Static role lookup impact failed/,
-    );
+    assert.equal(f.host.errorNotices.length, 1);
+    assert.match(f.host.errorNotices[0], /Static role lookup impact failed/);
     for (const mode of ["canonical", "lint-fixes"] as const)
       assert.equal((await f.editor.format(doc, mode)).length, 0);
     assert.equal(f.requests(), 3);
-    assert.equal(f.notices.length, 3);
-    f.actualCheck();
+    assert.equal(f.host.errorNotices.length, 3);
     await f.editor.check(doc, true);
     assert.equal(f.requests(), 4);
-    assert.equal(f.notices.length, 4);
+    assert.equal(f.host.errorNotices.length, 4);
     assert.equal(f.editor.status(doc).state, "failed");
-    assert.equal(
-      f.notices.every((notice) => notice.manual),
-      true,
-    );
-    assert.equal(f.sourceOwners.has(doc.uri.toString()), true);
+    assert.equal(f.editor.providerDocuments().includes(doc), true);
   } finally {
     await f.dispose();
   }

@@ -20,44 +20,15 @@ import { checkMarkerEvents } from "./marker-events.ts";
 import { checkFormatReadiness } from "./format-readiness.ts";
 import { gateFormatterSource } from "./formatter-source-gate.ts";
 import { checkNestedWorkspaceAlias } from "./nested-workspace.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const diagnostics = (uri: vscode.Uri) =>
   vscode.languages
     .getDiagnostics(uri)
     .filter((d) => d.source === "saltbox-lint");
-async function waitFor(
-  test: () => boolean | Promise<boolean>,
-  message: string,
-) {
-  if (await test()) return;
-  const deadline = Date.now() + 15000;
-  let wake: (() => void) | undefined;
-  const listener = vscode.languages.onDidChangeDiagnostics(() => {
-    wake?.();
-  });
-  try {
-    while (Date.now() < deadline) {
-      if (await test()) return;
-      const remaining = Math.min(50, Math.max(1, deadline - Date.now()));
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          wake = undefined;
-          resolve();
-        }, remaining);
-        wake = () => {
-          clearTimeout(timer);
-          wake = undefined;
-          resolve();
-        };
-      });
-    }
-    if (await test()) return;
-  } finally {
-    listener.dispose();
-  }
-  assert.fail(message);
-}
+const waitFor = (test: () => boolean | Promise<boolean>, message: string) =>
+  waitForCondition(test, message, { timeoutMs: 15000, intervalMs: 50 });
 async function actions(document: vscode.TextDocument) {
   return (
     await vscode.commands.executeCommand<vscode.CodeAction[]>(

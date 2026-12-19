@@ -22,13 +22,10 @@ import { MarkedRoots } from "../../src/roots.ts";
 import { withTestResources } from "../support/test-resources.ts";
 import { ownJoinedResource } from "../support/host-resources.ts";
 import { componentUI } from "../support/component-ui.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 
-async function waitFor(predicate: () => boolean, message: string) {
-  const deadline = Date.now() + 15000;
-  while (!predicate() && Date.now() < deadline)
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  assert.ok(predicate(), message);
-}
+const waitFor = (predicate: () => boolean, message: string) =>
+  waitForCondition(predicate, message, { timeoutMs: 15000, intervalMs: 25 });
 
 interface MarkerEvents {
   source: vscode.Uri;

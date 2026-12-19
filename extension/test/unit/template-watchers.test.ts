@@ -1,36 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import { mkdtemp, mkdir, writeFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import type { MarkedRoots } from "../../src/roots.ts";
+import { MarkedRoots } from "../../src/roots.ts";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 import type { Uri } from "vscode";
-
-const bundled = await build({
-  entryPoints: ["src/roots.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "watcher-api",
-      setup(builder) {
-        builder.onResolve({ filter: /^vscode$/ }, () => ({
-          path: "vscode",
-          namespace: "watcher-api",
-        }));
-        builder.onLoad({ filter: /.*/, namespace: "watcher-api" }, () => ({
-          contents: "module.exports = globalThis.api",
-          loader: "js",
-        }));
-      },
-    },
-  ],
-});
 
 class Emitter<T> {
   private listeners = new Set<(value: T) => void>();
@@ -64,57 +39,50 @@ test("template watches include standalone primaries and exact narrowed-root sour
     deleted: Emitter<Uri>;
     disposed: boolean;
   }[] = [];
-  const module = { exports: {} as { MarkedRoots: typeof MarkedRoots } };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    process,
-    api: {
-      Uri: { file: uri },
-      EventEmitter: Emitter,
-      Disposable: {
-        from: (...items: { dispose(): void }[]) => ({
-          dispose() {
-            for (const item of items) item.dispose();
-          },
-        }),
-      },
-      RelativePattern: class {
+  const api = {
+    Uri: { file: uri },
+    EventEmitter: Emitter,
+    Disposable: {
+      from: (...items: { dispose(): void }[]) => ({
+        dispose() {
+          for (const item of items) item.dispose();
+        },
+      }),
+    },
+    RelativePattern: class {
+      base: { fsPath: string };
+      pattern: string;
+      constructor(base: { fsPath: string }, pattern: string) {
+        this.base = base;
+        this.pattern = pattern;
+      }
+    },
+    workspace: {
+      workspaceFolders: [folder],
+      getConfiguration: () => ({ get: () => configured }),
+      createFileSystemWatcher(pattern: {
         base: { fsPath: string };
         pattern: string;
-        constructor(base: { fsPath: string }, pattern: string) {
-          this.base = base;
-          this.pattern = pattern;
-        }
-      },
-      workspace: {
-        workspaceFolders: [folder],
-        getConfiguration: () => ({ get: () => configured }),
-        createFileSystemWatcher(pattern: {
-          base: { fsPath: string };
-          pattern: string;
-        }) {
-          const watcher = {
-            base: pattern.base.fsPath,
-            pattern: pattern.pattern,
-            deleted: new Emitter<Uri>(),
-            disposed: false,
-          };
-          watchers.push(watcher);
-          return {
-            dispose() {
-              watcher.disposed = true;
-            },
-            onDidCreate: () => ({ dispose() {} }),
-            onDidChange: () => ({ dispose() {} }),
-            onDidDelete: watcher.deleted.event,
-          };
-        },
+      }) {
+        const watcher = {
+          base: pattern.base.fsPath,
+          pattern: pattern.pattern,
+          deleted: new Emitter<Uri>(),
+          disposed: false,
+        };
+        watchers.push(watcher);
+        return {
+          dispose() {
+            watcher.disposed = true;
+          },
+          onDidCreate: () => ({ dispose() {} }),
+          onDidChange: () => ({ dispose() {} }),
+          onDidDelete: watcher.deleted.event,
+        };
       },
     },
-  });
-  const roots = new module.exports.MarkedRoots();
+  } as unknown as VscodeApi;
+  const roots = new MarkedRoots(undefined, { vscode: api });
   try {
     await mkdir(narrow, { recursive: true });
     await writeFile(join(root, ".saltbox-lint"), "");

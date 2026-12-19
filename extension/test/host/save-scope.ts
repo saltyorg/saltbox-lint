@@ -23,6 +23,7 @@ import { SubcaseFailures } from "../support/subcase-failures.ts";
 import { diagnosticSourceFacts } from "../support/diagnostic-source-facts.ts";
 import { reportStartupFailure } from "./startup-failure.ts";
 import { holdClosedFileEvents } from "../support/closed-file-controls.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 import {
   failureReason,
   logFailureEvidence,
@@ -76,11 +77,8 @@ const findings = (uri: vscode.Uri) =>
   vscode.languages
     .getDiagnostics(uri)
     .filter((d) => d.source === "saltbox-lint");
-async function waitFor(predicate: () => boolean, message: string) {
-  const deadline = Date.now() + 10000;
-  while (!predicate() && Date.now() < deadline) await pause(25);
-  assert.ok(predicate(), message);
-}
+const waitFor = (predicate: () => boolean, message: string) =>
+  waitForCondition(predicate, message, { timeoutMs: 10000, intervalMs: 25 });
 async function replace(document: vscode.TextDocument, text: string) {
   const edit = new vscode.WorkspaceEdit();
   edit.replace(

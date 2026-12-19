@@ -1,32 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { build } from "esbuild";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { runProfile } from "../host/profile.ts";
-import type {
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import { runProfile } from "../host/profile.ts";
+import {
   runQualification,
   observeQualificationProcesses,
+  type QualificationProcessAdapters,
 } from "../host/qualification.ts";
 import { deferred } from "../support/navigation-fixture.ts";
-
-const bundle = await build({
-  stdin: {
-    contents:
-      'export { runProfile } from "./test/host/profile.ts"; export { runQualification, observeQualificationProcesses } from "./test/host/qualification.ts";',
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
 
 function contains(error: unknown, expected: Error): boolean {
   return (
@@ -38,29 +23,22 @@ function contains(error: unknown, expected: Error): boolean {
 }
 
 function load(api: unknown, env: NodeJS.ProcessEnv = {}) {
-  const module = {
-    exports: {} as {
-      runProfile: typeof runProfile;
-      runQualification: typeof runQualification;
-      observeQualificationProcesses: typeof observeQualificationProcesses;
-    },
+  const vscodeApi = api as VscodeApi;
+  return {
+    runProfile: (signal?: AbortSignal) =>
+      runProfile(signal, { vscode: vscodeApi, env }),
+    runQualification: (
+      signal?: AbortSignal,
+      adapters: Partial<QualificationProcessAdapters> = {},
+    ) =>
+      runQualification(signal, {
+        ...adapters,
+        vscode: vscodeApi,
+        env,
+        platform: "linux",
+      }),
+    observeQualificationProcesses,
   };
-  const nativeRequire = createRequire(import.meta.url);
-  runInNewContext(bundle.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) => (name === "vscode" ? api : nativeRequire(name)),
-    process: { ...process, platform: "linux", env },
-    Buffer,
-    AbortController,
-    Error,
-    AggregateError,
-    setTimeout,
-    clearTimeout,
-    console,
-    performance,
-  });
-  return module.exports;
 }
 
 function fixture(stage: "activation" | "write") {

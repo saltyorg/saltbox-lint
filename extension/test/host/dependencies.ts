@@ -21,6 +21,7 @@ import {
 import { diagnosticCode } from "./diagnostic-code.ts";
 import { observeClosedFileDeliveries } from "../support/closed-file-controls.ts";
 import { diagnosticSourceFacts } from "../support/diagnostic-source-facts.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 import * as vscode from "vscode";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -55,14 +56,10 @@ const renderer = (uri: vscode.Uri) =>
   findings(uri).some(
     (item) => diagnosticCode(item) === "traefik-renderer-contract",
   );
-async function waitFor(
+const waitFor = (
   predicate: () => boolean | Promise<boolean>,
   message: string,
-) {
-  const deadline = Date.now() + 15000;
-  while (!(await predicate()) && Date.now() < deadline) await pause(25);
-  assert.ok(await predicate(), message);
-}
+) => waitForCondition(predicate, message, { timeoutMs: 15000, intervalMs: 25 });
 async function replace(document: vscode.TextDocument, text: string) {
   const edit = new vscode.WorkspaceEdit();
   edit.replace(

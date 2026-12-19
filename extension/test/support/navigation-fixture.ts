@@ -1,6 +1,3 @@
-import { build } from "esbuild";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import {
   mkdtemp,
   mkdir,
@@ -12,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type * as vscode from "vscode";
-import type { EditorIntegration, EditorAdapters } from "../../src/editor.ts";
+import { EditorIntegration, type EditorAdapters } from "../../src/editor.ts";
 import type { ProcessRequest } from "../../src/process.ts";
 import type {
   QueryReport,
@@ -21,10 +18,11 @@ import type {
 import { hash } from "../../src/protocol.ts";
 import { TestResources, withTestResources } from "./test-resources.ts";
 import { ownJoinedResource } from "./host-resources.ts";
-import type {
-  ProviderRegistration,
+import {
   updateProviders,
+  type ProviderRegistration,
 } from "../../src/providers.ts";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 
 export const sourceText =
   "value: \"{{ lookup('role_var', '_port', role='target') }}\"\n";
@@ -39,37 +37,6 @@ export function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-
-const bundle = build({
-  stdin: {
-    contents:
-      'export { EditorIntegration } from "./src/editor.ts"; export { updateProviders } from "./src/providers.ts";',
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "vscode-runtime-adapter",
-      setup(builder) {
-        builder.onResolve({ filter: /^vscode$/ }, () => ({
-          path: "vscode",
-          namespace: "vscode-runtime-adapter",
-        }));
-        builder.onLoad(
-          { filter: /.*/, namespace: "vscode-runtime-adapter" },
-          () => ({
-            contents: "module.exports = globalThis.vscodeAdapter",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-}).then((result) => result.outputFiles[0].text);
 
 class Disposable {
   private readonly release: () => void;
@@ -417,30 +384,14 @@ export async function withNavigationFixture<T>(
         showTextDocument: async () => undefined,
       },
     };
-    const module = {
-      exports: {} as {
-        EditorIntegration: typeof EditorIntegration;
-        updateProviders: typeof updateProviders;
-      },
-    };
-    runInNewContext(await bundle, {
-      module,
-      exports: module.exports,
-      require: createRequire(import.meta.url),
-      process,
-      Buffer,
-      AbortController,
-      Error,
-      AggregateError,
-      setTimeout: options.timers?.setTimeout ?? setTimeout,
-      clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
-      vscodeAdapter: api,
-    });
+    const vscodeApi = api as unknown as VscodeApi;
     const editor = ownJoinedResource(
       resources,
       "navigation adapter",
-      new module.exports.EditorIntegration("fixture-cli", {
+      new EditorIntegration("fixture-cli", {
         ...adapters,
+        vscode: vscodeApi,
+        liveTimers: options.timers,
         runProcess: async (request, signal, observeFailure) => {
           if (
             !(options.acceptedOperations ?? ["query"]).includes(request.args[0])
@@ -525,7 +476,7 @@ export async function withNavigationFixture<T>(
       position: document.positionAt(sourceText.indexOf("_port") + 2),
       wire,
       refreshProviders: () =>
-        module.exports.updateProviders(editor, registrations),
+        updateProviders(editor, registrations, { vscode: vscodeApi }),
       formatter: () => {
         if (!registrations.has(document.uri.toString())) return;
         return formatters.find((registration) => {

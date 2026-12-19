@@ -4,12 +4,10 @@ import {
   captureLiveFailure,
   finishLiveFailure,
 } from "../support/live-controls.ts";
-import { createRequire } from "node:module";
-import { build } from "esbuild";
-import type { replaceLiveBuffer } from "../host/live-editor.ts";
+import { replaceLiveBuffer } from "../host/live-editor.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runInNewContext } from "node:vm";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 import {
   createLiveControlEvidence,
   captureLiveInvocationFailure,
@@ -287,71 +285,40 @@ test("actual applyEdit wrapper preserves arguments and default absent collector 
     positionAt: (offset: number) => offset,
   };
   const replacements: unknown[][] = [];
-  const bundled = await build({
-    entryPoints: ["test/host/live-editor.ts"],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    plugins: [
-      {
-        name: "live-editor-api",
-        setup(builder) {
-          builder.onResolve({ filter: /^vscode$/ }, () => ({
-            path: "vscode",
-            namespace: "live-api",
-          }));
-          builder.onLoad({ filter: /.*/, namespace: "live-api" }, () => ({
-            contents: "module.exports = globalThis.api",
-            loader: "js",
-          }));
-        },
-      },
-    ],
-  });
-  const module = {
-    exports: {} as { replaceLiveBuffer: typeof replaceLiveBuffer },
-  };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    Error,
-    Buffer,
-    api: {
-      WorkspaceEdit: class {
-        replace(...args: unknown[]) {
-          replacements.push(args);
-        }
-      },
-      Range: class {
-        readonly start: number;
-        readonly end: number;
-        constructor(start: number, end: number) {
-          this.start = start;
-          this.end = end;
-        }
-      },
-      workspace: {
-        applyEdit: async () => {
-          calls++;
-          return true;
-        },
+  const api = {
+    WorkspaceEdit: class {
+      replace(...args: unknown[]) {
+        replacements.push(args);
+      }
+    },
+    Range: class {
+      readonly start: number;
+      readonly end: number;
+      constructor(start: number, end: number) {
+        this.start = start;
+        this.end = end;
+      }
+    },
+    workspace: {
+      applyEdit: async () => {
+        calls++;
+        return true;
       },
     },
-  });
+  } as unknown as VscodeApi;
   const replace = (
     document: unknown,
     text: string,
     name: import("../host/live-control-vocabulary.ts").LiveOperationName,
     evidence: undefined,
   ) =>
-    module.exports.replaceLiveBuffer(
+    replaceLiveBuffer(
       document as import("vscode").TextDocument,
       text,
       name,
       evidence,
       control.bounded,
+      api,
     );
   await replace(document, "replacement", "default-off-edit", undefined);
   assert.equal(calls, 1);

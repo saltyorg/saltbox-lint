@@ -1,23 +1,26 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import { tabDocumentUris } from "../../src/editor.ts";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
 import { closeTabs } from "./close-tabs.ts";
 
 export async function closeEditorTabs(
   signal: AbortSignal,
   ownedUris?: readonly vscode.Uri[],
+  api: VscodeApi = runtimeVscode(),
+  log: (line: string) => void = console.log,
 ): Promise<void> {
   const owned = ownedUris && new Set(ownedUris.map((uri) => uri.toString()));
   const tabs = () =>
-    vscode.window.tabGroups.all.flatMap((group) =>
+    api.window.tabGroups.all.flatMap((group) =>
       group.tabs.filter(
         (tab) =>
           owned === undefined ||
-          tabDocumentUris(tab).some((uri) => owned.has(uri.toString())),
+          tabDocumentUris(tab, api).some((uri) => owned.has(uri.toString())),
       ),
     );
   const before = tabs().map((tab) => ({
     viewColumn: tab.group.viewColumn,
-    uris: tabDocumentUris(tab).map((uri) => uri.toString()),
+    uris: tabDocumentUris(tab, api).map((uri) => uri.toString()),
   }));
   let stage = "start";
   let expected: vscode.TextDocument | undefined;
@@ -27,7 +30,7 @@ export async function closeEditorTabs(
     if (reported) return;
     reported = true;
     try {
-      const active = vscode.window.activeTextEditor?.document;
+      const active = api.window.activeTextEditor?.document;
       console.error(
         "SALTBOX_EDITOR_TAB_CLEANUP " +
           JSON.stringify({
@@ -50,7 +53,7 @@ export async function closeEditorTabs(
                 activeGroup: tab.group.isActive,
                 activeTab: tab.isActive,
                 dirty: tab.isDirty,
-                uris: tabDocumentUris(tab).map((uri) => uri.toString()),
+                uris: tabDocumentUris(tab, api).map((uri) => uri.toString()),
               })),
           }),
       );
@@ -66,35 +69,35 @@ export async function closeEditorTabs(
         key: (tab) => {
           const input = tab.input;
           const value =
-            input instanceof vscode.TabInputText
+            input instanceof api.TabInputText
               ? ["text", input.uri.toString()]
-              : input instanceof vscode.TabInputTextDiff
+              : input instanceof api.TabInputTextDiff
                 ? [
                     "text-diff",
                     input.original.toString(),
                     input.modified.toString(),
                   ]
-                : input instanceof vscode.TabInputNotebook
+                : input instanceof api.TabInputNotebook
                   ? ["notebook", input.notebookType, input.uri.toString()]
-                  : input instanceof vscode.TabInputNotebookDiff
+                  : input instanceof api.TabInputNotebookDiff
                     ? [
                         "notebook-diff",
                         input.notebookType,
                         input.original.toString(),
                         input.modified.toString(),
                       ]
-                    : input instanceof vscode.TabInputCustom
+                    : input instanceof api.TabInputCustom
                       ? ["custom", input.viewType, input.uri.toString()]
-                      : input instanceof vscode.TabInputWebview
+                      : input instanceof api.TabInputWebview
                         ? ["webview", input.viewType, tab.label]
-                        : input instanceof vscode.TabInputTerminal
+                        : input instanceof api.TabInputTerminal
                           ? ["terminal", tab.label]
                           : ["other", tab.label];
           return JSON.stringify([tab.group.viewColumn, ...value]);
         },
         dirtyDocuments: (tab) => {
-          const dirty = tabDocumentUris(tab).flatMap((uri) => {
-            const document = vscode.workspace.textDocuments.find(
+          const dirty = tabDocumentUris(tab, api).flatMap((uri) => {
+            const document = api.workspace.textDocuments.find(
               (source) => source.uri.toString() === uri.toString(),
             );
             return document?.isDirty ? [document] : [];
@@ -111,33 +114,33 @@ export async function closeEditorTabs(
         activeDocumentTab: (document) => {
           stage = "await-activation";
           expected = document;
-          const tab = vscode.window.tabGroups.all.find(
+          const tab = api.window.tabGroups.all.find(
             (group) => group.isActive,
           )?.activeTab;
           return tab &&
-            vscode.window.activeTextEditor?.document === document &&
-            tabDocumentUris(tab).some(
+            api.window.activeTextEditor?.document === document &&
+            tabDocumentUris(tab, api).some(
               (uri) => uri.toString() === document.uri.toString(),
             )
             ? tab
             : undefined;
         },
         onChange: (listener) =>
-          vscode.Disposable.from(
-            vscode.window.tabGroups.onDidChangeTabs((event) =>
+          api.Disposable.from(
+            api.window.tabGroups.onDidChangeTabs((event) =>
               listener({ closed: event.closed }),
             ),
-            vscode.window.tabGroups.onDidChangeTabGroups((event) =>
+            api.window.tabGroups.onDidChangeTabGroups((event) =>
               listener({ closed: event.closed.flatMap((group) => group.tabs) }),
             ),
-            vscode.window.onDidChangeActiveTextEditor(() =>
+            api.window.onDidChangeActiveTextEditor(() =>
               listener({ closed: [] }),
             ),
           ),
         showDocument: async (document, tab) => {
           stage = "show-document";
           expected = document;
-          const editor = await vscode.window.showTextDocument(document, {
+          const editor = await api.window.showTextDocument(document, {
             viewColumn: tab.group.viewColumn,
             preview: false,
           });
@@ -149,14 +152,14 @@ export async function closeEditorTabs(
         },
         discardActive: async () => {
           stage = "discard-active";
-          await vscode.commands.executeCommand(
+          await api.commands.executeCommand(
             "workbench.action.revertAndCloseActiveEditor",
           );
           stage = "discard-returned";
         },
         closeClean: async (tab) => {
           stage = "close-clean";
-          const closed = await vscode.window.tabGroups.close(tab, true);
+          const closed = await api.window.tabGroups.close(tab, true);
           stage = "close-returned";
           return closed;
         },
@@ -179,7 +182,7 @@ export async function closeEditorTabs(
     const after = tabs();
     if (after.length)
       throw new Error("Owned fixture tabs remain after closure");
-    console.log(
+    log(
       "SALTBOX_EDITOR_TABS " +
         JSON.stringify({
           scope: "owned-fixture",

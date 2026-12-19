@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import {
   lstat,
   mkdir,
@@ -17,9 +15,9 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import type { Uri, TextDocument } from "vscode";
-import type { validateNavigation } from "../../src/navigation.ts";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
+import { validateNavigation } from "../../src/navigation.ts";
 import type { QueryReport } from "../../src/navigation-protocol.ts";
 import { SnapshotIndex, hash } from "../../src/protocol.ts";
 import {
@@ -27,15 +25,8 @@ import {
   observationFingerprint,
   observeAnalysis,
 } from "../../src/observations.ts";
+import { createVscodeHostDouble, mockUri } from "../support/vscode-double.ts";
 
-const bundled = await build({
-  entryPoints: ["src/navigation.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
 const sourcePath = "roles/navsource/tasks/main.yml";
 const owner = "roles/readonly/defaults/reverse.yml";
 const alias = "roles/readonly/templates/reverse.yaml";
@@ -43,30 +34,7 @@ const primary =
   "# 😀é\r\n- debug: {msg: \"😀 {{ lookup('role_var', '_port', role='navtarget') }}\"}\r\n";
 const text =
   "readonly_role_value: \"{{ value\n }}\"\nlookup: \"{{ lookup('role_var', '_port', role='navtarget') }}\"\n";
-function uri(filename: string) {
-  return {
-    scheme: "file",
-    path: filename,
-    fsPath: filename,
-    toString: () => "file://" + filename,
-  };
-}
-class Range {
-  start: { line: number; character: number };
-  end: { line: number; character: number };
-  constructor(a: number, b: number, c: number, d: number) {
-    this.start = { line: a, character: b };
-    this.end = { line: c, character: d };
-  }
-}
-class Location {
-  readonly uri: Uri;
-  readonly range: Range;
-  constructor(uri: Uri, range: Range) {
-    this.uri = uri;
-    this.range = range;
-  }
-}
+
 async function fixture() {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), "saltbox-navigation-target-alias-")),
@@ -81,7 +49,6 @@ async function fixture() {
     "owned-admin",
   ])
     await mkdir(join(root, directory), { recursive: true });
-  // The stubbed root owner stands for a marked root; requests pin its marker.
   await writeFile(join(root, ".saltbox-lint"), "");
   await writeFile(join(root, sourcePath), primary);
   await writeFile(join(root, owner), text);
@@ -146,35 +113,9 @@ async function fixture() {
       ],
     },
   };
-  const documents: TextDocument[] = [];
+  const documents: vscode.TextDocument[] = [];
+  const host = createVscodeHostDouble({ documents });
   let afterRead: ((filename: string) => Promise<void>) | undefined;
-  const module = {
-    exports: {} as { validateNavigation: typeof validateNavigation },
-  };
-  const originalRequire = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    Buffer,
-    require: (name: string) =>
-      name === "vscode"
-        ? {
-            Uri: { file: uri },
-            Range,
-            Location,
-            workspace: { textDocuments: documents },
-          }
-        : name === "node:fs/promises"
-          ? {
-              ...originalRequire(name),
-              readFile: async (filename: string) => {
-                const bytes = await readFile(filename);
-                await afterRead?.(filename);
-                return bytes;
-              },
-            }
-          : originalRequire(name),
-  });
   const observed = await observeAnalysis(
     report.dependencies,
     new Set([sourcePath]),
@@ -184,13 +125,22 @@ async function fixture() {
   );
   assert.equal(observed.changed.size, 0);
   const validate = (useAliases = true) =>
-    module.exports.validateNavigation(
+    validateNavigation(
       report,
       primary,
       new SnapshotIndex(primary),
-      uri(join(root, sourcePath)) as unknown as Uri,
+      mockUri(join(root, sourcePath)),
       undefined,
       useAliases ? observed.aliases : undefined,
+      undefined,
+      {
+        vscode: host.api,
+        readFile: (async (filename: string) => {
+          const bytes = await readFile(filename);
+          await afterRead?.(filename);
+          return bytes;
+        }) as typeof readFile,
+      },
     );
   return {
     root,
@@ -208,6 +158,7 @@ async function fixture() {
       await symlink(destination, join(root, alias), "file");
     },
     cleanup: async () => {
+      host.dispose();
       await rm(root, { recursive: true, force: true });
       await rm(displacedRoot, { recursive: true, force: true });
       await rm(external, { force: true });
@@ -236,11 +187,11 @@ test("saved lexical reference aliases retain their URI and Unicode CRLF spans on
     assert.equal(await answer.targetsCurrent(), true);
     assert.equal(answer.targetsCurrentNow(), true);
     f.documents.push({
-      uri: uri(join(f.root, alias)),
+      uri: mockUri(join(f.root, alias)),
       isClosed: false,
       isDirty: true,
       getText: () => text,
-    } as unknown as TextDocument);
+    } as unknown as vscode.TextDocument);
     assert.equal(
       await answer.targetsCurrent(),
       false,
@@ -249,11 +200,11 @@ test("saved lexical reference aliases retain their URI and Unicode CRLF spans on
     assert.equal(answer.targetsCurrentNow(), false);
     f.documents.length = 0;
     f.documents.push({
-      uri: uri(join(f.root, owner)),
+      uri: mockUri(join(f.root, owner)),
       isClosed: false,
       isDirty: true,
       getText: () => text,
-    } as unknown as TextDocument);
+    } as unknown as vscode.TextDocument);
     assert.equal(
       await answer.targetsCurrent(),
       false,
@@ -272,6 +223,7 @@ test("saved lexical reference aliases retain their URI and Unicode CRLF spans on
     await f.cleanup();
   }
 });
+
 for (const change of [
   "retarget same bytes",
   "deleted",
@@ -316,11 +268,11 @@ for (const change of [
               ? "other.yml"
               : alias;
         f.documents.push({
-          uri: uri(join(f.root, filename)),
+          uri: mockUri(join(f.root, filename)),
           isClosed: false,
           isDirty: change !== "stale clean alias",
           getText: () => (change === "stale clean alias" ? "stale" : text),
-        } as unknown as TextDocument);
+        } as unknown as vscode.TextDocument);
       }
       if (change === "changed during read")
         f.setRead(async (filename) => {
@@ -382,6 +334,7 @@ for (const change of [
     }
   });
 }
+
 test("unadmitted equal-content and opaque canonical owners cannot acquire alias observations", async () => {
   const f = await fixture();
   try {
@@ -445,35 +398,6 @@ test("discovery controls and equal content do not confer alias source ownership"
   }
 });
 
-const queryBundle = await build({
-  entryPoints: ["src/editor.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "query-wire",
-      setup(builder) {
-        builder.onResolve(
-          { filter: /^vscode$|^\.\/process\.ts$/ },
-          ({ path }) => ({ path, namespace: "query-wire" }),
-        );
-        builder.onLoad(
-          { filter: /.*/, namespace: "query-wire" },
-          ({ path }) => ({
-            contents:
-              path === "vscode"
-                ? "module.exports=globalThis.api"
-                : "exports.runProcess=globalThis.api.runProcess",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-});
-
 for (const change of [
   "stable",
   "document version",
@@ -488,128 +412,118 @@ for (const change of [
 ] as const) {
   test(`actual alias reference query ${change} retains its captured source and generation`, async () => {
     const f = await fixture();
-    const { Scheduler } = await import("../../src/scheduler.ts");
-    const lane = new Scheduler();
-    let buffer = primary,
-      activeRoot: string | undefined = f.root,
-      dependency = 0,
-      generation = 0;
-    const document = {
-      uri: uri(join(f.root, sourcePath)),
+    let buffer = primary;
+    const state = { version: 1, isClosed: false, isDirty: false };
+    const model = {
+      uri: mockUri(join(f.root, sourcePath)),
+      languageId: "yaml",
+      get isClosed() {
+        return state.isClosed;
+      },
+      get isDirty() {
+        return state.isDirty;
+      },
+      get version() {
+        return state.version;
+      },
+      getText: () => buffer,
+    } as unknown as vscode.TextDocument;
+    const otherDoc = {
+      uri: mockUri(join(f.root, "other.yml")),
       languageId: "yaml",
       isClosed: false,
       isDirty: false,
       version: 1,
-      getText: () => buffer,
-    };
-    const model = document as unknown as TextDocument;
-    const folder = { uri: uri(f.root) };
-    const roots = new Map<string, number>();
-    const revisions = new WeakMap<TextDocument, number>();
-    let enter!: () => void, release!: (wire: string) => void;
+      getText: () => text,
+    } as unknown as vscode.TextDocument;
+    const folder = {
+      uri: mockUri(f.root),
+      name: "root",
+      index: 0,
+    } as vscode.WorkspaceFolder;
+    const host = createVscodeHostDouble({
+      folders: [folder],
+      documents: [model, otherDoc],
+    });
+    let enter!: () => void;
+    let release!: (wire: string) => void;
     const entered = new Promise<void>((done) => {
       enter = done;
     });
-    const module = {
-      exports: {} as {
-        EditorIntegration: typeof import("../../src/editor.ts").EditorIntegration;
-      },
-    };
-    const originalRequire = createRequire(import.meta.url);
-    runInNewContext(queryBundle.outputFiles[0].text, {
-      module,
-      exports: module.exports,
-      require: originalRequire,
-      process,
-      Buffer,
-      AbortController,
-      setTimeout,
-      clearTimeout,
-      api: {
-        Uri: { file: uri },
-        Range,
-        Location,
-        workspace: {
-          isTrusted: true,
-          textDocuments: [document],
-          getWorkspaceFolder: () => folder,
-        },
-        runProcess: async () => {
-          enter();
-          return new Promise<string>((done) => {
-            release = done;
+    const editor = new EditorIntegration("controlled-query", {
+      vscode: host.api,
+      schedule: () => () => {},
+      runProcess: async (request) => {
+        if (request.args[0] === "--version") return "0.0.0-test";
+        if (request.args[0] === "rules")
+          return JSON.stringify({ schema_version: 1, rules: [] });
+        if (request.args[0] === "check")
+          return JSON.stringify({
+            schema_version: 2,
+            diagnostics: [],
+            fixes: [],
+            analysis: f.report.dependencies,
           });
-        },
+        enter();
+        return new Promise<string>((done) => {
+          release = done;
+        });
       },
     });
-    const editor = Object.assign(
-      Object.create(module.exports.EditorIntegration.prototype),
-      {
-        disposed: false,
-        executable: "controlled-query",
-        queryRevision: 0,
-        closedTabs: new Set(),
-        sourceOwners: new Map(),
-        canonicalRoots: new Map(),
-        documentFolders: new Map(),
-        checking: new Map(),
-        rootRevisions: roots,
-        documentRevisions: revisions,
-        nextRevision: 0,
-        roots: {
-          ready: async () => {},
-          get: () => activeRoot,
-          watchSource() {},
-        },
-        dependencies: {
-          begin: () => generation,
-          revision: () => dependency,
-          admissionRevision: () => 0,
-        },
-        eligibilityChanged: { fire() {} },
-        publish() {},
-        queryLanes: new Map([["references", lane]]),
-      },
-    );
-    const query = Reflect.get(editor, "query") as (
-      document: TextDocument,
-      position: { line: number; character: number },
-      operation: "references",
-    ) => Promise<Awaited<ReturnType<typeof validateNavigation>>>;
     try {
-      const pending = Reflect.apply(query, editor, [
+      await editor.ready();
+      if (change === "dependency revision") await editor.check(model, true);
+      const position = new SnapshotIndex(primary).span({ start: 56, end: 56 })
+        .start as vscode.Position;
+      const pending = editor.navigation.references(
         model,
-        new SnapshotIndex(primary).span({ start: 56, end: 56 }).start,
-        "references",
-      ]) as ReturnType<typeof query>;
+        position,
+        { includeDeclaration: true },
+        {
+          isCancellationRequested: false,
+          onCancellationRequested: () => ({ dispose() {} }),
+        },
+      );
       await entered;
-      if (change === "document version") document.version++;
+      if (change === "document version") state.version++;
       if (change === "document hash") buffer += "\n# new";
-      if (change === "document revision") revisions.set(model, 99);
-      if (change === "root revision") roots.set(folder.uri.toString(), 99);
-      if (change === "dependency revision") dependency++;
-      if (change === "dependency generation") generation++;
-      if (change === "query generation") editor.queryRevision++;
-      if (change === "marker removed") activeRoot = undefined;
-      if (change === "document closed") document.isClosed = true;
+      if (change === "document revision") editor.change(model);
+      if (change === "root revision") {
+        editor.refresh([folder.uri]);
+      }
+      if (change === "dependency revision") {
+        await writeFile(join(f.root, owner), text + "# changed\n");
+        editor.removeFile(mockUri(join(f.root, owner)));
+        await editor.settleContext();
+      }
+      if (change === "dependency generation") {
+        await writeFile(join(f.root, "other.yml"), "changed: true\n");
+        editor.removeFile(mockUri(join(f.root, "other.yml")));
+        await editor.settleContext();
+      }
+      if (change === "query generation") editor.change(otherDoc);
+      if (change === "marker removed") {
+        await rm(join(f.root, ".saltbox-lint"));
+        editor.configureRoots();
+        await editor.ready();
+      }
+      if (change === "document closed") state.isClosed = true;
       release(JSON.stringify(f.report));
-      const answer = await pending;
-      assert.equal(!!answer, change === "stable");
-      if (answer) {
-        assert.equal(answer.locations.size, 3);
-        assert.equal(
-          answer.locations.get(f.report.locations[2]),
-          undefined,
-          "wire parsing owns new location objects",
-        );
+      const locations = await pending;
+      assert.equal(locations.length > 0, change === "stable");
+      if (change === "stable") {
+        assert.equal(locations.length, 3);
         assert.ok(
-          [...answer.locations.values()].some(
+          locations.some(
             (location) => location.uri.fsPath === join(f.root, alias),
           ),
         );
       }
     } finally {
-      lane.dispose();
+      release?.(JSON.stringify(f.report));
+      editor.dispose();
+      await editor.join().catch(() => undefined);
+      host.dispose();
       await f.cleanup();
     }
   });

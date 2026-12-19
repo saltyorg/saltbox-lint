@@ -1,4 +1,5 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
 import assert from "node:assert/strict";
 import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,6 +14,9 @@ import { closeEditorTabs } from "../support/editor-tabs.ts";
 export interface QualificationProcessAdapters {
   readDirectory: (directory: string) => PromiseLike<readonly string[]>;
   readCommandLine: (filename: string) => PromiseLike<string>;
+  vscode: VscodeApi;
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
 }
 
 // Linux qualification only. Scan this isolated container's processes by the
@@ -52,7 +56,7 @@ export async function runQualification(
   parentSignal?: AbortSignal,
   adapters: Partial<QualificationProcessAdapters> = {},
 ): Promise<void> {
-  assert.equal(process.platform, "linux");
+  assert.equal(adapters.platform ?? process.platform, "linux");
   await withTestResources(
     { cleanupTimeoutMs: 15000, operationSignal: parentSignal },
     (resources) => qualification(resources, adapters),
@@ -66,29 +70,31 @@ async function qualification(
   resources: TestResources,
   adapters: Partial<QualificationProcessAdapters>,
 ): Promise<void> {
+  const api = adapters.vscode ?? runtimeVscode();
+  const env = adapters.env ?? process.env;
   const operation: TestResources["operation"] = (name, perform) =>
     resources.operation(name, (signal) => {
       signal.throwIfAborted();
       return perform(signal);
     });
-  const product = vscode.extensions.getExtension("saltyorg.saltbox-lint")!;
+  const product = api.extensions.getExtension("saltyorg.saltbox-lint")!;
   await operation("qualification product activation", () => product.activate());
   const executable = join(product.extensionPath, "bin", "saltbox-lint");
-  const directory = process.env.SALTBOX_QUALIFICATION_FIXTURES!;
-  const destination = process.env.SALTBOX_QUALIFICATION_OUTPUT!;
-  const root = vscode.workspace.workspaceFolders![0].uri;
-  const uri = vscode.Uri.joinPath(root, "qualification.yml");
+  const directory = env.SALTBOX_QUALIFICATION_FIXTURES!;
+  const destination = env.SALTBOX_QUALIFICATION_OUTPUT!;
+  const root = api.workspace.workspaceFolders![0].uri;
+  const uri = api.Uri.joinPath(root, "qualification.yml");
   await operation("qualification initial source", () =>
-    vscode.workspace.fs.writeFile(uri, Buffer.from("value: initial\n")),
+    api.workspace.fs.writeFile(uri, Buffer.from("value: initial\n")),
   );
   const document = await operation("qualification source document", () =>
-    vscode.workspace.openTextDocument(uri),
+    api.workspace.openTextDocument(uri),
   );
   await operation("qualification source editor", () =>
-    vscode.window.showTextDocument(document, { preview: false }),
+    api.window.showTextDocument(document, { preview: false }),
   );
   await operation("qualification initial check", () =>
-    vscode.commands.executeCommand("saltboxLint.checkDocument"),
+    api.commands.executeCommand("saltboxLint.checkDocument"),
   );
   const settle = (milliseconds: number) =>
     operation("qualification settling", (signal) =>
@@ -115,10 +121,10 @@ async function qualification(
     const sha256 = createHash("sha256").update(source).digest("hex");
     assert.ok(Buffer.byteLength(source) <= 100 * 1024);
     for (let sample = 0; sample < 20; sample++) {
-      const replacement = new vscode.WorkspaceEdit();
+      const replacement = new api.WorkspaceEdit();
       replacement.replace(
         uri,
-        new vscode.Range(
+        new api.Range(
           document.positionAt(0),
           document.positionAt(document.getText().length),
         ),
@@ -126,13 +132,13 @@ async function qualification(
       );
       assert.equal(
         await operation("qualification replace source", () =>
-          vscode.workspace.applyEdit(replacement),
+          api.workspace.applyEdit(replacement),
         ),
         true,
       );
       const started = performance.now();
       const edits = await operation("qualification installed format", () =>
-        vscode.commands.executeCommand<vscode.TextEdit[] | undefined>(
+        api.commands.executeCommand<vscode.TextEdit[] | undefined>(
           "vscode.executeFormatDocumentProvider",
           uri,
           {
@@ -179,7 +185,7 @@ async function qualification(
     }
   }
   await operation("qualification close tabs", (signal) =>
-    closeEditorTabs(signal),
+    closeEditorTabs(signal, undefined, api),
   );
   await settle(1000);
   assert.deepEqual(await processes(), [], "closed editor retained a CLI child");
@@ -190,7 +196,7 @@ async function qualification(
       JSON.stringify(
         {
           product: product.extensionPath,
-          vscode: vscode.version,
+          vscode: api.version,
           samples,
           resources: resourceSamples,
           finalMemory: process.memoryUsage(),

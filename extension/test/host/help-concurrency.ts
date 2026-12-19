@@ -14,16 +14,12 @@ import {
   fixtureRunning,
   fixtureAbsent,
 } from "./fixture-processes.ts";
+import { waitForCondition } from "../support/wait-for.ts";
 
-async function waitFor(
+const waitFor = (
   predicate: () => boolean | Promise<boolean>,
   message: string,
-) {
-  const deadline = Date.now() + 15000;
-  while (!(await predicate()) && Date.now() < deadline)
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  assert.ok(await predicate(), message);
-}
+) => waitForCondition(predicate, message, { timeoutMs: 15000, intervalMs: 25 });
 
 export async function runHelpConcurrency(
   document: vscode.TextDocument,

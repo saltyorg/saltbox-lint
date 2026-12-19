@@ -1,25 +1,32 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import * as fs from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import * as syncFs from "node:fs";
 import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
 import type * as vscode from "vscode";
-import type { EditorIntegration } from "../../src/editor.ts";
-import type { Navigation } from "../../src/navigation.ts";
+import { EditorIntegration } from "../../src/editor.ts";
+import {
+  updateProviders,
+  type ProviderRegistration,
+} from "../../src/providers.ts";
 import type {
   QueryReport,
   QueryLocation,
 } from "../../src/navigation-protocol.ts";
 import { parseQuery } from "../../src/navigation-protocol.ts";
 import { hash, SnapshotIndex } from "../../src/protocol.ts";
-import { Scheduler } from "../../src/scheduler.ts";
-import { Results } from "../../src/results.ts";
+import type { OriginFileAdapters } from "../../src/observations.ts";
+import {
+  MockDisposable,
+  MockPosition,
+  MockRange,
+  MockWorkspaceEdit,
+  createVscodeHostDouble,
+  mockUri,
+} from "../support/vscode-double.ts";
 
 const primary = "v: \"{{ lookup('role_var', '_port', role='demo')\n }}\"";
 const declarations = [
@@ -28,111 +35,7 @@ const declarations = [
   "roles/demo/vars/main.yml",
 ];
 const declarationText = "# 😀é\r\ndemo_role_port: 42\r\n";
-const bundled = await build({
-  stdin: {
-    contents:
-      'export { EditorIntegration } from "./src/editor.ts"; export { updateProviders } from "./src/providers.ts"; export { Navigation } from "./src/navigation.ts";',
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "logical-yaml-endpoints",
-      setup(builder) {
-        builder.onResolve({ filter: /^vscode$/ }, ({ path }) => ({
-          path,
-          namespace: "logical-api",
-        }));
-        builder.onLoad(
-          { filter: /.*/, namespace: "logical-api" },
-          ({ path }) => ({
-            contents: "module.exports = globalThis.api",
-            loader: "js",
-          }),
-        );
-      },
-    },
-  ],
-});
-const uri = (filename: string) =>
-  ({
-    scheme: "file",
-    path: filename.replaceAll("\\", "/"),
-    fsPath: filename,
-    toString: () => `file://${filename}`,
-  }) as vscode.Uri;
-class Disposable {
-  private readonly cleanup: () => void;
-  constructor(cleanup = () => {}) {
-    this.cleanup = cleanup;
-  }
-  dispose() {
-    this.cleanup();
-  }
-  static from(...items: Disposable[]) {
-    return new Disposable(() => items.forEach((item) => item.dispose()));
-  }
-}
-class Range {
-  readonly start: { line: number; character: number };
-  readonly end: { line: number; character: number };
-  constructor(
-    a: number | { line: number; character: number },
-    b: number | { line: number; character: number },
-    c?: number,
-    d?: number,
-  ) {
-    this.start =
-      typeof a === "number" ? { line: a, character: b as number } : a;
-    this.end = typeof b === "number" ? { line: c!, character: d! } : b;
-  }
-}
-class Location {
-  readonly uri: vscode.Uri;
-  readonly range: Range;
-  constructor(uri: vscode.Uri, range: Range) {
-    this.uri = uri;
-    this.range = range;
-  }
-}
-class MarkdownString {
-  value = "";
-  isTrusted?: boolean;
-  supportHtml?: boolean;
-  appendText(text: string) {
-    this.value += text;
-    return this;
-  }
-}
-class Hover {
-  readonly contents: MarkdownString;
-  readonly range?: Range;
-  constructor(contents: MarkdownString, range?: Range) {
-    this.contents = contents;
-    this.range = range;
-  }
-}
-class CompletionItem {
-  readonly label: string;
-  readonly kind?: number;
-  detail?: string;
-  documentation?: string;
-  textEdit?: vscode.TextEdit;
-  constructor(label: string, kind?: number) {
-    this.label = label;
-    this.kind = kind;
-  }
-}
-class WorkspaceEdit {
-  readonly entries = new Map<vscode.Uri, vscode.TextEdit[]>();
-  set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
-    this.entries.set(uri, edits);
-  }
-}
+
 function location(
   source: string,
   relative: string,
@@ -152,7 +55,23 @@ function location(
   };
 }
 
-async function fixture(saved = false, spelling = "plain") {
+const fixEdit = {
+  range: {
+    start: { line: 1, column: primary.indexOf("\n") + 1 },
+    end: { line: 2, column: 1 },
+  },
+  span: {
+    start: primary.indexOf("\n"),
+    end: primary.indexOf("\n") + 1,
+  },
+  text: "",
+};
+
+async function fixture(
+  saved = false,
+  spelling = "plain",
+  prepare?: (root: string) => Promise<void>,
+) {
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(tmpdir(), "saltbox-logical-endpoints-")),
   );
@@ -165,13 +84,14 @@ async function fixture(saved = false, spelling = "plain") {
     });
     await fs.writeFile(path.join(root, relative), declarationText);
   }
+  if (prepare) await prepare(root);
   const alias = path.join(root, "alias");
   if (spelling === "parent alias")
     await fs.symlink(directory, alias, "junction");
   const filename = path.join(directory, "new.yml");
   if (saved) await fs.writeFile(filename, "saved: true\n");
   const doc = {
-    uri: uri(
+    uri: mockUri(
       path.join(spelling === "parent alias" ? alias : directory, "new.yml"),
     ),
     languageId: "yaml",
@@ -181,10 +101,11 @@ async function fixture(saved = false, spelling = "plain") {
     getText: () => primary,
   } as vscode.TextDocument;
   const documents = [doc];
-  const folder = { uri: uri(root) };
-  let activeRoot: string | undefined = root;
-  let dependencyRevision = 0;
-  let admissionRevision = 0;
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
   let afterWire: (() => Promise<void>) | undefined;
   let afterRead: ((filename: string) => Promise<void>) | undefined;
   let afterProbe: ((filename: string) => Promise<void>) | undefined;
@@ -201,8 +122,8 @@ async function fixture(saved = false, spelling = "plain") {
   let completion: vscode.CompletionItemProvider | undefined;
   let completions = 0;
   const requests: string[][] = [];
-  const applied: WorkspaceEdit[] = [];
-  const errors: unknown[] = [];
+  const applied: MockWorkspaceEdit[] = [];
+  const errors: string[] = [];
   const report: QueryReport = {
     schema_version: 1,
     root,
@@ -282,105 +203,181 @@ async function fixture(saved = false, spelling = "plain") {
       report.offset,
     ),
   );
-  const api = {
-    Disposable,
-    Range,
-    Location,
-    MarkdownString,
-    Hover,
-    CompletionItem,
-    CompletionItemKind: { Variable: 5 },
-    WorkspaceEdit: class extends WorkspaceEdit {
-      override set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
-        super.set(uri, edits);
-        beforeApply?.();
+  const host = createVscodeHostDouble({
+    folders: [folder],
+    documents,
+    onApplyEdit: (edit) => {
+      applied.push(edit);
+      return true;
+    },
+  });
+  class HookedWorkspaceEdit extends MockWorkspaceEdit {
+    override set(targetUri: vscode.Uri, edits: vscode.TextEdit[]) {
+      super.set(targetUri, edits);
+      beforeApply?.();
+    }
+  }
+  host.raw.WorkspaceEdit = HookedWorkspaceEdit;
+  host.raw.languages.registerDefinitionProvider = (
+    _selector: unknown,
+    provider: vscode.DefinitionProvider,
+  ) => {
+    definition = provider;
+    return new MockDisposable(() => {
+      definition = undefined;
+    });
+  };
+  host.raw.languages.registerHoverProvider = (
+    _selector: unknown,
+    provider: vscode.HoverProvider,
+  ) => {
+    hover = provider;
+    return new MockDisposable(() => {
+      hover = undefined;
+    });
+  };
+  host.raw.languages.registerReferenceProvider = (
+    _selector: unknown,
+    provider: vscode.ReferenceProvider,
+  ) => {
+    reference = provider;
+    return new MockDisposable(() => {
+      reference = undefined;
+    });
+  };
+  host.raw.languages.registerCompletionItemProvider = (
+    _selector: unknown,
+    provider: vscode.CompletionItemProvider,
+  ) => {
+    completions++;
+    completion = provider;
+    return new MockDisposable(() => {
+      completions--;
+      if (completion === provider) completion = undefined;
+    });
+  };
+  host.raw.languages.registerDocumentFormattingEditProvider = (
+    _selector: unknown,
+    provider: vscode.DocumentFormattingEditProvider,
+  ) => {
+    formatter = provider;
+    return new MockDisposable(() => {
+      formatter = undefined;
+    });
+  };
+
+  const files: OriginFileAdapters = {
+    lstat: (async (...args: Parameters<typeof fs.lstat>) => {
+      const target = String(args[0]);
+      const frozen = frozenEntries.get(target);
+      if (frozen && frozenEverywhere.has(target) && args[1]?.bigint)
+        return frozen;
+      try {
+        return await fs.lstat(...args);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          await afterAbsence?.(target);
+        throw error;
       }
+    }) as typeof fs.lstat,
+    lstatSync: ((target: string, options?: { bigint?: boolean }) =>
+      options?.bigint
+        ? (frozenEntries.get(target) ?? lstatSync(target, { bigint: true }))
+        : lstatSync(target)) as unknown as typeof lstatSync,
+    realpath: async (target: string) => {
+      const canonical = await fs.realpath(target);
+      await afterProbe?.(target);
+      return canonical;
     },
-    RelativePattern: class {
-      readonly baseUri: vscode.Uri;
-      readonly pattern: string;
-      constructor(baseUri: vscode.Uri, pattern: string) {
-        this.baseUri = baseUri;
-        this.pattern = pattern;
+    readFile: async (target: string) => {
+      const bytes = await fs.readFile(target);
+      await afterRead?.(target);
+      return bytes;
+    },
+  };
+  const readWithHook = (async (target: Parameters<typeof fs.readFile>[0]) => {
+    const bytes = await fs.readFile(target);
+    await afterRead?.(String(target));
+    return bytes;
+  }) as typeof fs.readFile;
+
+  const editor = new EditorIntegration("controlled-cli", {
+    vscode: host.api,
+    schedule: () => () => {},
+    files,
+    readFile: readWithHook,
+    showErrorMessage: (message) => {
+      errors.push(message);
+      return Promise.resolve(undefined);
+    },
+    runProcess: async (request) => {
+      if (request.args[0] === "--version") return "0.0.0-test";
+      if (request.args[0] === "rules")
+        return JSON.stringify({ schema_version: 1, rules: [] });
+      if (request.args[0] === "check") {
+        const input = typeof request.input === "string" ? request.input : "";
+        const stdinIdx = request.args.indexOf("--stdin-filename");
+        const relPath =
+          stdinIdx >= 0
+            ? path
+                .relative(root, request.args[stdinIdx + 1])
+                .replaceAll("\\", "/")
+            : "source/new.yml";
+        const withFix = relPath === "source/new.yml";
+        return JSON.stringify({
+          schema_version: 2,
+          diagnostics: withFix
+            ? [
+                {
+                  rule_id: "yaml.newline",
+                  severity: "warning",
+                  path: relPath,
+                  range: fixEdit.range,
+                  span: fixEdit.span,
+                  message: "fixable finding",
+                  fix_id: "fix",
+                },
+              ]
+            : [],
+          fixes: withFix
+            ? [
+                {
+                  id: "fix",
+                  message: "fixable finding",
+                  path: relPath,
+                  edits: [fixEdit],
+                },
+              ]
+            : [],
+          analysis: {
+            schema_version: 1,
+            root,
+            generation: hash(input),
+            complete: true,
+            sources: [
+              {
+                path: relPath,
+                source_sha256: hash(input),
+                files: [
+                  {
+                    path: relPath,
+                    state: "read",
+                    sha256: hash(input),
+                  },
+                ],
+                identity: [],
+                discovery: [],
+                directories: [],
+              },
+            ],
+          },
+        });
       }
-    },
-    Uri: { file: uri },
-    CodeActionKind: { QuickFix: {}, SourceFixAll: { append: () => ({}) } },
-    TextEdit: {
-      replace: (range: Range, newText: string) => ({ range, newText }),
-    },
-    window: { setStatusBarMessage: () => new Disposable() },
-    workspace: {
-      isTrusted: true,
-      textDocuments: documents,
-      getWorkspaceFolder: () => folder,
-      registerTextDocumentContentProvider: () => new Disposable(),
-      applyEdit: async (edit: WorkspaceEdit) => {
-        applied.push(edit);
-        return true;
-      },
-    },
-    languages: {
-      registerCodeActionsProvider: () => new Disposable(),
-      registerDefinitionProvider: (
-        _selector: unknown,
-        provider: vscode.DefinitionProvider,
-      ) => {
-        definition = provider;
-        return new Disposable(() => {
-          definition = undefined;
-        });
-      },
-      registerHoverProvider: (
-        _selector: unknown,
-        provider: vscode.HoverProvider,
-      ) => {
-        hover = provider;
-        return new Disposable(() => {
-          hover = undefined;
-        });
-      },
-      registerReferenceProvider: (
-        _selector: unknown,
-        provider: vscode.ReferenceProvider,
-      ) => {
-        reference = provider;
-        return new Disposable(() => {
-          reference = undefined;
-        });
-      },
-      registerCompletionItemProvider: (
-        _selector: unknown,
-        provider: vscode.CompletionItemProvider,
-      ) => {
-        completions++;
-        completion = provider;
-        return new Disposable(() => {
-          completions--;
-          if (completion === provider) completion = undefined;
-        });
-      },
-      registerDocumentFormattingEditProvider: (
-        _selector: unknown,
-        provider: vscode.DocumentFormattingEditProvider,
-      ) => {
-        formatter = provider;
-        return new Disposable(() => {
-          formatter = undefined;
-        });
-      },
-    },
-    runProcess: async (
-      request: import("../../src/process.ts").ProcessRequest,
-    ) => {
       if (typeof request.input !== "string")
         throw new Error("A source snapshot is required by this fixture");
       requests.push(request.args);
       assert.equal(request.input, primary);
       const operation = request.args[request.args.indexOf("--operation") + 1];
-      // Other query operations share the References report and its targets.
-      // Completion requests a quoted literal inside the same origin and
-      // receives its one candidate there.
       const wire =
         request.args[0] === "query"
           ? JSON.stringify(
@@ -414,166 +411,28 @@ async function fixture(saved = false, spelling = "plain") {
               path: "source/new.yml",
               source_sha256: hash(primary),
               status: "ready",
-              edits: [
-                {
-                  range: {
-                    start: { line: 1, column: primary.indexOf("\n") + 1 },
-                    end: { line: 2, column: 1 },
-                  },
-                  span: {
-                    start: primary.indexOf("\n"),
-                    end: primary.indexOf("\n") + 1,
-                  },
-                  text: "",
-                },
-              ],
+              edits: [fixEdit],
             });
       await afterWire?.();
       return wire;
     },
-  };
-  const originalRequire = createRequire(import.meta.url);
-  const module = {
-    exports: {} as {
-      EditorIntegration: typeof EditorIntegration;
-      updateProviders: typeof import("../../src/providers.ts").updateProviders;
-      Navigation: typeof Navigation;
-    },
-  };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) =>
-      name === "node:fs/promises"
-        ? {
-            ...fs,
-            lstat: async (...args: Parameters<typeof fs.lstat>) => {
-              const frozen = frozenEntries.get(String(args[0]));
-              if (
-                frozen &&
-                frozenEverywhere.has(String(args[0])) &&
-                args[1]?.bigint
-              )
-                return frozen;
-              try {
-                return await fs.lstat(...args);
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException).code === "ENOENT")
-                  await afterAbsence?.(String(args[0]));
-                throw error;
-              }
-            },
-            realpath: async (filename: string) => {
-              const canonical = await fs.realpath(filename);
-              await afterProbe?.(filename);
-              return canonical;
-            },
-            readFile: async (filename: string) => {
-              const bytes = await fs.readFile(filename);
-              await afterRead?.(filename);
-              return bytes;
-            },
-          }
-        : name === "node:fs"
-          ? {
-              ...syncFs,
-              lstatSync: (filename: string, options: { bigint: true }) =>
-                frozenEntries.get(filename) ?? lstatSync(filename, options),
-            }
-          : originalRequire(name),
-    process,
-    Buffer,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    api,
   });
-  const formatting = new Scheduler();
-  const lanes = new Map(
-    (["definition", "completion", "hover", "references"] as const).map(
-      (operation) => [operation, new Scheduler()] as const,
-    ),
-  );
-  const editor = Object.assign(
-    Object.create(module.exports.EditorIntegration.prototype) as Pick<
-      EditorIntegration,
-      | "fixAll"
-      | "format"
-      | "applyShared"
-      | "providerDocuments"
-      | "writable"
-      | "navigation"
-      | "actions"
-    > & {
-      admit(document: vscode.TextDocument): Promise<boolean>;
-    },
-    {
-      adapters: { runProcess: api.runProcess },
-      disposed: false,
-      executable: "controlled-cli",
-      closedTabs: new Set(),
-      sourceOwners: new Map(),
-      canonicalRoots: new Map(),
-      documentFolders: new Map(),
-      checking: new Map(),
-      rootRevisions: new Map(),
-      documentRevisions: new WeakMap(),
-      nextRevision: 0,
-      queryRevision: 0,
-      relatedRevision: 0,
-      formatting,
-      lint: new Scheduler(),
-      queryLanes: lanes,
-      failures: new Map(),
-      results: new Results(),
-      collection: { delete() {} },
-      fileFingerprints: new Map(),
-      pendingDiskReload: new Set(),
-      missingFiles: new Map(),
-      pendingFiles: new Map(),
-      roots: {
-        ready: async () => {},
-        refresh: async () => {},
-        get: () => activeRoot,
-        watchSource() {},
-        forgetSource() {},
-      },
-      dependencies: {
-        begin: () => admissionRevision,
-        revision: () => dependencyRevision,
-        admissionRevision: () => admissionRevision,
-        remove() {},
-      },
-      eligibilityChanged: { fire() {} },
-      publish() {},
-      updateStatus() {},
-      output: { appendLine() {} },
-      error(error: unknown) {
-        errors.push(error);
-      },
-    },
-  );
-  Reflect.set(
-    editor,
-    "navigation",
-    new module.exports.Navigation((...args) =>
-      Reflect.apply(Reflect.get(editor, "query"), editor, args),
-    ),
-  );
-  const providers = new Map<
-    string,
-    import("../../src/providers.ts").ProviderRegistration
-  >();
-  const context = {
-    vscode: api,
-    path,
-    editor,
-    providers,
-    refresh: undefined as (() => void) | undefined,
-  };
-  const refresh = () => module.exports.updateProviders(editor, providers);
-  Reflect.set(editor, "eligibilityChanged", { fire: refresh });
-  assert.equal(await editor.admit(doc), true);
+  const providers = new Map<string, ProviderRegistration>();
+  const refresh = () =>
+    updateProviders(editor, providers, { vscode: host.api });
+  const eligibilitySubscription = editor.onDidChangeEligibility(refresh);
+
+  await editor.ready();
+  // Establish real admission and a real shared-fix report before test hooks arm.
+  await editor.check(doc, true);
+  refresh();
+  const sharedAction = editor
+    .actions(doc, new MockRange(0, 0, 2, 0) as unknown as vscode.Range)
+    .find((action) => action.command?.command === "saltboxLint.applySharedFix");
+  assert.ok(sharedAction?.command?.arguments);
+  const reportId = String(sharedAction.command.arguments[3]);
+  requests.length = 0;
+
   const cancellation = new AbortController();
   const token = {
     get isCancellationRequested() {
@@ -584,21 +443,24 @@ async function fixture(saved = false, spelling = "plain") {
         listener(undefined);
       };
       cancellation.signal.addEventListener("abort", callback);
-      return new Disposable(() =>
+      return new MockDisposable(() =>
         cancellation.signal.removeEventListener("abort", callback),
       );
     },
   } as vscode.CancellationToken;
+
   return {
     root,
     directory,
     alias,
     filename,
+    folder,
     doc,
     editor,
     report,
+    reportId,
     documents,
-    api,
+    host,
     errors,
     requests,
     applied,
@@ -660,31 +522,22 @@ async function fixture(saved = false, spelling = "plain") {
     beforeApply(callback: typeof beforeApply) {
       beforeApply = callback;
     },
-    freezeEntry(filename: string, scope: "sync" | "all" = "sync") {
-      frozenEntries.set(filename, lstatSync(filename, { bigint: true }));
-      if (scope === "all") frozenEverywhere.add(filename);
-    },
-    rootValue(value: string | undefined) {
-      activeRoot = value;
-    },
-    reviseDependency() {
-      dependencyRevision++;
-    },
-    reviseAdmission() {
-      admissionRevision++;
+    freezeEntry(target: string, scope: "sync" | "all" = "sync") {
+      frozenEntries.set(target, lstatSync(target, { bigint: true }));
+      if (scope === "all") frozenEverywhere.add(target);
     },
     cancel() {
       cancellation.abort();
-      formatting.cancel(doc.uri.toString());
+      editor.change(doc);
     },
     providerCounts: () => ({ formatter: !!formatter, completions }),
     refresh,
     async dispose() {
-      editor.navigation.dispose();
-      formatting.dispose();
-      for (const lane of lanes.values()) lane.dispose();
-      (Reflect.get(editor, "lint") as Scheduler).dispose();
+      eligibilitySubscription.dispose();
       for (const entry of providers.values()) entry.disposable.dispose();
+      editor.dispose();
+      await editor.join().catch(() => undefined);
+      host.dispose();
       await fs.rm(root, { recursive: true, force: true });
     },
   };
@@ -706,49 +559,21 @@ for (const endpoint of [
     "closed",
   ] as const) {
     test(`never-saved YAML ${endpoint} rechecks authority after its final awaited absence read: ${mutation}`, async () => {
-      const f = await fixture(false, "parent alias");
+      const f = await fixture(false, "parent alias", async (root) => {
+        await fs.mkdir(path.join(root, "roles/replacement/defaults"), {
+          recursive: true,
+        });
+        await fs.mkdir(path.join(root, "roles/replacement/templates"), {
+          recursive: true,
+        });
+      });
       let observed = 0;
       let armed = false;
       const replacements = path.join(f.root, "roles/replacement/defaults");
       const templates = path.join(f.root, "roles/replacement/templates");
       try {
-        await fs.mkdir(replacements, { recursive: true });
-        await fs.mkdir(templates, { recursive: true });
-        // Capture the logical history after all fixture setup is complete.
-        assert.equal(await f.editor.admit(f.doc), true);
-        const snapshot = await Reflect.apply(
-          Reflect.get(f.editor, "snapshot"),
-          f.editor,
-          [f.doc],
-        );
-        assert.ok(snapshot);
-        const edits = [
-          {
-            range: {
-              start: { line: 1, column: primary.indexOf("\n") + 1 },
-              end: { line: 2, column: 1 },
-            },
-            span: {
-              start: primary.indexOf("\n"),
-              end: primary.indexOf("\n") + 1,
-            },
-            text: "",
-          },
-        ];
-        if (endpoint === "shared")
-          Reflect.set(f.editor, "results", {
-            document: () => ({
-              id: "report",
-              snapshot,
-              report: {
-                fixes: new Map([
-                  ["fix", { id: "fix", path: "source/new.yml", edits }],
-                ]),
-              },
-            }),
-          });
-        f.afterAbsence(async (filename) => {
-          if (!armed || filename !== f.filename || observed) return;
+        f.afterAbsence(async (target) => {
+          if (!armed || target !== f.filename || observed) return;
           observed++;
           armed = false;
           if (mutation === "physical leaf")
@@ -761,7 +586,12 @@ for (const endpoint of [
               "junction",
             );
           }
-          if (mutation === "dependency") f.reviseDependency();
+          if (mutation === "dependency") {
+            const other = path.join(f.root, "other.yml");
+            await fs.writeFile(other, "other: 1\n");
+            f.editor.removeFile(mockUri(other));
+            await f.editor.settleContext();
+          }
           if (mutation === "buffer")
             Reflect.set(f.doc, "getText", () => primary + "\n");
           if (mutation === "closed") Reflect.set(f.doc, "isClosed", true);
@@ -776,7 +606,12 @@ for (const endpoint of [
             armed = true;
           });
         if (endpoint === "shared")
-          await f.editor.applyShared(f.doc.uri, hash(primary), "fix", "report");
+          await f.editor.applyShared(
+            f.doc.uri,
+            hash(primary),
+            "fix",
+            f.reportId,
+          );
         else if (endpoint === "fix all") await f.editor.fixAll(f.doc.uri);
         else
           assert.equal(
@@ -816,18 +651,21 @@ for (const kind of [
       }
       const doc = {
         ...f.doc,
-        uri: uri(kind === "canonical template alias" ? alias : template),
+        uri: mockUri(kind === "canonical template alias" ? alias : template),
       } as vscode.TextDocument;
       f.documents.splice(0, f.documents.length, doc);
+      await f.editor.check(doc, true);
       assert.equal(
-        await f.editor.admit(doc),
+        f.editor.providerDocuments().includes(doc),
         kind === "canonical template alias",
       );
+      assert.equal(f.editor.writable(doc), false);
       f.refresh();
       assert.deepEqual(f.providerCounts(), {
         formatter: false,
         completions: 0,
       });
+      f.requests.length = 0;
       for (const mode of ["canonical", "lint-fixes"] as const)
         assert.equal((await f.editor.format(doc, mode)).length, 0);
       await f.editor.fixAll(doc.uri);
@@ -893,6 +731,7 @@ const mutations = [
   "retargeted parent alias",
   "replaced parent alias",
 ] as const;
+
 for (const endpoint of ["format", "fix all", "references"] as const) {
   for (const mutation of [
     ...mutations,
@@ -923,7 +762,7 @@ for (const endpoint of ["format", "fix all", "references"] as const) {
               f.cancel();
               break;
             case "trust":
-              f.api.workspace.isTrusted = false;
+              f.host.setTrusted(false);
               break;
             case "marker":
               await fs.rm(path.join(f.root, ".saltbox-lint"));
@@ -933,29 +772,44 @@ for (const endpoint of ["format", "fix all", "references"] as const) {
               await fs.rm(path.join(f.root, ".saltbox-lint"));
               break;
             case "configuration":
-              f.rootValue(undefined);
+              f.host.settings.set("root", "missing-root");
+              f.editor.configureRoots();
               break;
             case "configured root":
-              f.rootValue(f.directory);
+              await fs.writeFile(path.join(f.directory, ".saltbox-lint"), "");
+              f.host.settings.set("root", "source");
+              f.editor.configureRoots();
               break;
             case "root revision":
-              Reflect.get(f.editor, "rootRevisions").set(
-                `file://${f.root}`,
-                1000,
-              );
+              f.editor.refresh([f.folder.uri]);
               break;
-            case "dependency revision":
-              f.reviseDependency();
+            case "dependency revision": {
+              const other = path.join(f.root, "other.yml");
+              await fs.writeFile(other, "other: 1\n");
+              f.editor.removeFile(mockUri(other));
+              await f.editor.settleContext();
               break;
+            }
             case "document revision":
-              Reflect.get(f.editor, "documentRevisions").set(f.doc, 1000);
+              f.editor.change(f.doc);
               break;
             case "query revision":
-              Reflect.set(f.editor, "queryRevision", 1000);
+              f.editor.change({
+                uri: mockUri(path.join(f.root, "other.yml")),
+                languageId: "yaml",
+                isClosed: false,
+                isDirty: true,
+                version: 1,
+                getText: () => "other: 1\n",
+              } as unknown as vscode.TextDocument);
               break;
-            case "admission revision":
-              f.reviseAdmission();
+            case "admission revision": {
+              const ignore = path.join(f.root, ".gitignore");
+              await fs.writeFile(ignore, "ignored.yml\n");
+              f.editor.removeFile(mockUri(ignore));
+              await f.editor.settleContext();
               break;
+            }
             case "physical owner":
               await fs.writeFile(f.filename, primary);
               break;
@@ -1038,14 +892,7 @@ for (const endpoint of ["format", "fix all", "references"] as const) {
           assert.equal(f.applied.length, 0);
         }
         if (endpoint === "references")
-          assert.equal(
-            await Reflect.apply(Reflect.get(f.editor, "query"), f.editor, [
-              f.doc,
-              { line: 0, character: primary.indexOf("lookup") },
-              "references",
-            ]),
-            undefined,
-          );
+          assert.equal((await f.references())?.length, 0);
       }
       assert.equal(f.requests.length, 0);
       assert.equal(f.errors.length, 0);
@@ -1094,11 +941,8 @@ for (const endpoint of [
     test(`saved YAML ${endpoint} refuses ${mutation} after the captured request`, async () => {
       const f = await fixture(true);
       try {
-        assert.equal(
-          Reflect.get(f.editor, "sourceOwners").get(f.doc.uri.toString())
-            .physical,
-          true,
-        );
+        assert.equal(f.editor.writable(f.doc), true);
+        assert.ok((await fs.lstat(f.filename)).isFile());
         let reached = false;
         // Synchronous changes complete inside the shared fix's application
         // seam, which cannot await before its final authority checks.
@@ -1121,49 +965,15 @@ for (const endpoint of [
         };
         const accepted = mutation === "unchanged";
         if (endpoint === "shared") {
-          const snapshot = await Reflect.apply(
-            Reflect.get(f.editor, "snapshot"),
-            f.editor,
-            [f.doc],
-          );
-          assert.ok(snapshot);
-          Reflect.set(f.editor, "results", {
-            document: () => ({
-              id: "report",
-              snapshot,
-              report: {
-                fixes: new Map([
-                  [
-                    "fix",
-                    {
-                      id: "fix",
-                      path: "source/new.yml",
-                      edits: [
-                        {
-                          range: {
-                            start: {
-                              line: 1,
-                              column: primary.indexOf("\n") + 1,
-                            },
-                            end: { line: 2, column: 1 },
-                          },
-                          span: {
-                            start: primary.indexOf("\n"),
-                            end: primary.indexOf("\n") + 1,
-                          },
-                          text: "",
-                        },
-                      ],
-                    },
-                  ],
-                ]),
-              },
-            }),
-          });
           // The shared fix was captured with its report; mutate before the
           // final authority checks that precede application.
           f.beforeApply(mutate);
-          await f.editor.applyShared(f.doc.uri, hash(primary), "fix", "report");
+          await f.editor.applyShared(
+            f.doc.uri,
+            hash(primary),
+            "fix",
+            f.reportId,
+          );
         } else
           f.afterWire(async () => {
             mutate();
@@ -1215,8 +1025,8 @@ for (const mutation of [
     );
     try {
       let reads = 0;
-      f.afterRead(async (filename) => {
-        if (filename !== path.join(f.root, declarations[2]) || ++reads !== 3)
+      f.afterRead(async (target) => {
+        if (target !== path.join(f.root, declarations[2]) || ++reads !== 3)
           return;
         if (mutation === "logical owner")
           await fs.writeFile(f.filename, primary);
@@ -1228,7 +1038,7 @@ for (const mutation of [
         if (mutation === "earlier buffer")
           f.documents.push({
             ...f.doc,
-            uri: uri(path.join(f.root, declarations[0])),
+            uri: mockUri(path.join(f.root, declarations[0])),
             getText: () => declarationText.replace("42", "43"),
           } as vscode.TextDocument);
         if (mutation === "parent alias") {
@@ -1265,41 +1075,41 @@ for (const mutation of [
       let reads = 0;
       let finalProbe = false;
       let finalTargetProbes = 0;
-      f.afterRead(async (filename) => {
-        if (filename === path.join(f.root, declarations[2])) reads++;
+      f.afterRead(async (target) => {
+        if (target === path.join(f.root, declarations[2])) reads++;
       });
-      f.afterProbe(async (filename) => {
+      f.afterProbe(async (target) => {
         // After the fourth saved-target read, sourceCurrent checks the last
         // saved target twice, before and after its root/fingerprint probes.
         // The next root probe is the separate final logical-source check.
-        if (reads === 4 && filename === path.join(f.root, declarations[2]))
+        if (reads === 4 && target === path.join(f.root, declarations[2]))
           finalTargetProbes++;
         if (
           reads !== 4 ||
           finalTargetProbes !== 2 ||
-          filename !== f.root ||
+          target !== f.root ||
           finalProbe
         )
           return;
         finalProbe = true;
-        const target = path.join(f.root, declarations[0]);
+        const declTarget = path.join(f.root, declarations[0]);
         if (mutation === "canceled") f.cancel();
         if (mutation === "version") Reflect.set(f.doc, "version", 2);
         if (mutation === "saved hash with unchanged metadata")
-          f.freezeEntry(target);
+          f.freezeEntry(declTarget);
         if (
           mutation === "saved hash" ||
           mutation === "saved hash with unchanged metadata"
         )
-          await fs.writeFile(target, declarationText.replace("42", "43"));
+          await fs.writeFile(declTarget, declarationText.replace("42", "43"));
         if (mutation === "saved owner") {
-          await fs.rename(target, target + ".old");
-          await fs.writeFile(target, declarationText);
+          await fs.rename(declTarget, declTarget + ".old");
+          await fs.writeFile(declTarget, declarationText);
         }
         if (mutation === "saved buffer")
           f.documents.push({
             ...f.doc,
-            uri: uri(target),
+            uri: mockUri(declTarget),
             getText: () => declarationText.replace("42", "43"),
           } as vscode.TextDocument);
       });
@@ -1327,11 +1137,7 @@ for (const spelling of ["plain", "parent alias"]) {
       const f = await fixture(false, spelling);
       try {
         await assert.rejects(fs.lstat(f.filename), { code: "ENOENT" });
-        assert.equal(
-          Reflect.get(f.editor, "sourceOwners").get(f.doc.uri.toString())
-            .physical,
-          false,
-        );
+        assert.equal(f.editor.writable(f.doc), true);
         assert.deepEqual(f.providerCounts(), {
           formatter: true,
           completions: 1,
@@ -1346,12 +1152,12 @@ for (const spelling of ["plain", "parent alias"]) {
           const result = await f.references();
           assert.equal(result?.length, 4);
           assert.equal(result?.[0].uri.toString(), f.doc.uri.toString());
-          assert.deepEqual(result?.[0].range.start, {
-            line: 0,
-            character: primary.indexOf("lookup"),
-          });
+          assert.deepEqual(
+            result?.[0].range.start,
+            new MockPosition(0, primary.indexOf("lookup")),
+          );
           for (const item of result?.slice(1) ?? [])
-            assert.deepEqual(item.range.start, { line: 1, character: 0 });
+            assert.deepEqual(item.range.start, new MockPosition(1, 0));
         }
         assert.equal(f.requests.length, 1);
         assert.equal(f.errors.length, 0);

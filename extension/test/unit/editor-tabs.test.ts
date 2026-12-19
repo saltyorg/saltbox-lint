@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
+import type * as vscode from "vscode";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
+import { closeEditorTabs } from "../support/editor-tabs.ts";
 
 function deferred() {
   let resolve!: () => void;
@@ -164,52 +164,7 @@ async function tabHost(dirty = false) {
       },
     },
   };
-  const bundle = await build({
-    entryPoints: ["test/support/editor-tabs.ts"],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    logLevel: "error",
-    plugins: [
-      {
-        name: "instance-public-sdk",
-        setup(builder) {
-          builder.onResolve({ filter: /^vscode$/ }, () => ({
-            path: "vscode",
-            namespace: "private-sdk",
-          }));
-          builder.onLoad({ filter: /.*/, namespace: "private-sdk" }, () => ({
-            contents: "module.exports = globalThis.api",
-            loader: "js",
-          }));
-        },
-      },
-    ],
-  });
-  const module = {
-    exports: {} as {
-      closeEditorTabs(
-        signal: AbortSignal,
-        uris?: readonly ReturnType<typeof uri>[],
-      ): Promise<void>;
-    },
-  };
-  runInNewContext(bundle.outputFiles[0].text, {
-    api,
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    console: {
-      log: (line: string) => receipts.push(line),
-      error: () => {},
-    },
-    process,
-    Buffer,
-    setTimeout,
-    clearTimeout,
-    AbortController,
-  });
+  const vscodeApi = api as unknown as VscodeApi;
   return {
     owned,
     foreign,
@@ -217,7 +172,13 @@ async function tabHost(dirty = false) {
     calls,
     receipts,
     TextInput,
-    close: module.exports.closeEditorTabs,
+    close: (signal: AbortSignal, uris?: readonly ReturnType<typeof uri>[]) =>
+      closeEditorTabs(
+        signal,
+        uris as readonly vscode.Uri[] | undefined,
+        vscodeApi,
+        (line) => receipts.push(line),
+      ),
     remaining: () => group.tabs,
     subscriptions: () =>
       listeners.size + groupListeners.size + activeListeners.size,

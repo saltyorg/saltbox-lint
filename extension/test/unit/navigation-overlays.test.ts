@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import {
   mkdtemp,
   mkdir,
@@ -15,14 +13,25 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { build } from "esbuild";
+import type * as vscode from "vscode";
+import { EditorIntegration } from "../../src/editor.ts";
 import { SnapshotIndex, hash } from "../../src/protocol.ts";
-import { observeAnalysis, fileFingerprint } from "../../src/observations.ts";
-import { Scheduler } from "../../src/scheduler.ts";
-import { synchronizeDirtyAliases } from "../host/dirty-alias-buffers.ts";
+import {
+  observeAnalysis,
+  fileFingerprint,
+  type OriginFileAdapters,
+} from "../../src/observations.ts";
+import {
+  validateNavigation,
+  type NavigationAnswer,
+} from "../../src/navigation.ts";
 import type { QueryReport } from "../../src/navigation-protocol.ts";
-import type { validateNavigation } from "../../src/navigation.ts";
-import type { Uri, TextDocument } from "vscode";
+import { synchronizeDirtyAliases } from "../host/dirty-alias-buffers.ts";
+import {
+  MockPosition,
+  createVscodeHostDouble,
+  mockUri,
+} from "../support/vscode-double.ts";
 
 const sourcePath = "roles/a/defaults/reverse.yml";
 const alias = "roles/a/templates/reverse.yaml";
@@ -33,70 +42,6 @@ const earlierText = "# 😀é\r\nb_value: 42\r\n";
 const later = "roles/b/defaults/main.yml";
 const text = "😀é\r\n{{ value }}\r\n{# dirty buffer #}";
 const laterText = "b_value: 42\n";
-function uri(filename: string) {
-  return {
-    scheme: "file",
-    path: filename,
-    fsPath: filename,
-    toString: () => "file://" + filename,
-  };
-}
-class Range {
-  start: { line: number; character: number };
-  end: { line: number; character: number };
-  constructor(a: number, b: number, c: number, d: number) {
-    this.start = { line: a, character: b };
-    this.end = { line: c, character: d };
-  }
-}
-class Location {
-  readonly uri: Uri;
-  readonly range: Range;
-  constructor(uri: Uri, range: Range) {
-    this.uri = uri;
-    this.range = range;
-  }
-}
-async function bundle(entry: string, query = false) {
-  return (
-    await build({
-      entryPoints: [entry],
-      bundle: true,
-      write: false,
-      platform: "node",
-      format: "cjs",
-      plugins: [
-        {
-          name: "overlay-api",
-          setup(builder) {
-            builder.onResolve(
-              {
-                filter: query
-                  ? /^vscode$|^\.\/process\.ts$|^\.\/navigation\.ts$/
-                  : /^vscode$/,
-              },
-              ({ path }) => ({ path, namespace: "overlay-api" }),
-            );
-            builder.onLoad(
-              { filter: /.*/, namespace: "overlay-api" },
-              ({ path }) => ({
-                contents:
-                  path === "vscode"
-                    ? "module.exports=globalThis.api"
-                    : path === "./process.ts"
-                      ? "exports.runProcess=globalThis.api.runProcess"
-                      : "exports.validateNavigation=globalThis.api.validateNavigation",
-                loader: "js",
-              }),
-            );
-          },
-        },
-      ],
-    })
-  ).outputFiles[0].text;
-}
-const validatorBundle = await bundle("src/navigation.ts");
-const queryBundle = await bundle("src/editor.ts", true);
 
 async function fixture(originalPath = "reverse-alias.j2") {
   const root = await realpath(
@@ -114,7 +59,6 @@ async function fixture(originalPath = "reverse-alias.j2") {
     "aliases",
   ])
     await mkdir(join(root, directory), { recursive: true });
-  // The stubbed root owner stands for a marked root; requests pin its marker.
   await writeFile(join(root, ".saltbox-lint"), "");
   await writeFile(join(root, sourcePath), "saved contents");
   await writeFile(join(root, earlier), earlierText);
@@ -133,7 +77,7 @@ async function fixture(originalPath = "reverse-alias.j2") {
   await symlink(join(root, sourcePath), join(root, secondAlias), "file");
   await symlink(join(root, sourcePath), original, "file");
   const document = {
-    uri: uri(original),
+    uri: mockUri(original),
     languageId: "jinja",
     isClosed: false,
     isDirty: true,
@@ -141,15 +85,24 @@ async function fixture(originalPath = "reverse-alias.j2") {
     version: 1,
     getText: () => text,
   };
-  const documents = [document as unknown as TextDocument];
-  const module = {
-    exports: {} as { validateNavigation: typeof validateNavigation },
-  };
+  const documents = [document as unknown as vscode.TextDocument];
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
+  const host = createVscodeHostDouble({
+    folders: [folder],
+    documents,
+  });
   let afterRead: ((filename: string) => Promise<void>) | undefined;
   let afterResolve: ((filename: string) => Promise<void>) | undefined;
-  const originalRequire = createRequire(import.meta.url);
-  const fs = {
-    ...originalRequire("node:fs/promises"),
+  const readWithHook = (async (filename: Parameters<typeof readFile>[0]) => {
+    const bytes = await readFile(filename);
+    await afterRead?.(String(filename));
+    return bytes;
+  }) as typeof readFile;
+  const files: OriginFileAdapters = {
     realpath: async (filename: string) => {
       const resolved = await realpath(filename);
       await afterResolve?.(filename);
@@ -161,22 +114,6 @@ async function fixture(originalPath = "reverse-alias.j2") {
       return bytes;
     },
   };
-  const require = (name: string) =>
-    name === "node:fs/promises" ? fs : originalRequire(name);
-  const api = {
-    Uri: { file: uri },
-    Range,
-    Location,
-    workspace: { textDocuments: documents },
-  };
-  runInNewContext(validatorBundle, {
-    module,
-    exports: module.exports,
-    require,
-    process,
-    Buffer,
-    api,
-  });
   const digest = hash(text);
   const read = {
     path: alias,
@@ -208,10 +145,10 @@ async function fixture(originalPath = "reverse-alias.j2") {
     locations: [
       read,
       { ...read, path: secondAlias },
-      ...[earlier, savedAlias].map((path) => ({
-        path,
-        span: path === earlier ? { start: 10, end: 17 } : { start: 0, end: 7 },
-        line: path === earlier ? 2 : 1,
+      ...[earlier, savedAlias].map((p) => ({
+        path: p,
+        span: p === earlier ? { start: 10, end: 17 } : { start: 0, end: 7 },
+        line: p === earlier ? 2 : 1,
         column: 1,
         text: "b_value",
         kind: "declaration" as const,
@@ -298,14 +235,19 @@ async function fixture(originalPath = "reverse-alias.j2") {
     paths = observed.overlayPaths,
     aliases = observed.aliases,
   ) =>
-    module.exports.validateNavigation(
+    validateNavigation(
       report,
       text,
       new SnapshotIndex(text),
-      document.uri as unknown as Uri,
+      document.uri,
       paths,
       aliases,
       observed.targets,
+      {
+        vscode: host.api,
+        readFile: readWithHook,
+        files,
+      },
     );
   const retarget = async (destination: string) => {
     await rm(join(root, alias));
@@ -315,14 +257,15 @@ async function fixture(originalPath = "reverse-alias.j2") {
     root,
     external,
     original,
+    folder,
+    host,
     document,
     documents,
     report,
     observed,
+    files,
+    readWithHook,
     validate,
-    require,
-    api,
-    actualValidator: module.exports.validateNavigation,
     setResolve: (hook: typeof afterResolve) => {
       afterResolve = hook;
     },
@@ -331,26 +274,29 @@ async function fixture(originalPath = "reverse-alias.j2") {
     },
     retarget,
     cleanup: async () => {
+      host.dispose();
       await rm(root, { recursive: true, force: true });
       await rm(external, { force: true });
     },
   };
 }
+
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+
 test("dirty fixture synchronizes an earlier nonclosed saved alias before positive navigation", async () => {
   const f = await fixture();
-  f.document.uri = uri(join(f.root, alias));
+  f.document.uri = mockUri(join(f.root, alias));
   const saved = await readFile(join(f.root, sourcePath));
   let aliasText = saved.toString("utf8");
   const prior = {
-    uri: uri(join(f.root, "reverse-alias.j2")),
+    uri: mockUri(join(f.root, "reverse-alias.j2")),
     isClosed: false,
     isDirty: false,
     version: 7,
     eol: 2,
     getText: () => aliasText,
   };
-  f.documents.push(prior as unknown as TextDocument);
+  f.documents.push(prior as unknown as vscode.TextDocument);
   let buffers: Awaited<ReturnType<typeof synchronizeDirtyAliases>> | undefined;
   let setupEdits = 0;
   try {
@@ -384,14 +330,14 @@ test("dirty fixture synchronizes an earlier nonclosed saved alias before positiv
       answer.locations.get(f.report.locations[0])?.uri,
       f.document.uri,
     );
-    assert.deepEqual(answer.locations.get(f.report.locations[0])?.range.start, {
-      line: 1,
-      character: 3,
-    });
-    assert.deepEqual(answer.locations.get(f.report.locations[0])?.range.end, {
-      line: 1,
-      character: 8,
-    });
+    assert.deepEqual(
+      answer.locations.get(f.report.locations[0])?.range.start,
+      new MockPosition(1, 3),
+    );
+    assert.deepEqual(
+      answer.locations.get(f.report.locations[0])?.range.end,
+      new MockPosition(1, 8),
+    );
     assert.equal(await answer.targetsCurrent(), true);
     assert.equal(answer.targetsCurrentNow(), true);
     buffers.assertCurrent();
@@ -409,6 +355,7 @@ test("dirty fixture synchronizes an earlier nonclosed saved alias before positiv
     await f.cleanup();
   }
 });
+
 const changes = [
   "stable",
   "deleted",
@@ -441,6 +388,7 @@ const changes = [
   "ordinary closed conflict",
 ] as const;
 type Change = (typeof changes)[number];
+
 async function change(f: Fixture, kind: Change) {
   if (kind === "ordinary in-place edit")
     await writeFile(join(f.root, earlier), "# changed\r\nb_value: 99\r\n");
@@ -482,7 +430,7 @@ async function change(f: Fixture, kind: Change) {
     (kind.includes("conflict") || kind.includes("matching"))
   ) {
     f.documents.push({
-      uri: uri(
+      uri: mockUri(
         join(
           f.root,
           kind.includes("alias") ? "roles/b/templates/buffer.yml" : earlier,
@@ -492,7 +440,7 @@ async function change(f: Fixture, kind: Change) {
       isDirty: !kind.includes("clean"),
       getText: () =>
         kind.includes("matching") ? earlierText : "conflicting buffer",
-    } as unknown as TextDocument);
+    } as unknown as vscode.TextDocument);
   }
   if (kind === "deleted") await rm(join(f.root, alias));
   if (kind === "second alias deleted") await rm(join(f.root, secondAlias));
@@ -523,14 +471,15 @@ async function change(f: Fixture, kind: Change) {
           ? "other.yml"
           : alias;
     f.documents.push({
-      uri: uri(join(f.root, filename)),
+      uri: mockUri(join(f.root, filename)),
       isClosed: false,
       isDirty: kind !== "conflicting clean alias",
       getText: () =>
         kind === "matching dirty alias" ? text : "conflicting buffer",
-    } as unknown as TextDocument);
+    } as unknown as vscode.TextDocument);
   }
 }
+
 const accepted = (kind: string) =>
   [
     "stable",
@@ -539,6 +488,7 @@ const accepted = (kind: string) =>
     "ordinary closed conflict",
     "ordinary matching clean alias",
   ].includes(kind);
+
 for (const kind of changes) {
   test(`mapped template overlay ${kind} is checked again at final target acceptance`, async () => {
     const f = await fixture();
@@ -551,12 +501,12 @@ for (const kind of changes) {
       );
       assert.deepEqual(
         answer.locations.get(f.report.locations[0])?.range.start,
-        { line: 1, character: 3 },
+        new MockPosition(1, 3),
       );
-      assert.deepEqual(answer.locations.get(f.report.locations[0])?.range.end, {
-        line: 1,
-        character: 8,
-      });
+      assert.deepEqual(
+        answer.locations.get(f.report.locations[0])?.range.end,
+        new MockPosition(1, 8),
+      );
       await change(f, kind);
       assert.equal(await answer.targetsCurrent(), accepted(kind));
       assert.equal(answer.targetsCurrentNow(), accepted(kind));
@@ -601,6 +551,7 @@ for (const kind of changes) {
     }
   });
 }
+
 test("template overlay paths and hashes require shared observed ownership", async () => {
   const f = await fixture();
   try {
@@ -662,9 +613,6 @@ for (const phase of [
       const f = await fixture(
         nestedOrigin ? "aliases/reverse-alias.j2" : undefined,
       );
-      const lane = new Scheduler();
-      const folder = { uri: uri(f.root) };
-      let generation = 0;
       let release!: () => void;
       const held = new Promise<void>((done) => {
         release = done;
@@ -673,126 +621,83 @@ for (const phase of [
       const entered = new Promise<void>((done) => {
         enter = done;
       });
-      let reads = 0,
-        invoked = 0,
-        joined = 0;
-      if (phase === "later read")
-        f.setRead(async (filename) => {
-          // Two analysis observations precede the two mapped saved targets.
-          if (filename === join(f.root, later) && ++reads === 4) {
+      let reads = 0;
+      let invoked = 0;
+      let joined = 0;
+      let validatedAnswer: NavigationAnswer | undefined;
+      const editor = new EditorIntegration("controlled-query-wire", {
+        vscode: f.host.api,
+        schedule: () => () => {},
+        files: f.files,
+        readFile: f.readWithHook,
+        runProcess: async (request) => {
+          if (request.args[0] === "--version") return "0.0.0-test";
+          if (request.args[0] === "rules")
+            return JSON.stringify({ schema_version: 1, rules: [] });
+          invoked++;
+          try {
+            return JSON.stringify(f.report);
+          } finally {
+            joined++;
+          }
+        },
+        validateNavigation: async (...args) => {
+          const answer = await validateNavigation(...args);
+          validatedAnswer = answer;
+          if (phase === "final target read") {
+            assert.ok(answer);
+            f.setRead(async (filename) => {
+              if (filename === join(f.root, later)) {
+                f.setRead(undefined);
+                enter();
+                await held;
+              }
+            });
+          }
+          if (phase === "primary probe") {
+            assert.ok(answer);
+            f.setResolve(async (filename) => {
+              if (filename === f.original) {
+                f.setResolve(undefined);
+                enter();
+                await held;
+              }
+            });
+          }
+          if (phase === "after mapping") {
+            assert.ok(answer);
             enter();
             await held;
           }
-        });
-      const module = {
-        exports: {} as {
-          EditorIntegration: typeof import("../../src/editor.ts").EditorIntegration;
-        },
-      };
-      runInNewContext(queryBundle, {
-        module,
-        exports: module.exports,
-        require: f.require,
-        process,
-        Buffer,
-        AbortController,
-        setTimeout,
-        clearTimeout,
-        api: {
-          ...f.api,
-          workspace: {
-            ...f.api.workspace,
-            isTrusted: true,
-            getWorkspaceFolder: () => folder,
-          },
-          runProcess: async () => {
-            invoked++;
-            try {
-              return JSON.stringify(f.report);
-            } finally {
-              joined++;
-            }
-          },
-          validateNavigation: async (
-            ...args: Parameters<typeof validateNavigation>
-          ) => {
-            const answer = await f.actualValidator(...args);
-            if (phase === "final target read") {
-              assert.ok(answer);
-              f.setRead(async (filename) => {
-                if (filename === join(f.root, later)) {
-                  f.setRead(undefined);
-                  enter();
-                  await held;
-                }
-              });
-            }
-            if (phase === "primary probe") {
-              assert.ok(answer);
-              f.setResolve(async (filename) => {
-                if (filename === f.original) {
-                  f.setResolve(undefined);
-                  enter();
-                  await held;
-                }
-              });
-            }
-            if (phase === "after mapping") {
-              assert.ok(answer);
-              enter();
-              await held;
-            }
-            return answer;
-          },
+          return answer;
         },
       });
-      const editor = Object.assign(
-        Object.create(module.exports.EditorIntegration.prototype),
-        {
-          disposed: false,
-          executable: "controlled-query-wire",
-          queryRevision: 0,
-          closedTabs: new Set(),
-          sourceOwners: new Map(),
-          canonicalRoots: new Map(),
-          documentFolders: new Map(),
-          checking: new Map(),
-          rootRevisions: new Map(),
-          documentRevisions: new WeakMap(),
-          nextRevision: 0,
-          roots: { ready: async () => {}, get: () => f.root, watchSource() {} },
-          dependencies: {
-            begin: () => generation,
-            revision: () => 0,
-            admissionRevision: () => 0,
-          },
-          eligibilityChanged: { fire() {} },
-          publish() {},
-          queryLanes: new Map([["references", lane]]),
-        },
-      );
-      const query = Reflect.get(editor, "query") as (
-        document: TextDocument,
-        position: { line: number; character: number },
-        operation: "references",
-        token: unknown,
-      ) => ReturnType<typeof f.validate>;
       let cancel: (() => void) | undefined;
-      const token = {
+      const token: vscode.CancellationToken = {
         isCancellationRequested: false,
-        onCancellationRequested: (listener: () => void) => {
-          cancel = listener;
+        onCancellationRequested: (listener) => {
+          cancel = () => listener(undefined);
           return { dispose() {} };
         },
       };
-      let pending: ReturnType<typeof f.validate> | undefined;
+      let pending: Promise<vscode.Location[]> | undefined;
       try {
-        pending = Reflect.apply(query, editor, [
-          f.document,
-          new SnapshotIndex(text).span({ start: 11, end: 11 }).start,
-          "references",
+        await editor.ready();
+        if (phase === "later read")
+          f.setRead(async (filename) => {
+            // Two analysis observations precede the two mapped saved targets.
+            if (filename === join(f.root, later) && ++reads === 4) {
+              enter();
+              await held;
+            }
+          });
+        pending = editor.navigation.references(
+          f.document as unknown as vscode.TextDocument,
+          new SnapshotIndex(text).span({ start: 11, end: 11 })
+            .start as vscode.Position,
+          { includeDeclaration: true },
           token,
-        ]) as ReturnType<typeof f.validate>;
+        );
         await Promise.race([
           entered,
           pending.then(() => {
@@ -841,19 +746,27 @@ for (const phase of [
           );
           assert.equal(f.document.getText(), text);
           assert.equal(f.document.version, 1);
-        } else if (kind === "dependency generation") generation++;
-        else if (kind === "query generation") editor.queryRevision++;
-        else if (kind === "primary version") f.document.version++;
-        else if (kind === "primary contents")
+        } else if (kind === "dependency generation") {
+          editor.removeFile(mockUri(join(f.root, "other.yml")));
+          await editor.settleContext();
+        } else if (kind === "query generation") {
+          editor.change({
+            uri: mockUri(join(f.root, "other.yml")),
+            languageId: "yaml",
+            isClosed: false,
+            isDirty: true,
+            version: 1,
+            getText: () => text,
+          } as unknown as vscode.TextDocument);
+        } else if (kind === "primary version") {
+          f.document.version++;
+        } else if (kind === "primary contents") {
           f.document.getText = () => "changed primary";
-        else if (kind === "root generation")
-          editor.rootRevisions.set(
-            folder.uri.toString(),
-            editor.rootRevisions.get(folder.uri.toString()) + 1,
-          );
-        else if (kind === "source generation")
-          editor.documentRevisions.set(f.document, 999);
-        else if (kind === "cancelled") {
+        } else if (kind === "root generation") {
+          editor.refresh([f.folder.uri]);
+        } else if (kind === "source generation") {
+          editor.change(f.document as unknown as vscode.TextDocument);
+        } else if (kind === "cancelled") {
           assert.ok(cancel);
           cancel();
         } else {
@@ -868,30 +781,32 @@ for (const phase of [
             "the original primary spelling stays confined to its owner",
           );
         release();
-        const answer = await pending;
-        assert.equal(
-          !!answer,
-          accepted(kind) || kind === "nested original stable",
-        );
+        const locations = await pending;
+        const shouldAccept =
+          accepted(kind) || kind === "nested original stable";
+        assert.equal(locations.length > 0, shouldAccept);
         assert.equal(invoked, 1);
         assert.equal(
           joined,
           1,
           "the controlled wire invocation was joined before acceptance",
         );
-        if (answer) {
+        if (shouldAccept) {
+          assert.equal(locations.length, 5);
+          const answer = validatedAnswer;
+          assert.ok(answer);
           assert.equal(answer.locations.size, 8);
           assert.equal(answer.report.target_hashes[earlier], hash(earlierText));
           const declaration = answer.report.declarations[0];
           assert.equal(declaration.value.text, "42");
           assert.equal(declaration.comments[0].text, "# 😀é");
-          assert.deepEqual(answer.locations.get(declaration.key)?.range.start, {
-            line: 1,
-            character: 0,
-          });
+          assert.deepEqual(
+            answer.locations.get(declaration.key)?.range.start,
+            new MockPosition(1, 0),
+          );
           assert.deepEqual(
             answer.locations.get(declaration.comments[0])?.range.end,
-            { line: 0, character: 5 },
+            new MockPosition(0, 5),
           );
           assert.equal(
             answer.locations.get(declaration.key)?.uri.fsPath,
@@ -902,16 +817,17 @@ for (const phase of [
             join(f.root, savedAlias),
           );
           const location = [...answer.locations.values()].find(
-            (location) => location.uri.fsPath === f.original,
+            (loc) => loc.uri.fsPath === f.original,
           );
           assert.ok(location);
-          assert.deepEqual(location.range.start, { line: 1, character: 3 });
-          assert.deepEqual(location.range.end, { line: 1, character: 8 });
+          assert.deepEqual(location.range.start, new MockPosition(1, 3));
+          assert.deepEqual(location.range.end, new MockPosition(1, 8));
         }
       } finally {
         release();
-        await pending;
-        lane.dispose();
+        await pending?.catch(() => undefined);
+        editor.dispose();
+        await editor.join().catch(() => undefined);
         await f.cleanup();
       }
     });

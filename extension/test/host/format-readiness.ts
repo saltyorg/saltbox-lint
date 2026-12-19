@@ -1,4 +1,4 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, symlink, lstat } from "node:fs/promises";
@@ -8,7 +8,40 @@ import { componentUI } from "../support/component-ui.ts";
 import { workspaceFixtureDirectory } from "../support/workspace-fixture.ts";
 import { closeEditorTabs } from "../support/editor-tabs.ts";
 import { resolve } from "node:path";
-import { EditorIntegration, tabDocumentUris } from "../../src/editor.ts";
+import {
+  EditorIntegration,
+  tabDocumentUris,
+  type EditorAdapters,
+} from "../../src/editor.ts";
+import { runtimeVscode, type VscodeApi } from "../../src/vscode-runtime.ts";
+
+export interface FormatReadinessEditor {
+  format(
+    document: vscode.TextDocument,
+    mode: "canonical" | "lint-fixes",
+    token?: vscode.CancellationToken,
+  ): Promise<vscode.TextEdit[]>;
+  check(document: vscode.TextDocument, manual: boolean): Promise<void>;
+  fixAll(uri?: vscode.Uri): Promise<void>;
+  close(document: vscode.TextDocument): void;
+  dispose(): void;
+  join(): Promise<void>;
+}
+
+export interface FormatReadinessAdapters {
+  vscode: VscodeApi;
+  createEditor: (
+    executable: string,
+    adapters: Partial<EditorAdapters>,
+  ) => FormatReadinessEditor;
+  closeTabs: (
+    signal: AbortSignal,
+    uris: readonly vscode.Uri[],
+  ) => Promise<void>;
+  tabUris: (tab: vscode.Tab) => readonly vscode.Uri[];
+  env: Readonly<NodeJS.ProcessEnv>;
+  log: (line: string) => void;
+}
 
 // Delay only completion of a successful real marker read; release every read.
 async function delayedRoot(
@@ -48,13 +81,24 @@ export async function checkFormatReadiness(
   executable: string,
   original: vscode.TextDocument,
   parentSignal?: AbortSignal,
+  adapters: Partial<FormatReadinessAdapters> = {},
 ) {
+  const api = adapters.vscode ?? runtimeVscode();
+  const env = adapters.env ?? process.env;
+  const createEditor =
+    adapters.createEditor ??
+    ((bin, options) => new EditorIntegration(bin, { ...options, vscode: api }));
+  const closeTabs =
+    adapters.closeTabs ??
+    ((signal, uris) => closeEditorTabs(signal, uris, api));
+  const tabUris = adapters.tabUris ?? ((tab) => tabDocumentUris(tab, api));
+  const log = adapters.log ?? console.log;
   return withTestResources(
     { cleanupTimeoutMs: 5000, operationSignal: parentSignal },
     async (resources) => {
-      const folder = vscode.workspace.getWorkspaceFolder(original.uri)!;
-      const marker = vscode.Uri.joinPath(folder.uri, ".saltbox-lint");
-      const fixture = vscode.Uri.joinPath(
+      const folder = api.workspace.getWorkspaceFolder(original.uri)!;
+      const marker = api.Uri.joinPath(folder.uri, ".saltbox-lint");
+      const fixture = api.Uri.joinPath(
         folder.uri,
         "roles/example/defaults/format-readiness.yml",
       );
@@ -62,13 +106,13 @@ export async function checkFormatReadiness(
       const fingerprint = (source: Uint8Array) =>
         createHash("sha256").update(source).digest("hex");
       resources.defer("restore format readiness original editor", () =>
-        vscode.window
+        api.window
           .showTextDocument(original, { preview: false })
           .then(() => {}),
       );
-      await vscode.workspace.fs.writeFile(fixture, bytes);
+      await api.workspace.fs.writeFile(fixture, bytes);
       resources.defer("remove format readiness YAML fixture", () =>
-        vscode.workspace.fs.delete(fixture),
+        api.workspace.fs.delete(fixture),
       );
       for (const state of [
         "startup",
@@ -80,28 +124,28 @@ export async function checkFormatReadiness(
         await withTestResources(
           { cleanupTimeoutMs: 5000, operationSignal: resources.signal },
           async (owner) => {
-            const document = await vscode.workspace.openTextDocument(fixture);
+            const document = await api.workspace.openTextDocument(fixture);
             const openedUris = [document.uri];
             owner.defer("close format readiness YAML tabs", (signal) =>
-              closeEditorTabs(signal, openedUris),
+              closeTabs(signal, openedUris),
             );
             if (state === "marker")
               owner.defer("restore format readiness marker", () =>
-                vscode.workspace.fs.writeFile(marker, new Uint8Array()),
+                api.workspace.fs.writeFile(marker, new Uint8Array()),
               );
-            await vscode.window.showTextDocument(document, { preview: false });
+            await api.window.showTextDocument(document, { preview: false });
             await delayedRoot(
               marker.fsPath,
               async (entered, release, readMarker) => {
                 const editor = ownJoinedResource(
                   owner,
                   "format readiness adapter",
-                  new EditorIntegration(executable, {
-                    ...componentUI(owner),
+                  createEditor(executable, {
+                    ...(adapters.createEditor ? {} : componentUI(owner)),
                     roots: { lstat: readMarker },
                   }),
                 );
-                const cancellation = new vscode.CancellationTokenSource();
+                const cancellation = new api.CancellationTokenSource();
                 owner.defer("format readiness cancellation", () =>
                   cancellation.dispose(),
                 );
@@ -109,19 +153,17 @@ export async function checkFormatReadiness(
                 const documentClosed = new Promise<void>((done) => {
                   closed = done;
                 });
-                const tabs = vscode.window.tabGroups.onDidChangeTabs(
-                  (event) => {
-                    for (const tab of event.closed)
-                      if (
-                        tabDocumentUris(tab).some(
-                          (uri) => uri.toString() === document.uri.toString(),
-                        )
-                      ) {
-                        editor.close(document);
-                        closed();
-                      }
-                  },
-                );
+                const tabs = api.window.tabGroups.onDidChangeTabs((event) => {
+                  for (const tab of event.closed)
+                    if (
+                      tabUris(tab).some(
+                        (uri) => uri.toString() === document.uri.toString(),
+                      )
+                    ) {
+                      editor.close(document);
+                      closed();
+                    }
+                });
                 owner.defer("format readiness tab listener", () =>
                   tabs.dispose(),
                 );
@@ -152,23 +194,23 @@ export async function checkFormatReadiness(
                     state + " waits for real initial root readiness",
                   );
                   if (state === "edit") {
-                    const edit = new vscode.WorkspaceEdit();
+                    const edit = new api.WorkspaceEdit();
                     edit.insert(
                       document.uri,
-                      new vscode.Position(0, 0),
+                      new api.Position(0, 0),
                       "# changed buffer\n",
                     );
-                    assert.equal(await vscode.workspace.applyEdit(edit), true);
+                    assert.equal(await api.workspace.applyEdit(edit), true);
                   }
                   if (state === "cancel") cancellation.cancel();
                   if (state === "close") {
-                    await vscode.commands.executeCommand(
+                    await api.commands.executeCommand(
                       "workbench.action.closeActiveEditor",
                     );
                     await documentClosed;
                   }
                   if (state === "marker") {
-                    await vscode.workspace.fs.delete(marker);
+                    await api.workspace.fs.delete(marker);
                     await editor.check(document, true);
                   }
                   release();
@@ -199,10 +241,10 @@ export async function checkFormatReadiness(
                 }
               },
             );
-            const reopened = await vscode.workspace.openTextDocument(fixture);
+            const reopened = await api.workspace.openTextDocument(fixture);
             openedUris.push(reopened.uri);
-            await vscode.window.showTextDocument(reopened);
-            await vscode.commands.executeCommand(
+            await api.window.showTextDocument(reopened);
+            await api.commands.executeCommand(
               "workbench.action.revertAndCloseActiveEditor",
             );
           },
@@ -211,7 +253,7 @@ export async function checkFormatReadiness(
       await withTestResources(
         { cleanupTimeoutMs: 5000, operationSignal: resources.signal },
         async (owner) => {
-          const config = vscode.workspace.getConfiguration(
+          const config = api.workspace.getConfiguration(
             "saltboxLint",
             folder.uri,
           );
@@ -221,33 +263,35 @@ export async function checkFormatReadiness(
             config.update(
               "root",
               previousRoot,
-              vscode.ConfigurationTarget.WorkspaceFolder,
+              api.ConfigurationTarget.WorkspaceFolder,
             ),
           );
-          const templateParent = vscode.Uri.joinPath(
+          const templateParent = api.Uri.joinPath(
             folder.uri,
             "roles/example/templates",
           );
-          await vscode.workspace.fs.createDirectory(templateParent);
-          const templateRoot = vscode.Uri.file(
+          await api.workspace.fs.createDirectory(templateParent);
+          const templateRoot = api.Uri.file(
             await workspaceFixtureDirectory(
               templateParent.fsPath,
               "saltbox-format-readiness-",
+              env,
             ),
           );
-          const template = vscode.Uri.joinPath(templateRoot, "config.yaml");
+          const template = api.Uri.joinPath(templateRoot, "config.yaml");
           const aliasParent = await workspaceFixtureDirectory(
             folder.uri.fsPath,
             "saltbox-format-readiness-alias-",
+            env,
           );
-          const alias = vscode.Uri.file(resolve(aliasParent, "source"));
+          const alias = api.Uri.file(resolve(aliasParent, "source"));
           const templateBytes = Buffer.from(
             " \t{% raw -%}literal{%- endraw %}\r\n{{ value }}  ",
           );
-          await vscode.workspace.fs.createDirectory(templateRoot);
-          await vscode.workspace.fs.writeFile(template, templateBytes);
-          await vscode.workspace.fs.writeFile(
-            vscode.Uri.joinPath(templateRoot, ".saltbox-lint"),
+          await api.workspace.fs.createDirectory(templateRoot);
+          await api.workspace.fs.writeFile(template, templateBytes);
+          await api.workspace.fs.writeFile(
+            api.Uri.joinPath(templateRoot, ".saltbox-lint"),
             new Uint8Array(),
           );
           await symlink(templateRoot.fsPath, alias.fsPath, "junction");
@@ -255,29 +299,29 @@ export async function checkFormatReadiness(
             await config.update(
               "root",
               narrow ? templateRoot.fsPath : previousRoot,
-              vscode.ConfigurationTarget.WorkspaceFolder,
+              api.ConfigurationTarget.WorkspaceFolder,
             );
             for (const uri of [
               template,
-              vscode.Uri.joinPath(alias, "config.yaml"),
+              api.Uri.joinPath(alias, "config.yaml"),
             ]) {
               await withTestResources(
                 { cleanupTimeoutMs: 5000, operationSignal: owner.signal },
                 async (documentOwner) => {
-                  const document = await vscode.workspace.openTextDocument(uri);
+                  const document = await api.workspace.openTextDocument(uri);
                   documentOwner.defer(
                     "close format readiness template tabs",
-                    (signal) => closeEditorTabs(signal, [document.uri]),
+                    (signal) => closeTabs(signal, [document.uri]),
                   );
-                  await vscode.window.showTextDocument(document, {
+                  await api.window.showTextDocument(document, {
                     preview: false,
                   });
                   const editor = ownJoinedResource(
                     documentOwner,
                     "template readiness adapter",
-                    new EditorIntegration(
+                    createEditor(
                       executable,
-                      componentUI(documentOwner),
+                      adapters.createEditor ? {} : componentUI(documentOwner),
                     ),
                   );
                   for (const mode of ["canonical", "lint-fixes"] as const)
@@ -288,14 +332,14 @@ export async function checkFormatReadiness(
                     fingerprint(templateBytes),
                     "physical/narrow/aliased templates retain exact bytes",
                   );
-                  await closeEditorTabs(documentOwner.signal, [document.uri]);
+                  await closeTabs(documentOwner.signal, [document.uri]);
                 },
               );
             }
           }
         },
       );
-      console.log(
+      log(
         "PASS real format initialization waits for roots and rejects edited, canceled, closed, unmarked and canonical template sources",
       );
     },

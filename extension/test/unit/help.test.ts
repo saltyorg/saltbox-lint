@@ -1,45 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
-import type { RuleHelp } from "../../src/help.ts";
+import { RuleHelp } from "../../src/help.ts";
 import type { ProcessRequest } from "../../src/process.ts";
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 
-// Bundle the production owner with only editor APIs and process I/O replaced.
-// Held promises prove admission and joining without timing assumptions.
-const bundled = await build({
-  entryPoints: ["src/help.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "help-io",
-      setup(builder) {
-        builder.onResolve({ filter: /^vscode$/ }, () => ({
-          path: "vscode",
-          namespace: "help-io",
-        }));
-        builder.onResolve(
-          { filter: /\/process\.ts$|^\.\/process\.ts$/ },
-          () => ({
-            path: "process",
-            namespace: "help-io",
-          }),
-        );
-        builder.onLoad({ filter: /.*/, namespace: "help-io" }, ({ path }) => ({
-          contents:
-            path === "process"
-              ? "export const runProcess = globalThis.helpIO.runProcess"
-              : "module.exports = globalThis.helpIO.vscode",
-          loader: "js",
-        }));
-      },
-    },
-  ],
-});
 const rule = {
   id: "a-rule",
   summary: "Summary",
@@ -80,46 +44,38 @@ function fixture() {
       return this;
     }
   }
-  const module = { exports: {} as { RuleHelp: typeof RuleHelp } };
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: createRequire(import.meta.url),
-    AbortController,
-    helpIO: {
-      runProcess(request: ProcessRequest, signal: AbortSignal) {
-        const finish = latch<string>();
-        const joined = latch<void>();
-        calls.push({ request, signal, finish, joined });
-        next.resolve();
-        next = latch<void>();
-        return finish.promise.finally(() => joined.resolve());
-      },
-      vscode: {
-        MarkdownString,
-        EventEmitter: class {
-          event = () => disposable;
-          fire() {}
-          dispose() {}
-        },
-        Disposable: { from: () => disposable },
-        workspace: {
-          registerTextDocumentContentProvider: () => disposable,
-          openTextDocument: async (uri: unknown) => ({ uri }),
-        },
-        languages: { registerHoverProvider: () => disposable },
-        Uri: {
-          from: (uri: { path: string }) => ({ toString: () => uri.path }),
-        },
-        window: { showTextDocument: async () => undefined },
-        commands: { executeCommand: async () => undefined },
-        ViewColumn: { Beside: 2 },
-      },
+  const run = (request: ProcessRequest, signal?: AbortSignal) => {
+    const finish = latch<string>();
+    const joined = latch<void>();
+    calls.push({ request, signal: signal!, finish, joined });
+    next.resolve();
+    next = latch<void>();
+    return finish.promise.finally(() => joined.resolve());
+  };
+  const vscodeApi = {
+    MarkdownString,
+    EventEmitter: class {
+      event = () => disposable;
+      fire() {}
+      dispose() {}
     },
-  });
+    Disposable: { from: () => disposable },
+    workspace: {
+      registerTextDocumentContentProvider: () => disposable,
+      openTextDocument: async (uri: unknown) => ({ uri }),
+    },
+    languages: { registerHoverProvider: () => disposable },
+    Uri: {
+      from: (uri: { path: string }) => ({ toString: () => uri.path }),
+    },
+    window: { showTextDocument: async () => undefined },
+    commands: { executeCommand: async () => undefined },
+    ViewColumn: { Beside: 2 },
+  } as unknown as VscodeApi;
   return {
     calls,
-    owner: (executable = "/cli/one") => new module.exports.RuleHelp(executable),
+    owner: (executable = "/cli/one") =>
+      new RuleHelp(executable, run, { vscode: vscodeApi }),
     async started(count: number) {
       while (calls.length < count) await next.promise;
       return calls[count - 1];

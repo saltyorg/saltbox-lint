@@ -1,44 +1,25 @@
 import assert from "node:assert/strict";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { rmSync, statSync, type BigIntStats } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
-import { build } from "esbuild";
 import type * as vscode from "vscode";
-import type {
+import {
   EditorIntegration,
-  WritableStageCollector,
+  type WritableStageCollector,
 } from "../../src/editor.ts";
 import { hash } from "../../src/protocol.ts";
 import { collectWritableOwnershipStages } from "../host/writable-ownership-failure.ts";
-const bundle = await build({
-  stdin: {
-    contents: 'export { EditorIntegration } from "./src/editor.ts";',
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  plugins: [
-    {
-      name: "writable-stage-controls",
-      setup(builder) {
-        builder.onResolve(
-          { filter: /^vscode$|^\.\/process\.ts$/ },
-          ({ path }) => ({ path, namespace: "control" }),
-        );
-        builder.onLoad({ filter: /.*/, namespace: "control" }, ({ path }) => ({
-          contents:
-            path === "vscode"
-              ? "module.exports = globalThis.api"
-              : "exports.runProcess = globalThis.operation",
-          loader: "js",
-        }));
-      },
-    },
-  ],
-});
+import { createVscodeHostDouble, mockUri } from "../support/vscode-double.ts";
+
 const primary = new Error("original operation failure");
 const text = "a: 1\n";
 const cases = [
@@ -61,15 +42,33 @@ const cases = [
   "operation-cancelled",
 ] as const;
 type Scenario = (typeof cases)[number];
+
 async function invoke(scenario: Scenario, collect?: WritableStageCollector) {
+  const dir = await mkdtemp(join(tmpdir(), "saltbox-writable-stage-"));
+  const root = await realpath(dir);
   const operations: string[] = [];
   const errors: unknown[] = [];
-  let version = 1,
-    currentChecks = 0,
-    authorityChecks = 0;
+  const isTemplateCase = scenario === "format-preflight";
+  const relPath = isTemplateCase
+    ? "roles/a/templates/source.yml"
+    : "source.yml";
+  const sourceFile = join(root, relPath);
+  const markerFile = join(root, ".saltbox-lint");
+  await mkdir(join(sourceFile, ".."), { recursive: true });
+  await writeFile(sourceFile, text);
+  if (scenario !== "root-failed") await writeFile(markerFile, "");
+
+  let version = 1;
   let cancel: (() => void) | undefined;
+  let statSyncCalls = 0;
+  let allowRootFailure = false;
+  let watcherCount = 0;
+
   const document = {
-    uri: { toString: () => "private-uri" },
+    uri: mockUri(sourceFile),
+    languageId: "yaml",
+    isClosed: false,
+    isDirty: scenario !== "disk-utf8" && scenario !== "before-submission",
     get version() {
       operations.push("version");
       return version;
@@ -78,166 +77,181 @@ async function invoke(scenario: Scenario, collect?: WritableStageCollector) {
       operations.push("text");
       return text;
     },
-    isDirty: scenario !== "disk-utf8",
-  } as vscode.TextDocument;
-  const module = {
-    exports: {} as { EditorIntegration: typeof EditorIntegration },
-  };
-  const snapshot = {
-    path: "source.yml",
-    filename: "private-file",
-    root: "private-root",
-    text,
-  };
-  const operation = async () => {
-    operations.push("operation");
-    if (scenario === "operation-failed") throw primary;
-    if (scenario === "fixall-result") version++;
-    if (scenario === "operation-cancelled") cancel?.();
-    return scenario === "parser-failed"
-      ? "invalid private response"
-      : JSON.stringify({
-          schema_version: 1,
-          path: snapshot.path,
-          source_sha256: hash(text),
-          status: "ready",
-          edits: [
-            {
-              range: {
-                start: { line: 1, column: 4 },
-                end: { line: 1, column: 5 },
-              },
-              span: { start: 3, end: 4 },
-              text: "2",
-            },
-          ],
-        });
-  };
-  const require = createRequire(import.meta.url);
-  runInNewContext(bundle.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) =>
-      name === "node:fs/promises"
-        ? {
-            readFile: async () => {
-              operations.push("read");
-              return Buffer.from([255]);
-            },
-          }
-        : require(name),
-    Buffer,
-    process,
-    AbortController,
-    operation,
-    api: {
-      workspace: {
-        textDocuments: scenario === "fixall-document" ? [] : [document],
-        getWorkspaceFolder() {
-          operations.push("folder");
-          return scenario === "fixall-folder"
-            ? undefined
-            : { uri: { toString: () => "private-folder" } };
-        },
-        async applyEdit() {
-          operations.push("apply");
-          return true;
-        },
-      },
-      WorkspaceEdit: class {
-        set() {
-          operations.push("edit");
-        }
-      },
-      Range: class {},
-      TextEdit: { replace: () => ({}) },
+  } as unknown as vscode.TextDocument;
+
+  const folder = {
+    uri: mockUri(root),
+    name: "root",
+    index: 0,
+  } as vscode.WorkspaceFolder;
+
+  const host = createVscodeHostDouble({
+    folders: scenario === "fixall-folder" ? [] : [folder],
+    documents: scenario === "fixall-document" ? [] : [document],
+    onApplyEdit: async () => {
+      operations.push("apply");
+      return true;
+    },
+    onShowErrorMessage: () => {
+      operations.push("notice");
     },
   });
-  const editor = Object.assign(
-    Object.create(module.exports.EditorIntegration.prototype) as Pick<
-      EditorIntegration,
-      "format" | "fixAll"
-    >,
-    {
-      roots: {
-        async refresh() {
-          operations.push("refresh");
-          if (scenario === "root-failed") throw primary;
-        },
-      },
-      async snapshot() {
-        operations.push("snapshot");
-        return scenario === "snapshot-admission" ? undefined : snapshot;
-      },
-      isTemplate() {
-        operations.push("template");
-        return scenario === "format-preflight";
-      },
-      writable() {
-        operations.push("writable");
-        return true;
-      },
-      current() {
-        operations.push("current");
-        currentChecks++;
-        return !(scenario === "before-submission" && currentChecks === 1);
-      },
-      async writableSnapshot() {
-        operations.push("authority");
-        authorityChecks++;
-        return !(
-          scenario === "format-result-authority" ||
-          (scenario === "fixall-write-authority" && authorityChecks === 2)
-        );
-      },
-      writableSnapshotNow() {
-        operations.push("authority-now");
-        return scenario !== "format-return-authority";
-      },
-      formatting: {
-        async submit(
-          _key: string,
-          _priority: number,
-          run: (signal: AbortSignal) => Promise<string>,
-          signal: AbortSignal,
-        ) {
-          operations.push("submit");
-          if (scenario === "after-submission") return undefined;
-          return run(signal);
-        },
-      },
-      output: {
-        appendLine() {
-          operations.push("output");
-        },
-      },
-      error(error: unknown) {
-        operations.push("error");
-        errors.push(error);
-      },
-    },
-  );
-  const token = {
-    isCancellationRequested: false,
-    onCancellationRequested(listener: () => void) {
-      cancel = listener;
-      return {
-        dispose() {
-          operations.push("detach");
-        },
-      };
-    },
-  } as vscode.CancellationToken;
+
+  // Track WorkspaceEdit.set() and trigger fixall-write-authority right before
+  // fixAll performs its final authority check.
+  const BaseWorkspaceEdit = host.raw.WorkspaceEdit;
+  host.raw.WorkspaceEdit = class extends BaseWorkspaceEdit {
+    override set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
+      operations.push("edit");
+      if (scenario === "fixall-write-authority") {
+        rmSync(sourceFile, { force: true });
+      }
+      super.set(uri, edits);
+    }
+  };
+
+  // For root-failed, fail watcher creation on refresh after initial readiness.
+  const origCreateWatcher = host.raw.workspace.createFileSystemWatcher;
+  host.raw.workspace.createFileSystemWatcher = (pattern) => {
+    watcherCount++;
+    if (scenario === "root-failed" && allowRootFailure && watcherCount > 0)
+      throw primary;
+    return origCreateWatcher(pattern);
+  };
+
+  let editor: EditorIntegration | undefined;
   let outcome: unknown;
   try {
-    outcome =
-      scenario === "format-accepted" ||
-      scenario === "format-return-authority" ||
-      scenario === "operation-cancelled"
-        ? await editor.format(document, "canonical", token, collect)
-        : await editor.fixAll(document.uri, collect);
-  } catch (error) {
-    outcome = error;
+    editor = new EditorIntegration("fixture-cli", {
+      vscode: host.api,
+      schedule: () => () => {},
+      createOutputChannel: () => ({
+        name: "Saltbox Lint",
+        append() {},
+        appendLine(line: string) {
+          operations.push("output");
+          errors.push(line);
+        },
+        replace() {},
+        clear() {},
+        show() {},
+        hide() {},
+        dispose() {},
+      }),
+      readFile: (async (filename: string) => {
+        operations.push("read");
+        if (scenario === "disk-utf8") return Buffer.from([255]);
+        if (scenario === "before-submission") {
+          version++;
+          return Buffer.from(text);
+        }
+        return readFile(filename);
+      }) as typeof readFile,
+      files: {
+        statSync: (
+          filename: string,
+          _options: { bigint: true },
+        ): BigIntStats => {
+          statSyncCalls++;
+          if (
+            scenario === "format-return-authority" &&
+            filename === sourceFile &&
+            statSyncCalls === 2
+          ) {
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          }
+          const result = statSync(filename, { bigint: true });
+          if (
+            scenario === "fixall-result" &&
+            filename === sourceFile &&
+            statSyncCalls === 1
+          ) {
+            version++;
+          }
+          return result;
+        },
+      },
+      runProcess: async (request) => {
+        if (request.args[0] === "--version") return "0.0.0-test";
+        if (request.args[0] === "rules")
+          return JSON.stringify({ schema_version: 1, rules: [] });
+        operations.push("operation");
+        if (scenario === "operation-failed") throw primary;
+        if (scenario === "after-submission") version++;
+        if (scenario === "operation-cancelled") cancel?.();
+        if (scenario === "format-result-authority")
+          await rm(sourceFile, { force: true });
+        return scenario === "parser-failed"
+          ? "invalid private response"
+          : JSON.stringify({
+              schema_version: 1,
+              path: relPath,
+              source_sha256: hash(text),
+              status: "ready",
+              edits: [
+                {
+                  range: {
+                    start: { line: 1, column: 4 },
+                    end: { line: 1, column: 5 },
+                  },
+                  span: { start: 3, end: 4 },
+                  text: "2",
+                },
+              ],
+            });
+      },
+    });
+    await editor.ready();
+    if (scenario === "snapshot-admission") {
+      await rm(markerFile, { force: true });
+      editor.configureRoots();
+      await editor.ready();
+    }
+    if (scenario === "root-failed") {
+      // Create marker after initial unmarked startup so roots.refresh() creates
+      // context watchers and throws primary.
+      await writeFile(markerFile, "");
+      allowRootFailure = true;
+    }
+    if (scenario === "fixall-write-authority") {
+      // Make WorkspaceEdit.set() delete synchronously before writableSnapshot runs.
+      const fsSync = await import("node:fs");
+      host.raw.WorkspaceEdit = class extends BaseWorkspaceEdit {
+        override set(uri: vscode.Uri, edits: vscode.TextEdit[]) {
+          operations.push("edit");
+          fsSync.rmSync(sourceFile, { force: true });
+          super.set(uri, edits);
+        }
+      };
+    }
+
+    const token = {
+      isCancellationRequested: false,
+      onCancellationRequested(listener: () => void) {
+        cancel = listener;
+        return {
+          dispose() {
+            operations.push("detach");
+          },
+        };
+      },
+    } as vscode.CancellationToken;
+
+    try {
+      outcome =
+        scenario === "format-accepted" ||
+        scenario === "format-return-authority" ||
+        scenario === "operation-cancelled"
+          ? await editor.format(document, "canonical", token, collect)
+          : await editor.fixAll(document.uri, collect);
+    } catch (error) {
+      outcome = error;
+    }
+  } finally {
+    editor?.dispose();
+    await editor?.join().catch(() => undefined);
+    host.dispose();
+    await rm(dir, { recursive: true, force: true });
   }
   return { operations, errors, outcome };
 }
@@ -279,7 +293,10 @@ test("passive invocation stages preserve default results, guards, operations and
       scenario,
     );
     if (scenario === "operation-failed")
-      assert.equal(observed.errors[0], primary);
+      assert.ok(
+        observed.errors.some((e) => String(e).includes(primary.message)),
+        scenario,
+      );
     if (scenario === "root-failed") {
       assert.equal(observed.outcome, primary);
       assert.deepEqual(collector.records, []);

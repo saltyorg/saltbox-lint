@@ -1,23 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { build } from "esbuild";
-import { createRequire } from "node:module";
-import { runInNewContext } from "node:vm";
 import { lstat } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { resolve } from "node:path";
 import type * as vscode from "vscode";
 import type { EditorAdapters } from "../../src/editor.ts";
+import {
+  activate as activateExtension,
+  deactivate as deactivateExtension,
+} from "../../src/extension.ts";
 import { disposeResources } from "../../src/disposables.ts";
-
-const bundled = await build({
-  entryPoints: ["src/extension.ts"],
-  bundle: true,
-  write: false,
-  platform: "node",
-  format: "cjs",
-  external: ["vscode"],
-});
+import type { VscodeApi } from "../../src/vscode-runtime.ts";
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -27,14 +20,6 @@ function deferred<T>() {
     reject = fail;
   });
   return { promise, resolve, reject };
-}
-
-interface Entry {
-  activate(
-    context: Pick<vscode.ExtensionContext, "asAbsolutePath" | "subscriptions">,
-    adapters?: Partial<EditorAdapters>,
-  ): void;
-  deactivate(): Promise<void>;
 }
 
 /** Load the complete standard entry and real editor with one private host API. */
@@ -165,20 +150,7 @@ function fixture(
     },
     commands: { registerCommand: () => acquired("command") },
   };
-  const module = { exports: {} as Entry };
-  const nativeRequire = createRequire(import.meta.url);
-  runInNewContext(bundled.outputFiles[0].text, {
-    module,
-    exports: module.exports,
-    require: (name: string) => (name === "vscode" ? api : nativeRequire(name)),
-    process,
-    Buffer,
-    AbortController,
-    Error,
-    AggregateError,
-    setTimeout,
-    clearTimeout,
-  });
+  const vscodeApi = api as unknown as VscodeApi;
   const contexts: Pick<
     vscode.ExtensionContext,
     "asAbsolutePath" | "subscriptions"
@@ -191,12 +163,13 @@ function fixture(
       asAbsolutePath: (filename: string) => resolve(filename),
     };
     contexts.push(context);
-    // Include the unmodified one-argument SDK caller in the default path.
-    if (adapters) module.exports.activate(context, adapters);
-    else module.exports.activate(context);
+    activateExtension(context as vscode.ExtensionContext, {
+      ...adapters,
+      vscode: vscodeApi,
+    });
   };
   const deactivate = () => {
-    const operation = module.exports.deactivate();
+    const operation = deactivateExtension();
     operations.push(operation);
     operation.catch(() => undefined);
     return operation;
