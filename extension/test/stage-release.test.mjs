@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -6,8 +7,9 @@ import { smokeBinary } from "../scripts/smoke-binary.mjs";
 import { stageBinary } from "../scripts/stage-binary.mjs";
 import { ownedCommand } from "../scripts/owned-command.mjs";
 
+/** @type {{ version: string }} */
 const manifest = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url)),
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 );
 const binary = fileURLToPath(
   new URL(

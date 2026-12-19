@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -23,6 +24,10 @@ import {
 test("release licenses include the annregex module's Rust crates and every other notice", (t) => {
   const work = mkdtempSync(join(tmpdir(), "saltbox-source-licenses-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
+  /**
+   * @param {string} path
+   * @param {string} text
+   */
   const write = (path, text) => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
@@ -56,6 +61,7 @@ test("release licenses include the annregex module's Rust crates and every other
       regex.some((name) => name.startsWith(crate)),
       `${crate}* is committed with annregex.wasm: ${regex.join(", ")}`,
     );
+  /** @type {Record<string, string>} */
   const expected = {
     "go/example.com/module/LICENSE": "module license\n",
     "oniguruma-COPYING": "oniguruma copying\n",

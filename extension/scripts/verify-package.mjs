@@ -1,16 +1,34 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { open } from "yauzl";
 import { manifest, targets, sha256 } from "./release-inputs.mjs";
 
 /**
+ * @typedef {{ bytes: Buffer, mode: number }} VsixEntry
+ */
+
+/**
+ * @param {Map<string, VsixEntry>} files
+ * @param {string} name
+ * @returns {VsixEntry}
+ */
+function requireEntry(files, name) {
+  const entry = files.get(name);
+  assert.ok(entry, `Missing VSIX entry: ${name}`);
+  return entry;
+}
+
+/**
  * @param {string} path
- * @returns {Promise<Map<string, {bytes: Buffer, mode: number}>>}
+ * @returns {Promise<Map<string, VsixEntry>>}
  */
 export function readVSIX(path) {
   return new Promise((resolve, reject) => {
     open(path, { lazyEntries: true }, (error, zip) => {
-      if (error) return reject(error);
+      if (error || !zip)
+        return reject(error ?? new Error(`Failed to open VSIX: ${path}`));
+      /** @type {Map<string, VsixEntry>} */
       const files = new Map();
       zip.on("error", reject);
       zip.on("end", () => resolve(files));
@@ -21,10 +39,14 @@ export function readVSIX(path) {
           return;
         }
         zip.openReadStream(entry, (error, stream) => {
-          if (error) return reject(error);
+          if (error || !stream)
+            return reject(
+              error ?? new Error(`Failed to read entry: ${entry.fileName}`),
+            );
+          /** @type {Buffer[]} */
           const chunks = [];
           stream.on("error", reject);
-          stream.on("data", (chunk) => chunks.push(chunk));
+          stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
           stream.on("end", () => {
             files.set(entry.fileName, {
               bytes: Buffer.concat(chunks),
@@ -38,6 +60,13 @@ export function readVSIX(path) {
     });
   });
 }
+
+/**
+ * @param {Map<string, VsixEntry>} files
+ * @param {string} target
+ * @param {import("./release-inputs.mjs").SourceNotice} source
+ * @param {string | NodeJS.ArrayBufferView} expectedBinary
+ */
 export function verifyEntries(files, target, source, expectedBinary) {
   assert.ok(targets[target], `Unsupported target: ${target}`);
   const binary = `extension/bin/saltbox-lint${target.startsWith("win32") ? ".exe" : ""}`;
@@ -69,16 +98,19 @@ export function verifyEntries(files, target, source, expectedBinary) {
     if (name !== binary)
       assert.equal(entry.mode & 0o111, 0, `Unexpected executable: ${name}`);
   }
+  const binaryEntry = requireEntry(files, binary);
   assert.ok(
-    files.get(binary).mode & 0o111,
+    binaryEntry.mode & 0o111,
     "Bundled binary must be executable in the ZIP",
   );
   assert.equal(
-    sha256(files.get(binary).bytes),
+    sha256(binaryEntry.bytes),
     sha256(expectedBinary),
     "Wrong platform binary",
   );
-  const packaged = JSON.parse(files.get("extension/package.json").bytes);
+  const packaged = JSON.parse(
+    requireEntry(files, "extension/package.json").bytes.toString("utf8"),
+  );
   assert.equal(packaged.version, manifest.version);
   assert.equal(
     `${packaged.publisher}.${packaged.name}`,
@@ -90,31 +122,48 @@ export function verifyEntries(files, target, source, expectedBinary) {
   assert.equal(packaged.dependencies, undefined);
   assert.equal(packaged.devDependencies, undefined);
   assert.match(
-    files.get("extension.vsixmanifest").bytes.toString(),
+    requireEntry(files, "extension.vsixmanifest").bytes.toString("utf8"),
     new RegExp(`TargetPlatform="${target}"`),
   );
   assert.deepEqual(
-    JSON.parse(files.get("extension/SOURCE.json").bytes),
+    JSON.parse(
+      requireEntry(files, "extension/SOURCE.json").bytes.toString("utf8"),
+    ),
     source,
   );
   assert.deepEqual(
-    JSON.parse(files.get("extension/licenses/inventory.json").bytes),
+    JSON.parse(
+      requireEntry(files, "extension/licenses/inventory.json").bytes.toString(
+        "utf8",
+      ),
+    ),
     source.licenses,
   );
   for (const [path, hash] of Object.entries(source.licenses))
     assert.equal(
-      sha256(files.get(`extension/licenses/${path}`).bytes),
+      sha256(requireEntry(files, `extension/licenses/${path}`).bytes),
       hash,
       `License changed: ${path}`,
     );
 }
+
+/**
+ * @param {string} path
+ * @param {string} target
+ * @param {import("./release-inputs.mjs").SourceNotice} source
+ * @param {string} binaryPath
+ */
 export async function verifyPackage(path, target, source, binaryPath) {
   const entries = await readVSIX(path);
   verifyEntries(entries, target, source, readFileSync(binaryPath));
   return entries;
 }
 
-// CLI archives carry the same license inventory and source identity as VSIXs.
+/**
+ * CLI archives carry the same license inventory and source identity as VSIXs.
+ * @param {string} directory
+ * @param {import("./release-inputs.mjs").SourceNotice} source
+ */
 export async function verifyCLIArchives(directory, source) {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -130,20 +179,25 @@ export async function verifyCLIArchives(directory, source) {
     );
     const temp = mkdtempSync(join(tmpdir(), "saltbox-cli-archive-"));
     try {
+      /** @type {(name: string) => Buffer} */
       let read;
       if (os === "windows") {
         const entries = await readVSIX(path);
         read = (name) => {
-          assert.ok(entries.has(name), `Missing CLI archive file ${name}`);
-          return entries.get(name).bytes;
+          const entry = entries.get(name);
+          assert.ok(entry, `Missing CLI archive file ${name}`);
+          return entry.bytes;
         };
       } else {
         run("tar", ["-xzf", path, "-C", temp]);
         read = (name) => readFileSync(join(temp, name));
       }
-      assert.deepEqual(JSON.parse(read("SOURCE.json")), source);
       assert.deepEqual(
-        JSON.parse(read("licenses/inventory.json")),
+        JSON.parse(read("SOURCE.json").toString("utf8")),
+        source,
+      );
+      assert.deepEqual(
+        JSON.parse(read("licenses/inventory.json").toString("utf8")),
         source.licenses,
       );
       for (const [name, hash] of Object.entries(source.licenses))

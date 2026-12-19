@@ -1,3 +1,4 @@
+// @ts-check
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -49,13 +50,16 @@ cpSync(join(source, sourceName), join(root, "dist", sourceName));
 cpSync(join(source, "SOURCE.json"), join(root, "dist/SOURCE.json"));
 await verifyCLIArchives(
   join(root, "dist"),
-  JSON.parse(readFileSync(join(source, "SOURCE.json"))),
+  JSON.parse(readFileSync(join(source, "SOURCE.json"), "utf8")),
 );
 const packages = await packageTargets(source);
 writeFileSync(
   join(root, "dist/vsix-artifacts.json"),
   JSON.stringify(
-    { ...JSON.parse(readFileSync(join(source, "SOURCE.json"))), packages },
+    {
+      ...JSON.parse(readFileSync(join(source, "SOURCE.json"), "utf8")),
+      packages,
+    },
     null,
     2,
   ) + "\n",

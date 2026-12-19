@@ -1,3 +1,4 @@
+// @ts-check
 import { createVSIX } from "@vscode/vsce";
 import {
   chmodSync,
@@ -21,9 +22,18 @@ import {
 import { filesIn } from "./source.mjs";
 import { verifyPackage } from "./verify-package.mjs";
 
+/**
+ * @param {string} sourceDirectory
+ */
 export async function packageTargets(sourceDirectory) {
-  const source = JSON.parse(readFileSync(join(sourceDirectory, "SOURCE.json")));
-  const artifacts = JSON.parse(readFileSync(join(root, "dist/artifacts.json")));
+  /** @type {import("./release-inputs.mjs").SourceNotice} */
+  const source = JSON.parse(
+    readFileSync(join(sourceDirectory, "SOURCE.json"), "utf8"),
+  );
+  /** @type {Array<{ type: string, goos: string, goarch: string, path: string }>} */
+  const artifacts = JSON.parse(
+    readFileSync(join(root, "dist/artifacts.json"), "utf8"),
+  );
   const results = [];
   for (const [target, [goos, goarch]] of Object.entries(targets)) {
     const candidates = artifacts.filter(
@@ -69,8 +79,13 @@ export async function packageTargets(sourceDirectory) {
       cpSync(join(sourceDirectory, "licenses"), join(stage, "licenses"), {
         recursive: true,
       });
-      const { scripts, devDependencies, packageManager, ...runtimeManifest } =
-        manifest;
+      const {
+        scripts: _scripts,
+        devDependencies: _devDependencies,
+        packageManager: _packageManager,
+        ...runtimeManifest
+      } = manifest;
+      runtimeManifest.engines = { ...runtimeManifest.engines };
       delete runtimeManifest.engines.node;
       // This is an explicit generated allowlist, independently checked after ZIP creation.
       runtimeManifest.files = filesIn(stage).map((path) =>

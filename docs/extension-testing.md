@@ -272,16 +272,21 @@ adding an independent version list. The installed profiles cover `normal`,
 `profile` and `qualification` modes are separate operator qualification tools.
 They do not replace a required CI profile.
 
-The current driver separates normal activation, navigation, templates, help,
-editing and diagnostics into fresh profiles. It also separates installed
-`live-checking` functional behavior from `live-performance` native component
-qualification. [`host-matrix.mjs`](../extension/scripts/host-matrix.mjs) owns
-the required version/profile matrix, shared by the driver and CI summaries.
-[`host-profile.ts`](../extension/test/host/host-profile.ts)
-validates controller profile names. Each profile has named Mocha cases through
-[`host-suite.ts`](../extension/test/support/host-suite.ts), awaited ownership and
-an external process supervisor. The launcher checks every owned group before
-removing its workspace, user-data, extensions and controller directories.
+The current driver runs fourteen fresh profiles per editor version,
+consolidating `help-status`, `editing`, `diagnostics`, and `configuration` as
+named Mocha cases with suite-level teardown inside `normal` while keeping the
+individual profiles available for targeted debugging. It also separates
+installed `live-checking` functional behavior from `live-performance` native
+component qualification. [`host-matrix.mjs`](../extension/scripts/host-matrix.mjs)
+owns the required version/profile matrix, shared by the driver and CI summaries.
+[`host-profile.ts`](../extension/test/host/host-profile.ts) validates controller
+profile names. Each profile has named Mocha cases through
+[`host-suite.ts`](../extension/test/support/host-suite.ts), awaited ownership,
+event-driven readiness waits through
+[`wait-for.ts`](../extension/test/support/wait-for.ts) (tested in
+[`wait-for.test.ts`](../extension/test/unit/wait-for.test.ts)), and an external
+process supervisor. The launcher checks every owned group before removing its
+workspace, user-data, extensions and controller directories.
 
 SDK-visible workspace fixture trees belong to that external profile's physical
 cleanup scope. Allocate them through the imported
@@ -343,67 +348,48 @@ Several component profiles inspect private editor fields or replace methods to
 observe pending state. These are migration inputs. They must not become the
 default pattern for new coverage.
 
-## Component coverage and migration ledger
+## Component coverage architecture
 
-The following thirteen files retain isolated whole-module adapters or subjects
-assembled from `EditorIntegration.prototype`. Their decision coverage remains
-executable; they are not evidence that constructor acquisition, live
-registrations or complete instance cleanup use the new ownership protocol.
-The migrated host cohorts and public-constructor tests establish their own
-listed contracts, without replacing every interleaving below.
+All external TypeScript unit tests under [`extension/test/unit`](../extension/test/unit)
+directly import production and support modules and execute on Node's native test
+runner (`node --experimental-strip-types --test`) with zero `node:vm` contexts,
+zero `esbuild` test-time bundling, zero source-fragment execution, and zero
+`EditorIntegration.prototype` shortcuts.
 
-| Retained family | Exact files under `extension/test/unit` | Contracts retained at the legacy boundary |
-| --- | --- | --- |
-| Live checking | [`live-integration.test.ts`](../extension/test/unit/live-integration.test.ts), [`live-preemption.test.ts`](../extension/test/unit/live-preemption.test.ts) | Default-off/latest-buffer behavior, eligibility controls, cross-document manual/save preemption, and the identity/rules/render/observation matrix after subprocess close. Native live profiles cover representative complete flows. |
-| Logical YAML | [`logical-yaml-endpoints.test.ts`](../extension/test/unit/logical-yaml-endpoints.test.ts) | Never-saved source spelling and ownership, final awaited absence checks for every writable endpoint, disappeared physical owners, and yielded References hash/revision/admission checks. Imported provider registration removed source-fragment execution; the editor subject still bypasses its constructor. |
-| Writable decisions | [`writable-ownership.test.ts`](../extension/test/unit/writable-ownership.test.ts), [`writable-stage.test.ts`](../extension/test/unit/writable-stage.test.ts) | Pre/post-operation authority and identical-byte retarget refusal; absent/passive/throwing collector parity, stage guards, and original error identity. Six real native writable controls retain their separately documented boundary. |
-| Admission and templates | [`source-admission.test.ts`](../extension/test/unit/source-admission.test.ts), [`template-admission.test.ts`](../extension/test/unit/template-admission.test.ts), [`template-capabilities.test.ts`](../extension/test/unit/template-capabilities.test.ts) | Removed/escaping/retargeted source owners, fresh logical leaves, operational failures, stale unavailable admission, canonical alias refresh and template readonly policy. |
-| Aliases and overlays | [`alias-events.test.ts`](../extension/test/unit/alias-events.test.ts), [`navigation-aliases.test.ts`](../extension/test/unit/navigation-aliases.test.ts), [`navigation-overlays.test.ts`](../extension/test/unit/navigation-overlays.test.ts) | Dirty canonical aliases, watcher/revision ordering, source/target overlay ownership and final snapshot/hash acceptance. The public navigation pilot retains its native and installed-provider flows. |
-| Background coverage | [`background.test.ts`](../extension/test/unit/background.test.ts), [`full-coverage-retry.test.ts`](../extension/test/unit/full-coverage-retry.test.ts) | Pending/saved dependency work, rejected full-scan retry ownership, admission exclusions and selected-only retry behavior. Imported cleanup ownership removed source fragments; retained prototype controls do not prove the constructor lifecycle. |
-
-Keep these fixtures independent. Any timer or API patch must remain serial in
-its process or confined to an isolated test process, and admitted operations
-must settle before restoration or file removal. A future edit to one of these
-controls must migrate the relevant fixture to the real constructor and public
-injected boundaries before relying on it as lifecycle evidence. Preserve its
-negative matrix until the replacement demonstrates the same contract. Retained
-decision coverage and completed architecture migration are separate claims.
-
-At the inventory baseline there are 45 external TypeScript test files. Twenty
-import modules directly, nineteen bundle whole modules into a VM with replaced
-imports, and six execute extracted source/AST fragments. Whole-module
-substitution differs from fragment execution, but both require replacement with
-importable modules and explicit dependency boundaries during migration.
+Production modules (`editor.ts`, `roots.ts`, `help.ts`, `providers.ts`,
+`navigation.ts`, `diagnostics.ts`, `extension.ts`, `observations.ts`,
+`identity.ts`, `source-policy.ts`, `context-events.ts`, `code-actions.ts`,
+`cli-requests.ts`, `snapshot-authority.ts`) resolve the VS Code API through
+[`vscode-runtime.ts`](../extension/src/vscode-runtime.ts) by default and accept
+per-instance `VscodeApi`, filesystem (`OriginFileAdapters`, `ContextFileSystem`),
+timer, and process-runner adapters. Unit tests construct isolated editor hosts
+through [`vscode-double.ts`](../extension/test/support/vscode-double.ts) and
+exercise real constructors, disposal, and `join()` lifecycles.
 
 All filenames in the following table are under
-[`extension/test/unit`](../extension/test/unit). The grouping accounts for every
-baseline file. Each replacement must retain its negative interleavings and
-public behavior. Keep small data validators imported directly; do not replace
-them with assertions about implementation text.
+[`extension/test/unit`](../extension/test/unit). Each group imports production
+modules directly and preserves its full negative interleaving matrix and public
+behavior:
 
-| Contract group | Existing files | Existing execution and replacement obligations |
+| Contract group | Unit test files | Verified boundaries |
 | --- | --- | --- |
-| Wire and byte coordinates | `protocol`, `navigation-protocol`, `registry` | Direct imports. Preserve malformed JSON/state, duplicate/conflicting edits, exact source/hash/identity, UTF-8 to UTF-16, CRLF interior endpoints, astral characters and readonly navigation validation. Go endpoint tests remain the producer contract. |
-| Queue and result state | `scheduler`, `results`, `dependencies`, `live-checks` | Direct imports. Preserve latest-wins cancellation, superseded token isolation, interactive priority, retained 40-request queues, joined cancel/dispose, selected/full coverage and dependency revisions. Inject a controllable scheduler/clock for timing decisions. |
-| Native identity and observations | `identity`, `observations` | Direct imports and temporary filesystem fixtures. Preserve containment, symlinks, logical missing YAML leaves, template readonly status, same-size/restored-mtime writes and yielded read races. Keep native Windows/POSIX adapter checks. |
-| Source/root admission | `canonical-authority`, `source-admission`, `template-admission`, `template-capabilities`, `template-watchers` | Whole-module VM substitutions. Migrate to constructor-supplied editor/filesystem/runner dependencies. Preserve removed/escaping/retargeted owners, latest revision fences, admitted alias ownership, unexpected operational errors, closed watches and template write refusal. |
-| Background and initial coverage | `background`, `full-coverage-retry`, `startup-failure` | `background` includes AST extraction; the others use whole-module substitution. Preserve startup failure identity, original rejected promise, nonblocking admission and full/selected retry ownership. Extract admission joining into an importable owner, without reconstructing private methods in a test. |
-| Alias and navigation decisions | `alias-events`, `navigation-aliases`, `navigation-marker`, `navigation-overlays`, `reference-canonical-owner` | Whole-module substitution. Preserve watcher revision races, dirty canonical aliases, deleted/retargeted markers, yielded target reads and final overlay/source hash acceptance. Use controlled deferred reads and backend results. Retain real provider registration and installed canonical-location checks. |
-| Logical YAML and formatter registration | `logical-yaml-endpoints`, `formatter-source-gate` | AST-extracted provider registration plus whole-module substitution. Move provider admission/registration into an importable module. Preserve never-saved YAML source ownership, removed physical owners, asynchronous target rechecks and distinct background admission versus public writable guard. |
-| Writable operations | `writable-ownership`, `writable-stage` | Whole-module substitution. Inject backend and filesystem dependencies; preserve pre/post-operation source owner, identical-byte template retargets, passive trace results and original errors. Keep actual editor undo/redo and six native host writable controls. |
-| Live application/control lifecycle | `live-integration`, `live-preemption`, `live-cleanup`, `live-manual-control` | First two use whole-module substitution; latter two execute extracted host cleanup/control blocks. Directly import the cleanup/control owners and production scheduler boundary. Preserve all cleanup stages despite one failure, manual/save cancellation and fresh current findings after restoration. |
-| Process and help adapters | `process`, `process-failure`, `help` | Whole-module substitution mixed with real processes. Inject narrow spawn/runner/editor dependencies. Preserve no-input versus explicit-empty-input pipes, exact raw bytes/argv, output limits, stderr/status failures, timeout/cancel/join and shared version/registry disposal. Keep actual OS ownership tests. |
-| Fixed failure evidence | `cli-error-stage`, `dirty-alias-buffers`, `dirty-reference-observer`, `failure-evidence`, `first-definition-observer`, `fixture-failure-log`, `help-child`, `live-check-record`, `navigation-equality-projection`, `writable-ownership-failure` | Direct imports. Preserve bounded redacted fields, original error identity, unknown/inconclusive facts, path equality, exact operation matching and failure-path evidence. Logging failure must not replace the primary error or claim resource absence. |
-| Live control evidence | `live-control-evidence` | Direct validators plus AST-extracted local host functions. Move bounded invocation/control decisions into an importable module. Keep timeout-stage reporting, all operation/control vocabularies and corrupt/oversized evidence rejection. |
-| Credentialed fixture lifetime | `fixture-processes` | Direct imports. Preserve instance-token identity, complete journal membership, unknown/reset/mismatched endpoints as inconclusive, missing close deadline failure and stale/background control exclusion. Lifetime absence requires a successful observation after joined work. |
+| Wire and byte coordinates | `protocol`, `navigation-protocol`, `registry` | Malformed JSON/state, duplicate/conflicting edits, exact source/hash/identity, UTF-8 to UTF-16, CRLF interior endpoints, astral characters and readonly navigation validation. Go endpoint tests remain the producer contract. |
+| Queue, waits, and result state | `scheduler`, `results`, `dependencies`, `live-checks`, `wait-for` | Latest-wins cancellation, superseded token isolation, interactive priority, retained 40-request queues, joined cancel/dispose, selected/full coverage, dependency revisions, and event-driven host waits with guaranteed listener disposal. |
+| Native identity and observations | `identity`, `observations` | Containment, symlinks, logical missing YAML leaves, template readonly status, same-size/restored-mtime writes and yielded read races, including native Windows/POSIX adapter checks. |
+| Source/root admission | `canonical-authority`, `source-admission`, `template-admission`, `template-capabilities`, `template-watchers` | Removed/escaping/retargeted owners, latest revision fences, admitted alias ownership, unexpected operational errors, closed watches and template write refusal via real `EditorIntegration` instances. |
+| Background and initial coverage | `background`, `background-ownership`, `full-coverage-retry`, `startup-failure`, `root-readiness`, `deactivation`, `setup-ownership` | Startup failure identity, original rejected promise, nonblocking admission, full/selected retry ownership, root readiness probes, rollback on setup failure, and deactivation joining. |
+| Alias and navigation decisions | `alias-events`, `navigation-aliases`, `navigation-injection`, `navigation-lifecycle`, `navigation-marker`, `navigation-overlays`, `reference-canonical-owner` | Watcher revision races, dirty canonical aliases, deleted/retargeted markers, yielded target reads and final overlay/source hash acceptance with controlled per-instance filesystem and backend adapters. |
+| Logical YAML and formatter registration | `logical-yaml-endpoints`, `formatter-source-gate`, `format-readiness` | Never-saved YAML source ownership, removed physical owners, asynchronous target rechecks, provider registration via `providers.ts`, and distinct background admission versus public writable guards. |
+| Writable operations | `writable-ownership`, `writable-stage` | Pre/post-operation source owner, identical-byte template retargets, passive trace results and original errors via real `EditorIntegration` instances alongside six native host writable controls. |
+| Live application/control lifecycle | `live-integration`, `live-preemption`, `live-cleanup`, `live-manual-control`, `live-processes`, `live-control-evidence` | Default-off/latest-buffer behavior, cross-document manual/save preemption, bounded cleanup stages, manual/save cancellation, and bounded invocation/control evidence validators. |
+| Process and help adapters | `process`, `process-failure`, `process-lifetime`, `help` | No-input versus explicit-empty-input pipes, exact raw bytes/argv, output limits, stderr/status failures, timeout/cancel/join, owner lifetime pipe, and shared version/registry disposal. |
+| Fixed failure evidence | `cli-error-stage`, `dirty-alias-buffers`, `dirty-reference-observer`, `failure-evidence`, `first-definition-observer`, `fixture-failure-log`, `help-child`, `live-check-record`, `navigation-equality-projection`, `writable-ownership-failure`, `code-action-evidence`, `subcase-failures` | Bounded redacted fields, original error identity, unknown/inconclusive facts, path equality, exact operation matching and failure-path evidence. Logging failure never replaces the primary error or claims resource absence. |
+| Credentialed fixture lifetime and host support | `fixture-processes`, `editor-tabs`, `nested-workspace`, `operator-profile-ownership`, `workspace-fixture`, `diagnostic-transition`, `diagnostic-related-identity`, `test-resources` | Instance-token identity, complete journal membership, unknown/reset/mismatched endpoints, tab cleanup, nested workspace containment, external profile ownership, and resource owner restoration. |
 
-Migration follows dependency ownership: resource helpers first, navigation
-pilot, writable/live operations, marker/root/template admission, then
-save/dependency/queue/cache/help batches. Before removing an old test, identify
-its replacement case, demonstrate the relevant bad condition fails, and review
-cleanup after both success and injected failure. Preserve the workload and
-operation limits. A lower case count or a framework change is not evidence of
-equivalent coverage.
+Keep fixtures independent, inject per-instance adapters rather than patching
+shared globals, and ensure admitted operations settle before restoration or file
+removal. A lower case count or a framework change is not evidence of equivalent
+coverage.
 
 ## Navigation coverage transfers
 
@@ -420,10 +406,10 @@ enforced after that environment is merged. Test controls never mutate the
 parent's environment or alter the installed package.
 
 The following transfers remove navigation's shared API patches while retaining
-the behavior they previously exercised. The production module loader in
+the behavior they previously exercised. The fixture in
 [`navigation-fixture.ts`](../extension/test/support/navigation-fixture.ts)
-substitutes only the editor-provided `vscode` module. It executes the complete
-production modules and uses real files with per-instance adapters.
+directly imports the production modules and injects an isolated `VscodeApi`
+host double along with real files and per-instance adapters.
 
 | Previous host control | Replacement and observable behavior |
 | --- | --- |
@@ -541,46 +527,20 @@ The wider editor batches use the same boundaries:
 
 The ordinary build runs strict TypeScript checks for all extension source and
 TypeScript tests, plus [`tsconfig.helpers.json`](../extension/tsconfig.helpers.json)
-for thirty-eight JavaScript roots: fifteen build/host/ownership/publishing
-scripts, ten driver/gate/publishing/bootstrap tests, eight executable fixtures, the shared vulnerability-test
-driver, the pinned Go-tool installer, its owned output reporter, the verified
-npm bootstrap and the CI summary renderer. Each
-selected JavaScript root uses `@ts-check`. Typed ESLint applies the same
-floating-promise, misused-promise and awaited-value rules to these roots. The
-negative gate tests check the actual compiler and lint selectors, including every selected root,
-and reject discarded promises and invalid documented argument types.
+covering **every** `.mjs` file under `extension/scripts/*.mjs`,
+`extension/test/*.test.mjs`, `extension/test/testdata/*.mjs`, and
+`tools/setup-npm.mjs` (with [`yauzl.d.ts`](../extension/scripts/yauzl.d.ts)
+typing the `yauzl` subset used by `verify-package.mjs`). Every matched `.mjs`
+root uses `// @ts-check`, and typed ESLint applies the same floating-promise,
+misused-promise and awaited-value rules across the exact same glob selectors.
+[`lint-gate.test.mjs`](../extension/test/lint-gate.test.mjs) verifies the
+actual compiler and lint selectors across every matched `.mjs` root, rejecting
+missing `@ts-check` pragmas, discarded promises, and invalid documented
+argument types.
 
-The archive reader has a declared public return type. Its implementation and
-the remaining packaging/release JavaScript graph are outside this checked scope.
-That boundary remains explicit; transpilation, inferred JavaScript types and a
-passing caller do not establish type or promise coverage for an unchecked
-module. Extend the compiler and lint selectors together when bringing another
-helper into the checked scope.
-
-The shared vulnerability-test driver uses the same typed policy through the
-root ESLint configuration bridge. Its cleanup refusal runs through the real
-per-instance guardian control, rather than a mock of an obsolete signal path.
-Scanner classification and raw failure evidence remain separate contracts.
-
-The pinned Go-tool installer and its output reporter share that typed policy.
-Their native fixture tests run in the ordinary release-driver gate on every
-target. The copied Makefile pin/destination control runs through the owned Go
-source gate on Linux, where the canonical Make gate runs. Explicit successful stdout/stderr
-capture follows native closure and leaves existing string and exit-code
-callers unchanged.
-
-Held installer fixtures emit a bounded nonce frame on their existing owned
-stdout after the native listener starts. The command's spawn observer registers
-readiness before data delivery. Authenticate the fixture instance and join the
-installer and its streams before removing listeners on success or failure.
-Fixture readiness does not rely on a directory watcher.
-
-The installer joins each native command owner before another attempt, and all
-three possible attempts share one five-minute budget. Cancellation, exhausted
-budget, uncertain cleanup and mixed output stop admission. The reporter runs as
-a bounded owned child, including when its output pipe blocks. Failed installs
-retain private `GOBIN/.install-evidence-*` directories with `failure.json` and
-stdout/stderr files; successful installs remove their temporary evidence.
+Repository-level Go and CI tooling (`tools/gocheck`, `tools/installtool`,
+`tools/vulncheck`, `tools/docscheck`, `tools/cisummary`, `tools/smokebinary`)
+are compiled Go tools tested under `go test -race`.
 
 ## Native and packaging contracts
 
@@ -660,8 +620,7 @@ For focused cold-start reproduction, optionally run
 `SALTBOX_TEST_HOST_RESULTS_FILE` set to a fresh path. This exercises the diagnostics
 case twenty times in fresh profiles at each configured editor version. Each sample
 joins its owners before the next starts, records a separate `.cold-N.json`
-checkpoint, and stops immediately on failure. The normal CI matrix remains
-seventeen profiles per editor version on each native target.
+checkpoint, and stops immediately on failure. The normal CI matrix remains fourteen profiles per editor version on each native target.
 
 `SALTBOX_TEST_FAILURE_LOGS` names a directory for the editor logs of a failed
 profile. After the profile's process owners join, or before an uncertain profile

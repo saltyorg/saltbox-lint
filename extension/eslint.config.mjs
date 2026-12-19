@@ -20,30 +20,7 @@ const promiseRules = {
   "@typescript-eslint/no-non-null-asserted-optional-chain": "error",
 };
 
-const helpers = [
-  "scripts/build.mjs",
-  "scripts/host-fixture.mjs",
-  "scripts/host-inputs.mjs",
-  "scripts/host-launcher.mjs",
-  "scripts/host-matrix.mjs",
-  "scripts/host-process-supervisor.mjs",
-  "scripts/native-hosts.mjs",
-  "scripts/owned-command.mjs",
-  "scripts/owned-command-posix.mjs",
-  "scripts/owned-group.mjs",
-  "scripts/publish-marketplace.mjs",
-  "scripts/smoke-binary.mjs",
-  "scripts/verify-release.mjs",
-  "scripts/stage-binary.mjs",
-  "scripts/test-host.mjs",
-  "scripts/test-native-hosts.mjs",
-  "test/{editor-acceptance,host-process-supervisor,release-liveness,lint-gate}.test.mjs",
-  "test/owned-command-guardian.test.mjs",
-  "test/native-fixture-lifetime.test.mjs",
-  "test/publish-marketplace.test.mjs",
-  "test/setup-npm.test.mjs",
-  "test/testdata/*.mjs",
-];
+const helpers = ["scripts/*.mjs", "test/*.test.mjs", "test/testdata/*.mjs"];
 
 /** @param {string[]} files @param {string} project @returns {import('eslint').Linter.Config} */
 function typedProject(files, project) {

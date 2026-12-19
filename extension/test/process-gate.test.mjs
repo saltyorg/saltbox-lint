@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -52,6 +53,7 @@ test("fixture failures identify their stage without disclosing process inputs", 
       SALTBOX_TEST_REAL_CLI: process.execPath,
       SALTBOX_TEST_PROCESS_GATE_NONCE: privateMarker,
     };
+    /** @type {Array<{ stage: string, stdin?: "ignore" | "pipe", errorClass: string, args?: string[], env: Record<string, string> }>} */
     const cases = [
       {
         stage: "instance-open",
@@ -220,6 +222,7 @@ test("fresh control gates preserve occupied readiness from a completed control",
   );
   const instances = join(directory, "instances.jsonl");
   const failureLog = join(directory, "failures.jsonl");
+  /** @type {Array<{ child: import("node:child_process").ChildProcess, closed: Promise<unknown[]>, stdout: string, stderr: string }>} */
   const children = [];
   try {
     const build = spawnSync("go", ["build", "-o", binary, source], {
@@ -238,6 +241,10 @@ test("fresh control gates preserve occupied readiness from a completed control",
       SALTBOX_TEST_PROCESS_INSTANCES: instances,
       SALTBOX_TEST_PROCESS_FAILURE_LOG: failureLog,
     };
+    /**
+     * @param {string} gate
+     * @param {string} nonce
+     */
     const launch = (gate, nonce) => {
       const child = spawn(binary, ["--version"], {
         env: {
@@ -266,6 +273,10 @@ test("fresh control gates preserve occupied readiness from a completed control",
       children.push(control);
       return control;
     };
+    /**
+     * @param {string} gate
+     * @param {{ child: import("node:child_process").ChildProcess, stderr: string }} control
+     */
     const published = async (gate, control) => {
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
@@ -273,7 +284,8 @@ test("fresh control gates preserve occupied readiness from a completed control",
         try {
           return JSON.parse(await readFile(gate + ".ready", "utf8"));
         } catch (error) {
-          if (error.code !== "ENOENT") throw error;
+          if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT")
+            throw error;
         }
         await delay(10);
       }
@@ -364,6 +376,7 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
     directory,
     "process-fixture" + (process.platform === "win32" ? ".exe" : ""),
   );
+  /** @type {Array<{ child: import("node:child_process").ChildProcess, closed: Promise<unknown[]> }>} */
   const children = [];
   const gate = join(directory, "gate");
   try {
@@ -392,6 +405,7 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
       SALTBOX_TEST_PROCESS_INSTANCES: join(directory, "instances.jsonl"),
     };
     await writeFile(gate, "");
+    /** @param {readonly string[]} selected */
     const launch = (selected) => {
       const child = spawn(binary, ["--version", "--", ...selected], {
         env,
@@ -405,14 +419,19 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
       children.push({ child, closed });
       return { child, closed };
     };
+    /**
+     * @returns {Promise<{ pid: number, nonce: string, args: string[], instance: import("./host/fixture-processes.ts").FixtureProcess } | undefined>}
+     */
     const readiness = async () => {
       try {
         return JSON.parse(await readFile(gate + ".ready", "utf8"));
       } catch (error) {
-        if (error.code === "ENOENT") return undefined;
+        if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT")
+          return undefined;
         throw error;
       }
     };
+    /** @param {() => boolean | Promise<boolean>} predicate */
     const until = async (predicate) => {
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
@@ -427,11 +446,13 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
     assert.equal(await readiness(), undefined);
 
     const publisher = launch(expected);
+    /** @type {Awaited<ReturnType<typeof readiness>>} */
     let ready;
     await until(async () => {
       ready = await readiness();
       return ready !== undefined;
     });
+    assert.ok(ready);
     assert.equal(ready.pid, publisher.child.pid);
     assert.equal(ready.nonce, nonce);
     assert.equal(ready.instance.pid, publisher.child.pid);
@@ -468,11 +489,13 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
     await writeFile(gate, "held");
     env.SALTBOX_TEST_PROCESS_GATE_NONCE = randomBytes(32).toString("hex");
     const exiting = launch(expected);
+    /** @type {Awaited<ReturnType<typeof readiness>>} */
     let exitReady;
     await until(async () => {
       exitReady = await readiness();
       return exitReady !== undefined;
     });
+    assert.ok(exitReady);
     assert.equal(exitReady.pid, exiting.child.pid);
     assert.equal(exitReady.nonce, env.SALTBOX_TEST_PROCESS_GATE_NONCE);
     assert.deepEqual(exitReady.args, ["--version", "--", ...expected]);
@@ -493,28 +516,39 @@ test("only the exact selected chunk can publish or replace gate readiness", asyn
 
     const originalConnection = net.createConnection;
     let connected = false;
+    /** @type {Array<string | undefined>} */
     const transitions = [];
+    /** @type {net.Socket[]} */
     const sockets = [];
-    net.createConnection = function (...args) {
-      const socket = Reflect.apply(originalConnection, this, args);
-      if (args[0]?.port === exitInstance.port) {
-        sockets.push(socket);
-        socket.once("connect", () => {
-          connected = true;
-          transitions.push("connect");
-        });
-        socket.once("error", (error) => transitions.push(error.code));
-        socket.once("end", () => transitions.push("end"));
+    net.createConnection = /** @type {typeof net.createConnection} */ (
+      /** @param {unknown[]} args */
+      function (...args) {
+        const socket = /** @type {net.Socket} */ (
+          Reflect.apply(originalConnection, this, args)
+        );
+        const first = /** @type {{ port?: number } | undefined} */ (args[0]);
+        if (first?.port === exitInstance.port) {
+          sockets.push(socket);
+          socket.once("connect", () => {
+            connected = true;
+            transitions.push("connect");
+          });
+          socket.once("error", (error) =>
+            transitions.push(/** @type {NodeJS.ErrnoException} */ (error).code),
+          );
+          socket.once("end", () => transitions.push("end"));
+        }
+        return socket;
       }
-      return socket;
-    };
+    );
     syncBuiltinESMExports();
+    /** @type {Promise<void> | undefined} */
     let absence;
     try {
       absence = until(() => fixtureAbsent(exitInstance));
       // Keep rejection handled while the connect assertion runs; the original
       // observation is still awaited below and during owned cleanup.
-      void absence.catch(() => undefined);
+      absence.catch(() => undefined);
       // The observer opens the actual recorded endpoint before scoped exit.
       await until(() => connected);
       assert.equal(exiting.child.kill("SIGKILL"), true);

@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,12 @@ import { manifest, targets, run, sha256 } from "./release-inputs.mjs";
 import { readVSIX } from "./verify-package.mjs";
 import { smokeBinary } from "./smoke-binary.mjs";
 
-// Exercise the actual standalone distribution, not a freshly built substitute.
+/**
+ * Exercise the actual standalone distribution, not a freshly built substitute.
+ * @param {string} directory
+ * @param {string} target
+ * @param {string | NodeJS.ArrayBufferView} expectedBinary
+ */
 export async function smokeCLIArchive(directory, target, expectedBinary) {
   const [os, arch] = targets[target];
   const name = `saltbox-lint${os === "windows" ? ".exe" : ""}`;
@@ -22,8 +28,9 @@ export async function smokeCLIArchive(directory, target, expectedBinary) {
     const executable = join(temp, name);
     if (os === "windows") {
       const entries = await readVSIX(archive);
-      assert.ok(entries.has(name), `Missing archive executable: ${name}`);
-      writeFileSync(executable, entries.get(name).bytes);
+      const entry = entries.get(name);
+      assert.ok(entry, `Missing archive executable: ${name}`);
+      writeFileSync(executable, entry.bytes);
     } else {
       run("tar", ["-xzf", archive, "-C", temp]);
     }

@@ -1,3 +1,4 @@
+// @ts-check
 // Linux release-time source export. No tracked source or dependency is rewritten.
 import {
   cpSync,
@@ -18,6 +19,11 @@ import {
   sha256,
 } from "./release-inputs.mjs";
 
+/**
+ * @param {string} directory
+ * @param {string} [prefix]
+ * @returns {string[]}
+ */
 export function filesIn(directory, prefix = "") {
   return readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => {
@@ -28,6 +34,10 @@ export function filesIn(directory, prefix = "") {
     })
     .sort();
 }
+/**
+ * @param {string} from
+ * @param {string} to
+ */
 function copy(from, to) {
   mkdirSync(dirname(to), { recursive: true });
   cpSync(from, to);
@@ -81,6 +91,7 @@ export async function createSource() {
   rmSync(output, { recursive: true, force: true });
   const tree = join(output, "saltbox-lint-source");
   mkdirSync(tree, { recursive: true });
+  /** @type {Record<string, string>} */
   const inputs = {};
   // Only version-controlled paths; scratch examples, SDKs, caches and credentials stay out.
   for (const path of run("git", ["ls-files", "-z"])

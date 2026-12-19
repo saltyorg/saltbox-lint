@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -69,9 +70,9 @@ test("closed overflow fixture images are released before their directories are r
     for (let i = 0; i < iterations; i++) {
       const directory = mkdtempSync(join(tmpdir(), "saltbox-image-release-"));
       let removed = false;
-      resources.defer(`image release directory ${i}`, () =>
-        removed ? undefined : removeExecutedFixtureDirectory(directory, 3000),
-      );
+      resources.defer(`image release directory ${i}`, async () => {
+        if (!removed) await removeExecutedFixtureDirectory(directory, 3000);
+      });
       const executable = join(directory, basename(binary));
       copyFileSync(binary, executable);
       /** @type {(error: Error | null) => void} */

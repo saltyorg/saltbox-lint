@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { verifyEntries } from "../scripts/verify-package.mjs";
@@ -5,8 +6,17 @@ import { manifest } from "../scripts/release-inputs.mjs";
 
 // Hand-written minimal VSIX boundary fixture. Extra bytes or wrong executable
 // identities must be refused before a release artifact can be handed off.
+/**
+ * @returns {Map<string, import("../scripts/verify-package.mjs").VsixEntry>}
+ */
 function fixture() {
+  /** @type {Map<string, import("../scripts/verify-package.mjs").VsixEntry>} */
   const files = new Map();
+  /**
+   * @param {string} name
+   * @param {string} [value]
+   * @param {number} [mode]
+   */
   const text = (name, value = "notice", mode = 0o100644) =>
     files.set(name, { bytes: Buffer.from(value), mode });
   for (const path of [
@@ -35,6 +45,15 @@ function fixture() {
   text("extension/bin/saltbox-lint", "native x64 binary", 0o100755);
   return files;
 }
+/**
+ * @param {Map<string, import("../scripts/verify-package.mjs").VsixEntry>} files
+ * @param {string} name
+ */
+function entry(files, name) {
+  const value = files.get(name);
+  assert.ok(value, `Missing fixture entry: ${name}`);
+  return value;
+}
 const source = { licenses: {} };
 const expected = Buffer.from("native x64 binary");
 test("only the audited runtime allowlist and matching executable are accepted", () => {
@@ -55,7 +74,7 @@ test("only the audited runtime allowlist and matching executable are accepted", 
     );
   }
   const wrong = fixture();
-  wrong.get("extension/bin/saltbox-lint").bytes =
+  entry(wrong, "extension/bin/saltbox-lint").bytes =
     Buffer.from("native ARM binary");
   assert.throws(
     () => verifyEntries(wrong, "linux-x64", source, expected),
@@ -64,19 +83,19 @@ test("only the audited runtime allowlist and matching executable are accepted", 
 });
 test("executable permissions, source identity and explicit target cannot drift", () => {
   const missing = fixture();
-  missing.get("extension/bin/saltbox-lint").mode = 0o100644;
+  entry(missing, "extension/bin/saltbox-lint").mode = 0o100644;
   assert.throws(
     () => verifyEntries(missing, "linux-x64", source, expected),
     /executable/,
   );
   const symlink = fixture();
-  symlink.get("extension/readme.md").mode = 0o120644;
+  entry(symlink, "extension/readme.md").mode = 0o120644;
   assert.throws(
     () => verifyEntries(symlink, "linux-x64", source, expected),
     /symlinks/,
   );
   const stale = fixture();
-  stale.get("extension/SOURCE.json").bytes = Buffer.from(
+  entry(stale, "extension/SOURCE.json").bytes = Buffer.from(
     '{"licenses":{},"source_sha256":"stale"}',
   );
   assert.throws(() => verifyEntries(stale, "linux-x64", source, expected));
