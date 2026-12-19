@@ -545,6 +545,7 @@ test(
     f.release.resolve();
     await command;
     await f.waitForCompletions(3);
+    await f.waitForPublished(f.a.uri.toString());
     assert.deepEqual(f.seen, ["a.yml", "joined", "b.yml", "a.yml"]);
     assert.ok(f.published.includes(f.b.uri.toString()));
     assert.ok(f.published.includes(f.a.uri.toString()));
