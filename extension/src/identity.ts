@@ -93,11 +93,13 @@ function sourceIdentity(
 export async function resolveSource(
   root: string,
   relative: string,
+  adapters: IdentityAdapters = {},
 ): Promise<string> {
   sourcePath(relative);
   const identity = await identify(
     root,
     path.resolve(root, ...relative.split("/")),
+    adapters,
   );
   if (identity.path !== relative) throw new Error("Source identity changed");
   return identity.filename;

@@ -86,17 +86,24 @@ interface SourceOrigin extends Identity {
 // Missing, inaccessible and nonregular markers do not opt a root in.
 export async function observeRootMarker(
   root: string,
+  adapters?: OriginFileAdapters,
 ): Promise<string | undefined> {
   try {
-    const marker = await lstat(path.join(root, rootMarker), { bigint: true });
+    const marker = await (adapters?.lstat ?? lstat)(
+      path.join(root, rootMarker),
+      { bigint: true },
+    );
     return marker.isFile() ? fileFingerprint(marker) : undefined;
   } catch {
     return undefined;
   }
 }
-async function absent(filename: string): Promise<boolean> {
+async function absent(
+  filename: string,
+  adapters?: OriginFileAdapters,
+): Promise<boolean> {
   try {
-    await lstat(filename);
+    await (adapters?.lstat ?? lstat)(filename, { bigint: true });
     return false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
@@ -106,7 +113,11 @@ async function absent(filename: string): Promise<boolean> {
 export async function observeLogicalSource(
   identity: Identity,
   sourceFilename: string,
+  adapters?: OriginFileAdapters,
 ): Promise<LogicalSource | undefined> {
+  const resolveReal = adapters?.realpath ?? realpath;
+  const readLstat = adapters?.lstat ?? lstat;
+  const readStat = adapters?.stat ?? stat;
   if (
     templatePath(sourceFilename) ||
     templatePath(identity.filename) ||
@@ -114,12 +125,12 @@ export async function observeLogicalSource(
     !/\.ya?ml$/i.test(sourceFilename) ||
     identity.path.split("/").includes(".git") ||
     path.resolve(sourceFilename).split(path.sep).includes(".git") ||
-    (await realpath(identity.root)) !== identity.root ||
-    !(await absent(sourceFilename)) ||
-    !(await absent(identity.filename))
+    (await resolveReal(identity.root)) !== identity.root ||
+    !(await absent(sourceFilename, adapters)) ||
+    !(await absent(identity.filename, adapters))
   )
     return;
-  const marker = await lstat(path.join(identity.root, rootMarker), {
+  const marker = await readLstat(path.join(identity.root, rootMarker), {
     bigint: true,
   });
   if (!marker.isFile()) return;
@@ -127,7 +138,7 @@ export async function observeLogicalSource(
     ...identity,
     sourceFilename,
     rootFingerprint: fileFingerprint(
-      await lstat(identity.root, { bigint: true }),
+      await readLstat(identity.root, { bigint: true }),
     ),
     markerFingerprint: fileFingerprint(marker),
     parents: [],
@@ -137,7 +148,7 @@ export async function observeLogicalSource(
     let filename = path.dirname(origin);
     while (!seen.has(filename)) {
       seen.add(filename);
-      const canonical = await realpath(filename);
+      const canonical = await resolveReal(filename);
       const relative = path
         .relative(identity.root, canonical)
         .split(path.sep)
@@ -146,9 +157,9 @@ export async function observeLogicalSource(
         sourcePath(relative);
         if (relative.split("/").includes(".git")) return;
       }
-      const entry = await lstat(filename, { bigint: true });
+      const entry = await readLstat(filename, { bigint: true });
       const target = entry.isSymbolicLink()
-        ? await stat(filename, { bigint: true })
+        ? await readStat(filename, { bigint: true })
         : undefined;
       if (!(target ?? entry).isDirectory()) return;
       observation.parents.push({
@@ -160,7 +171,9 @@ export async function observeLogicalSource(
       filename = path.dirname(filename);
     }
   }
-  return (await logicalSourceCurrent(observation)) ? observation : undefined;
+  return (await logicalSourceCurrent(observation, adapters))
+    ? observation
+    : undefined;
 }
 // The final query fence must use the same authority policy without yielding.
 // Paired reads keep logical/physical identity rules shared between both modes.
@@ -177,6 +190,9 @@ function* authorityRead<T>(
 export interface OriginFileAdapters extends IdentityAdapters {
   lstat?: (filename: string, options: { bigint: true }) => Promise<BigIntStats>;
   lstatSync?: (filename: string, options: { bigint: true }) => BigIntStats;
+  stat?: (filename: string, options: { bigint: true }) => Promise<BigIntStats>;
+  statSync?: (filename: string, options: { bigint: true }) => BigIntStats;
+  readFile?: (filename: string) => Promise<Buffer>;
 }
 function identityRead(
   root: string,
@@ -200,17 +216,18 @@ function entryRead(filename: string, adapters?: OriginFileAdapters) {
     () => (adapters?.lstatSync ?? lstatSync)(filename, { bigint: true }),
   );
 }
-function targetRead(filename: string) {
+function targetRead(filename: string, adapters?: OriginFileAdapters) {
   return authorityRead(
-    () => stat(filename, { bigint: true }),
-    () => statSync(filename, { bigint: true }),
+    () => (adapters?.stat ?? stat)(filename, { bigint: true }),
+    () => (adapters?.statSync ?? statSync)(filename, { bigint: true }),
   );
 }
 function* absenceRead(
   filename: string,
+  adapters?: OriginFileAdapters,
 ): Generator<AuthorityRead, boolean, unknown> {
   try {
-    yield* entryRead(filename);
+    yield* entryRead(filename, adapters);
     return false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
@@ -251,11 +268,15 @@ function authorityCurrentNow(
 }
 export function logicalSourceCurrent(
   observation: LogicalSource,
+  adapters?: OriginFileAdapters,
 ): Promise<boolean> {
-  return authorityCurrent(logicalSourceChecks(observation));
+  return authorityCurrent(logicalSourceChecks(observation, adapters));
 }
-export function logicalSourceCurrentNow(observation: LogicalSource): boolean {
-  return authorityCurrentNow(logicalSourceChecks(observation));
+export function logicalSourceCurrentNow(
+  observation: LogicalSource,
+  adapters?: OriginFileAdapters,
+): boolean {
+  return authorityCurrentNow(logicalSourceChecks(observation, adapters));
 }
 // The original URI may be absent from every reported dependency and target.
 // Retain its captured owner separately from the current public buffer list.
@@ -291,7 +312,7 @@ function* sourceOriginChecks(
     )
       return false;
     return origin.logical
-      ? yield* logicalSourceChecks(origin.logical)
+      ? yield* logicalSourceChecks(origin.logical, adapters)
       : (yield* canonicalRead(origin.sourceFilename, adapters)) ===
           origin.filename;
   } catch (error) {
@@ -304,49 +325,59 @@ export function sourceCurrent(
   relative: string,
   observation: ObservedSource,
   digest: string,
+  adapters?: OriginFileAdapters,
 ): Promise<boolean> {
-  return authorityCurrent(sourceChecks(root, relative, observation, digest));
+  return authorityCurrent(
+    sourceChecks(root, relative, observation, digest, adapters),
+  );
 }
 export function sourceCurrentNow(
   root: string,
   relative: string,
   observation: ObservedSource,
   digest: string,
+  adapters?: OriginFileAdapters,
 ): boolean {
-  return authorityCurrentNow(sourceChecks(root, relative, observation, digest));
+  return authorityCurrentNow(
+    sourceChecks(root, relative, observation, digest, adapters),
+  );
 }
 function* logicalSourceChecks(
   observation: LogicalSource,
+  adapters?: OriginFileAdapters,
 ): Generator<AuthorityRead, boolean, unknown> {
   try {
     const identity = yield* identityRead(
       observation.root,
       observation.sourceFilename,
+      adapters,
     );
     if (
       identity.filename !== observation.filename ||
       identity.path !== observation.path ||
-      (yield* canonicalRead(observation.root)) !== observation.root ||
-      fileFingerprint(yield* entryRead(observation.root)) !==
+      (yield* canonicalRead(observation.root, adapters)) !== observation.root ||
+      fileFingerprint(yield* entryRead(observation.root, adapters)) !==
         observation.rootFingerprint ||
       fileFingerprint(
-        yield* entryRead(path.join(observation.root, rootMarker)),
+        yield* entryRead(path.join(observation.root, rootMarker), adapters),
       ) !== observation.markerFingerprint
     )
       return false;
     for (const parent of observation.parents) {
-      if ((yield* canonicalRead(parent.filename)) !== parent.canonical)
+      if (
+        (yield* canonicalRead(parent.filename, adapters)) !== parent.canonical
+      )
         return false;
-      const entry = yield* entryRead(parent.filename);
+      const entry = yield* entryRead(parent.filename, adapters);
       const target = entry.isSymbolicLink()
-        ? yield* targetRead(parent.filename)
+        ? yield* targetRead(parent.filename, adapters)
         : undefined;
       if (observationFingerprint(entry, target) !== parent.fingerprint)
         return false;
     }
     return (
-      (yield* absenceRead(observation.sourceFilename)) &&
-      (yield* absenceRead(observation.filename))
+      (yield* absenceRead(observation.sourceFilename, adapters)) &&
+      (yield* absenceRead(observation.filename, adapters))
     );
   } catch (error) {
     if (unavailableSource(error)) return false;
@@ -358,6 +389,7 @@ function* sourceChecks(
   relative: string,
   observation: ObservedSource,
   digest: string,
+  adapters?: OriginFileAdapters,
 ): Generator<AuthorityRead, boolean, unknown> {
   try {
     sourcePath(relative);
@@ -368,26 +400,27 @@ function* sourceChecks(
         observation.logical.filename === observation.filename &&
         observation.logical.rootFingerprint === observation.rootFingerprint &&
         observation.fingerprint === "missing:" + digest &&
-        (yield* logicalSourceChecks(observation.logical))
+        (yield* logicalSourceChecks(observation.logical, adapters))
       );
     const filename = path.join(root, ...relative.split("/"));
-    const identity = yield* identityRead(root, filename);
+    const identity = yield* identityRead(root, filename, adapters);
     if (
       identity.filename !== observation.filename ||
       relative.split("/").includes(".git") ||
       identity.path.split("/").includes(".git") ||
-      (yield* canonicalRead(root)) !== root ||
-      fileFingerprint(yield* entryRead(root)) !== observation.rootFingerprint
+      (yield* canonicalRead(root, adapters)) !== root ||
+      fileFingerprint(yield* entryRead(root, adapters)) !==
+        observation.rootFingerprint
     )
       return false;
-    const entry = yield* entryRead(filename);
+    const entry = yield* entryRead(filename, adapters);
     const target = entry.isSymbolicLink()
-      ? yield* targetRead(filename)
+      ? yield* targetRead(filename, adapters)
       : undefined;
     return (
       observationFingerprint(entry, target) + ":" + digest ===
         observation.fingerprint &&
-      (yield* canonicalRead(filename)) === observation.filename
+      (yield* canonicalRead(filename, adapters)) === observation.filename
     );
   } catch (error) {
     if (unavailableSource(error) || error instanceof ProtocolError)
@@ -402,6 +435,7 @@ export async function observeAnalysis(
   readSource: (filename: string) => Promise<Uint8Array> = readFile,
   templateOverlay?: TemplateOverlay,
   captureSources = false,
+  adapters?: OriginFileAdapters,
 ): Promise<{
   fingerprints: Map<string, string>;
   changed: Set<string>;
@@ -409,11 +443,15 @@ export async function observeAnalysis(
   aliases: Map<string, ObservedSource>;
   targets: Map<string, ObservedSource>;
 }> {
+  const readLstat = adapters?.lstat ?? lstat;
+  const readStat = adapters?.stat ?? stat;
+  const resolveReal = adapters?.realpath ?? realpath;
+  const readBytes = adapters?.readFile ?? readSource;
   const overlayPaths = new Set<string>();
   const aliases = new Map<string, ObservedSource>();
   const targets = new Map<string, ObservedSource>();
   const rootFingerprint = captureSources
-    ? fileFingerprint(await lstat(record.root, { bigint: true }))
+    ? fileFingerprint(await readLstat(record.root, { bigint: true }))
     : undefined;
   // The CLI substitutes one template snapshot into its admitted aliases.
   // Match ownership and the captured digest, never equal content alone.
@@ -427,18 +465,21 @@ export async function observeAnalysis(
       record.sources[0].source_sha256 !== templateOverlay.sha256 ||
       path.join(record.root, ...templateOverlay.path.split("/")) !==
         templateOverlay.filename ||
-      (await realpath(record.root)) !== record.root ||
-      (await realpath(templateOverlay.filename)) !== templateOverlay.filename ||
-      (await realpath(templateOverlay.sourceFilename)) !==
+      (await resolveReal(record.root)) !== record.root ||
+      (await resolveReal(templateOverlay.filename)) !==
+        templateOverlay.filename ||
+      (await resolveReal(templateOverlay.sourceFilename)) !==
         templateOverlay.filename
     )
       throw new Error("Template overlay identity changed");
-    const origin = await lstat(templateOverlay.sourceFilename, {
+    const origin = await readLstat(templateOverlay.sourceFilename, {
       bigint: true,
     });
     return [
-      fileFingerprint(await lstat(record.root, { bigint: true })),
-      fileFingerprint(await lstat(templateOverlay.filename, { bigint: true })),
+      fileFingerprint(await readLstat(record.root, { bigint: true })),
+      fileFingerprint(
+        await readLstat(templateOverlay.filename, { bigint: true }),
+      ),
       fileFingerprint(origin),
     ].join(":");
   };
@@ -473,18 +514,18 @@ export async function observeAnalysis(
     let overlay = buffers.has(relative);
     const filename = path.join(record.root, ...relative.split("/"));
     try {
-      const before = await lstat(filename, { bigint: true });
+      const before = await readLstat(filename, { bigint: true });
       if (file.state === "missing") {
         changed.add(relative);
         continue;
       }
       const beforeTarget = before.isSymbolicLink()
-        ? await stat(filename, { bigint: true })
+        ? await readStat(filename, { bigint: true })
         : undefined;
       let bytes: Uint8Array | undefined;
       let resolved: string | undefined;
       if (file.state === "read") {
-        resolved = await realpath(filename);
+        resolved = await resolveReal(filename);
         const relativeTarget = path.relative(record.root, resolved);
         if (
           relativeTarget === ".." ||
@@ -507,7 +548,7 @@ export async function observeAnalysis(
           overlayPaths.add(relative);
         }
         if ((beforeTarget ?? before).isFile())
-          bytes = await readSource(resolved);
+          bytes = await readBytes(resolved);
       }
       if (
         file.state === "read" &&
@@ -517,14 +558,14 @@ export async function observeAnalysis(
         changed.add(relative);
         continue;
       }
-      const after = await lstat(filename, { bigint: true });
+      const after = await readLstat(filename, { bigint: true });
       const afterTarget = after.isSymbolicLink()
-        ? await stat(filename, { bigint: true })
+        ? await readStat(filename, { bigint: true })
         : undefined;
       if (
         observationFingerprint(before, beforeTarget) !==
           observationFingerprint(after, afterTarget) ||
-        (resolved !== undefined && (await realpath(filename)) !== resolved)
+        (resolved !== undefined && (await resolveReal(filename)) !== resolved)
       ) {
         changed.add(relative);
         continue;
@@ -572,9 +613,9 @@ export async function observeAnalysis(
   for (const [relative, marker] of identities) {
     const filename = path.join(record.root, ...relative.split("/"));
     try {
-      const before = await lstat(filename, { bigint: true });
+      const before = await readLstat(filename, { bigint: true });
       const beforeTarget = before.isSymbolicLink()
-        ? await stat(filename, { bigint: true })
+        ? await readStat(filename, { bigint: true })
         : undefined;
       const regular = (beforeTarget ?? before).isFile();
       if (
@@ -584,9 +625,9 @@ export async function observeAnalysis(
         changed.add(relative);
         continue;
       }
-      const after = await lstat(filename, { bigint: true });
+      const after = await readLstat(filename, { bigint: true });
       const afterTarget = after.isSymbolicLink()
-        ? await stat(filename, { bigint: true })
+        ? await readStat(filename, { bigint: true })
         : undefined;
       if (
         observationFingerprint(before, beforeTarget) !==

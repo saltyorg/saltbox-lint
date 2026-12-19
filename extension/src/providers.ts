@@ -1,7 +1,8 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import * as path from "node:path";
 import type { EditorIntegration } from "./editor.ts";
 import { combineDisposables, rollbackResources } from "./disposables.ts";
+import { runtimeVscode, type VscodeApi } from "./vscode-runtime.ts";
 
 export interface ProviderRegistration {
   language: string;
@@ -11,6 +12,7 @@ export interface ProviderRegistration {
 
 export interface ProviderAdapters {
   registerDocumentFormattingEditProvider: typeof vscode.languages.registerDocumentFormattingEditProvider;
+  vscode: VscodeApi;
 }
 
 export function updateProviders(
@@ -21,6 +23,7 @@ export function updateProviders(
   providers: Map<string, ProviderRegistration>,
   adapters: Partial<ProviderAdapters> = {},
 ): void {
+  const api = adapters.vscode ?? runtimeVscode();
   const documents = new Map(
     editor
       .providerDocuments()
@@ -42,8 +45,8 @@ export function updateProviders(
       {
         scheme: "file",
         language: document.languageId,
-        pattern: new vscode.RelativePattern(
-          vscode.Uri.file(path.dirname(document.uri.fsPath)),
+        pattern: new api.RelativePattern(
+          api.Uri.file(path.dirname(document.uri.fsPath)),
           path.basename(document.uri.fsPath).replace(/[?*{}[\]]/g, "[$&]"),
         ),
       },
@@ -54,7 +57,7 @@ export function updateProviders(
       acquired.push(registration);
     try {
       own(
-        vscode.languages.registerCodeActionsProvider(
+        api.languages.registerCodeActionsProvider(
           selector,
           {
             provideCodeActions: (document, range) =>
@@ -62,35 +65,35 @@ export function updateProviders(
           },
           {
             providedCodeActionKinds: [
-              vscode.CodeActionKind.QuickFix,
+              api.CodeActionKind.QuickFix,
               ...(writable
-                ? [vscode.CodeActionKind.SourceFixAll.append("saltboxLint")]
+                ? [api.CodeActionKind.SourceFixAll.append("saltboxLint")]
                 : []),
             ],
           },
         ),
       );
       own(
-        vscode.languages.registerDefinitionProvider(selector, {
+        api.languages.registerDefinitionProvider(selector, {
           provideDefinition: (document, position, token) =>
             editor.navigation.definition(document, position, token),
         }),
       );
       own(
-        vscode.languages.registerHoverProvider(selector, {
+        api.languages.registerHoverProvider(selector, {
           provideHover: (document, position, token) =>
             editor.navigation.hover(document, position, token),
         }),
       );
       own(
-        vscode.languages.registerReferenceProvider(selector, {
+        api.languages.registerReferenceProvider(selector, {
           provideReferences: (document, position, context, token) =>
             editor.navigation.references(document, position, context, token),
         }),
       );
       if (writable) {
         own(
-          vscode.languages.registerCompletionItemProvider(selector, {
+          api.languages.registerCompletionItemProvider(selector, {
             provideCompletionItems: (document, position, token) =>
               editor.navigation.completion(document, position, token),
           }),
@@ -98,8 +101,8 @@ export function updateProviders(
         own(
           (
             adapters.registerDocumentFormattingEditProvider ??
-            vscode.languages.registerDocumentFormattingEditProvider
-          ).call(vscode.languages, selector, {
+            api.languages.registerDocumentFormattingEditProvider
+          ).call(api.languages, selector, {
             provideDocumentFormattingEdits: (document, _options, token) =>
               editor.format(document, "canonical", token),
           }),

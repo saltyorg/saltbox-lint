@@ -1,4 +1,4 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
@@ -19,12 +19,14 @@ import {
   fileFingerprint,
   observationFingerprint,
   type ObservedSource,
+  type OriginFileAdapters,
 } from "./observations.ts";
 import type {
   QueryLocation,
   QueryOperation,
   QueryReport,
 } from "./navigation-protocol.ts";
+import { runtimeVscode, type VscodeApi } from "./vscode-runtime.ts";
 
 export interface NavigationAnswer {
   report: QueryReport;
@@ -35,6 +37,8 @@ export interface NavigationAnswer {
 }
 export interface NavigationAdapters {
   readFile: typeof readFile;
+  vscode: VscodeApi;
+  files: OriginFileAdapters;
 }
 
 // Source bytes and original coordinates are checked together. Dirty dependency
@@ -43,6 +47,7 @@ export function queryRange(
   location: QueryLocation,
   source: string,
   index: SnapshotIndex,
+  api: VscodeApi = runtimeVscode(),
 ): vscode.Range {
   const mapped = index.span(location.span);
   const start = index.position({
@@ -57,7 +62,7 @@ export function queryRange(
       .toString("utf8") !== location.text
   )
     throw new Error("Query location does not match its captured source");
-  return range(mapped);
+  return range(mapped, api);
 }
 
 export async function validateNavigation(
@@ -70,7 +75,10 @@ export async function validateNavigation(
   observations: ReadonlyMap<string, ObservedSource> = new Map(),
   adapters: Partial<NavigationAdapters> = {},
 ): Promise<NavigationAnswer | undefined> {
-  const readSource = adapters.readFile ?? readFile;
+  const api = adapters.vscode ?? runtimeVscode();
+  const files = adapters.files;
+  const readSource = adapters.readFile ?? files?.readFile ?? readFile;
+  const readLstat = files?.lstat ?? lstat;
   const snapshots = new Map<
     string,
     { text: string; index: SnapshotIndex; uri: vscode.Uri }
@@ -81,11 +89,11 @@ export async function validateNavigation(
     { observation: ObservedSource; digest: string; overlay: boolean }
   >();
   const buffersCurrent = async () => {
-    for (const document of vscode.workspace.textDocuments) {
+    for (const document of api.workspace.textDocuments) {
       if (document.isClosed || document.uri.scheme !== "file") continue;
       let identity;
       try {
-        identity = await identify(report.root, document.uri.fsPath);
+        identity = await identify(report.root, document.uri.fsPath, files);
       } catch {
         continue;
       }
@@ -101,7 +109,9 @@ export async function validateNavigation(
   };
   const identitiesCurrent = async () => {
     for (const [target, { observation, digest }] of usedTargets)
-      if (!(await sourceCurrent(report.root, target, observation, digest)))
+      if (
+        !(await sourceCurrent(report.root, target, observation, digest, files))
+      )
         return false;
     return true;
   };
@@ -127,7 +137,7 @@ export async function validateNavigation(
     // refuses the answer rather than expanding this synchronous read budget.
     const scratch = Buffer.alloc(64 * 1024);
     for (const [target, { observation, digest, overlay }] of usedTargets) {
-      if (!sourceCurrentNow(report.root, target, observation, digest))
+      if (!sourceCurrentNow(report.root, target, observation, digest, files))
         return false;
       if (overlay) continue;
       let descriptor: number | undefined;
@@ -166,13 +176,13 @@ export async function validateNavigation(
     }
     // No asynchronous owner or buffer probe may follow this cohort check.
     for (const [target, { observation, digest }] of usedTargets)
-      if (!sourceCurrentNow(report.root, target, observation, digest))
+      if (!sourceCurrentNow(report.root, target, observation, digest, files))
         return false;
-    for (const document of vscode.workspace.textDocuments) {
+    for (const document of api.workspace.textDocuments) {
       if (document.isClosed || document.uri.scheme !== "file") continue;
       let identity;
       try {
-        identity = identifyNow(report.root, document.uri.fsPath);
+        identity = identifyNow(report.root, document.uri.fsPath, files);
       } catch {
         continue;
       }
@@ -195,7 +205,7 @@ export async function validateNavigation(
         const alias = aliases.get(target);
         if (
           !alias ||
-          !(await sourceCurrent(report.root, target, alias, digest))
+          !(await sourceCurrent(report.root, target, alias, digest, files))
         )
           return;
         if (
@@ -203,6 +213,7 @@ export async function validateNavigation(
             await identify(
               report.root,
               path.join(report.root, ...target.split("/")),
+              files,
             )
           ).path !== report.path
         )
@@ -219,23 +230,28 @@ export async function validateNavigation(
     try {
       const alias = aliases.get(target);
       if (alias) {
-        if (!(await sourceCurrent(report.root, target, alias, digest))) return;
+        if (!(await sourceCurrent(report.root, target, alias, digest, files)))
+          return;
         filename = alias.filename;
         observation = alias;
       } else {
-        filename = await resolveSource(report.root, target);
+        filename = await resolveSource(report.root, target, files);
         observation = observations.get(target) ?? {
           filename,
           fingerprint:
-            observationFingerprint(await lstat(filename, { bigint: true })) +
+            observationFingerprint(
+              await readLstat(filename, { bigint: true }),
+            ) +
             ":" +
             digest,
           rootFingerprint: fileFingerprint(
-            await lstat(report.root, { bigint: true }),
+            await readLstat(report.root, { bigint: true }),
           ),
         };
       }
-      if (!(await sourceCurrent(report.root, target, observation, digest)))
+      if (
+        !(await sourceCurrent(report.root, target, observation, digest, files))
+      )
         return;
       usedTargets.set(target, {
         observation,
@@ -255,12 +271,12 @@ export async function validateNavigation(
       if (digest !== hash(text)) return;
       continue;
     }
-    const targetURI = vscode.Uri.file(
+    const targetURI = api.Uri.file(
       aliases.has(target)
         ? path.join(report.root, ...target.split("/"))
         : filename,
     );
-    const buffers = vscode.workspace.textDocuments.filter(
+    const buffers = api.workspace.textDocuments.filter(
       (doc) =>
         !doc.isClosed &&
         doc.uri.scheme === "file" &&
@@ -282,7 +298,7 @@ export async function validateNavigation(
     )
       return;
     // Aliases are checked by canonical identity in addition to their lexical URI.
-    for (const document of vscode.workspace.textDocuments) {
+    for (const document of api.workspace.textDocuments) {
       if (
         document.isClosed ||
         document.uri.scheme !== "file" ||
@@ -291,7 +307,8 @@ export async function validateNavigation(
         continue;
       let canonical: string;
       try {
-        canonical = (await identify(report.root, document.uri.fsPath)).filename;
+        canonical = (await identify(report.root, document.uri.fsPath, files))
+          .filename;
       } catch {
         continue;
       }
@@ -317,15 +334,15 @@ export async function validateNavigation(
     if (!snapshot) throw new Error("Unobserved query target");
     locations.set(
       location,
-      new vscode.Location(
+      new api.Location(
         snapshot.uri,
-        queryRange(location, snapshot.text, snapshot.index),
+        queryRange(location, snapshot.text, snapshot.index, api),
       ),
     );
   }
-  if (report.origin) queryRange(report.origin, text, index);
+  if (report.origin) queryRange(report.origin, text, index, api);
   for (const completion of report.completions) {
-    queryRange(completion.location, text, index);
+    queryRange(completion.location, text, index, api);
     const bytes = Buffer.from(text);
     if (
       ![34, 39].includes(bytes[completion.location.span.start - 1]) ||
@@ -348,20 +365,35 @@ export class Navigation implements vscode.Disposable {
   private readonly scheme = `saltbox-lint-impact-${randomUUID()}`;
   private readonly views = new Map<string, string>();
   private referenceStatus?: vscode.Disposable;
-  private readonly registration =
-    vscode.workspace.registerTextDocumentContentProvider(this.scheme, {
-      provideTextDocumentContent: (uri) =>
-        this.views.get(uri.toString()) ?? "Impact view expired.",
-    });
+  private readonly registration: vscode.Disposable;
+  private readonly query: (
+    document: vscode.TextDocument,
+    position: Position,
+    operation: QueryOperation,
+    token?: vscode.CancellationToken,
+    manual?: boolean,
+  ) => Promise<NavigationAnswer | undefined>;
+  private readonly api: VscodeApi;
   constructor(
-    private readonly query: (
+    query: (
       document: vscode.TextDocument,
       position: Position,
       operation: QueryOperation,
       token?: vscode.CancellationToken,
       manual?: boolean,
     ) => Promise<NavigationAnswer | undefined>,
-  ) {}
+    api: VscodeApi = runtimeVscode(),
+  ) {
+    this.query = query;
+    this.api = api;
+    this.registration = this.api.workspace.registerTextDocumentContentProvider(
+      this.scheme,
+      {
+        provideTextDocumentContent: (uri) =>
+          this.views.get(uri.toString()) ?? "Impact view expired.",
+      },
+    );
+  }
   async definition(
     document: vscode.TextDocument,
     position: vscode.Position,
@@ -383,18 +415,19 @@ export class Navigation implements vscode.Disposable {
     const answer = await this.query(document, position, "completion", token);
     return (
       answer?.report.completions.map((completion) => {
-        const item = new vscode.CompletionItem(
+        const item = new this.api.CompletionItem(
           completion.label,
-          vscode.CompletionItemKind.Variable,
+          this.api.CompletionItemKind.Variable,
         );
         item.detail = completion.detail;
         item.documentation =
           "Static source declaration candidate. Ansible runtime precedence is not evaluated.";
-        item.textEdit = vscode.TextEdit.replace(
+        item.textEdit = this.api.TextEdit.replace(
           queryRange(
             completion.location,
             document.getText(),
             answer.sourceIndex,
+            this.api,
           ),
           completion.text,
         );
@@ -409,7 +442,7 @@ export class Navigation implements vscode.Disposable {
   ): Promise<vscode.Hover | undefined> {
     const answer = await this.query(document, position, "hover", token);
     if (!answer?.report.origin) return;
-    const markdown = new vscode.MarkdownString();
+    const markdown = new this.api.MarkdownString();
     markdown.isTrusted = false;
     markdown.supportHtml = false;
     markdown.appendText(
@@ -429,9 +462,14 @@ export class Navigation implements vscode.Disposable {
       markdown.appendText(
         `No declaration location available. ${answer.report.reasons.join(", ")}`,
       );
-    return new vscode.Hover(
+    return new this.api.Hover(
       markdown,
-      queryRange(answer.report.origin, document.getText(), answer.sourceIndex),
+      queryRange(
+        answer.report.origin,
+        document.getText(),
+        answer.sourceIndex,
+        this.api,
+      ),
     );
   }
   async references(
@@ -443,7 +481,7 @@ export class Navigation implements vscode.Disposable {
     const answer = await this.query(document, position, "references", token);
     if (answer) {
       this.referenceStatus?.dispose();
-      this.referenceStatus = vscode.window.setStatusBarMessage(
+      this.referenceStatus = this.api.window.setStatusBarMessage(
         "Saltbox Lint: static reference search is incomplete. Show Static Role Lookup Impact for coverage reasons.",
         10000,
       );
@@ -457,7 +495,7 @@ export class Navigation implements vscode.Disposable {
     );
   }
   async impact(): Promise<QueryReport | undefined> {
-    const editor = vscode.window.activeTextEditor;
+    const editor = this.api.window.activeTextEditor;
     if (!editor) return;
     const answer = await this.query(
       editor.document,
@@ -483,7 +521,7 @@ export class Navigation implements vscode.Disposable {
           `${location.kind}: ${location.path}:${location.line}:${location.column}`,
       ),
     ].join("\n");
-    const uri = vscode.Uri.from({
+    const uri = this.api.Uri.from({
       scheme: this.scheme,
       path: `/impact-${Date.now()}.txt`,
     });
@@ -491,8 +529,8 @@ export class Navigation implements vscode.Disposable {
     if (this.views.size >= 16)
       this.views.delete(this.views.keys().next().value!);
     this.views.set(uri.toString(), content);
-    await vscode.window.showTextDocument(
-      await vscode.workspace.openTextDocument(uri),
+    await this.api.window.showTextDocument(
+      await this.api.workspace.openTextDocument(uri),
     );
     return answer.report;
   }

@@ -1,4 +1,4 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import * as path from "node:path";
@@ -8,11 +8,13 @@ import {
   disposeResources,
   rollbackResources,
 } from "./disposables.ts";
+import { runtimeVscode, type VscodeApi } from "./vscode-runtime.ts";
 
 export { rootMarker };
 export interface RootAdapters {
   lstat: typeof lstat;
   createFileSystemWatcher: typeof vscode.workspace.createFileSystemWatcher;
+  vscode: VscodeApi;
 }
 interface Root {
   source: string;
@@ -44,13 +46,19 @@ function markerIdentity(stat: BigIntStats): string {
 // Marker probes run at setup, on filesystem/configuration events and manual commands.
 // Invalidation is synchronous; a superseded probe cannot restore eligibility.
 export class MarkedRoots implements vscode.Disposable {
+  private readonly api: VscodeApi;
+  private readonly reportError: (error: unknown) => void;
+  private readonly adapters: Partial<RootAdapters>;
   constructor(
-    private readonly reportError: (error: unknown) => void = console.error,
-    private readonly adapters: Partial<RootAdapters> = {},
+    reportError: (error: unknown) => void = console.error,
+    adapters: Partial<RootAdapters> = {},
   ) {
-    this.changed = new vscode.EventEmitter<string>();
+    this.reportError = reportError;
+    this.adapters = adapters;
+    this.api = adapters.vscode ?? runtimeVscode();
+    this.changed = new this.api.EventEmitter<string>();
     try {
-      this.fileChanged = new vscode.EventEmitter<vscode.Uri>();
+      this.fileChanged = new this.api.EventEmitter<vscode.Uri>();
     } catch (error) {
       rollbackResources(error, [this.changed]);
     }
@@ -97,8 +105,8 @@ export class MarkedRoots implements vscode.Disposable {
           .basename(filename)
           .replace(/[\[\]*?{}]/g, (character) => `[${character}]`);
         const watcher = this.createFileSystemWatcher(
-          new vscode.RelativePattern(
-            vscode.Uri.file(path.dirname(filename)),
+          new this.api.RelativePattern(
+            this.api.Uri.file(path.dirname(filename)),
             literal,
           ),
         );
@@ -125,11 +133,11 @@ export class MarkedRoots implements vscode.Disposable {
   // Known workspace owners (including unmarked folders) take precedence.
   // Ownerless canonical files belong to the most specific active source root.
   folder(uri: vscode.Uri): vscode.WorkspaceFolder | undefined {
-    const owner = vscode.workspace.getWorkspaceFolder(uri);
+    const owner = this.api.workspace.getWorkspaceFolder(uri);
     if (owner) return owner;
     let selected: vscode.WorkspaceFolder | undefined;
     let length = -1;
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    for (const folder of this.api.workspace.workspaceFolders ?? []) {
       const root = this.get(folder.uri.toString());
       if (!root || root.length <= length) continue;
       const relative = path.relative(root, uri.fsPath);
@@ -178,7 +186,7 @@ export class MarkedRoots implements vscode.Disposable {
           ".git/info/exclude",
         ]) {
           const watcher = this.createFileSystemWatcher(
-            new vscode.RelativePattern(vscode.Uri.file(root), pattern),
+            new this.api.RelativePattern(this.api.Uri.file(root), pattern),
           );
           acquired.push(watcher);
           acquired.push(watcher.onDidCreate(changed));
@@ -195,20 +203,20 @@ export class MarkedRoots implements vscode.Disposable {
   configure(): void {
     if (this.disposed) return;
     const folders = new Set<string>();
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    for (const folder of this.api.workspace.workspaceFolders ?? []) {
       if (folder.uri.scheme !== "file") continue;
       const key = folder.uri.toString();
       folders.add(key);
       const source = path.resolve(
         folder.uri.fsPath,
-        vscode.workspace
+        this.api.workspace
           .getConfiguration("saltboxLint", folder.uri)
           .get<string>("root", "") || ".",
       );
       if (this.roots.get(key)?.source === source) continue;
       this.remove(key);
       const watcher = this.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.file(source), rootMarker),
+        new this.api.RelativePattern(this.api.Uri.file(source), rootMarker),
       );
       const root: Root = {
         source,
@@ -333,7 +341,7 @@ export class MarkedRoots implements vscode.Disposable {
   ): vscode.FileSystemWatcher {
     return (
       this.adapters.createFileSystemWatcher ??
-      vscode.workspace.createFileSystemWatcher
+      this.api.workspace.createFileSystemWatcher
     )(...args);
   }
   private startProbe(key: string, root: Root): void {

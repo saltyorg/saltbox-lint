@@ -6,10 +6,11 @@ import {
 } from "./navigation.ts";
 import { parseQuery, type QueryOperation } from "./navigation-protocol.ts";
 import { RuleHelp } from "./help.ts";
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
+import { runtimeVscode, type VscodeApi } from "./vscode-runtime.ts";
 import { isUtf8 } from "node:buffer";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
-import { statSync, realpathSync, type BigIntStats } from "node:fs";
+import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import {
@@ -28,17 +29,12 @@ import {
   parseFormat,
   SnapshotIndex,
 } from "./protocol.ts";
-import type {
-  CheckReport,
-  EditorEdit,
-  Finding,
-  SharedFix,
-} from "./protocol.ts";
+import type { CheckReport, Finding, SharedFix } from "./protocol.ts";
 import { runProcess } from "./process.ts";
 import type { ProcessFailureObserver } from "./process-failure.ts";
-import { range, renderDiagnostics } from "./diagnostics.ts";
+import { renderDiagnostics } from "./diagnostics.ts";
 import { Scheduler, typingPreempted } from "./scheduler.ts";
-import { LiveChecks } from "./live-checks.ts";
+import { LiveChecks, type LiveCheckTimers } from "./live-checks.ts";
 import { MarkedRoots, type RootAdapters } from "./roots.ts";
 import { Results } from "./results.ts";
 import { Dependencies } from "./dependencies.ts";
@@ -49,19 +45,16 @@ import {
   rollbackResources,
 } from "./disposables.ts";
 import {
-  contentFingerprint,
   fileFingerprint,
+  logicalSourceCurrent,
   observeAnalysis,
-  observationFingerprint,
   observeLogicalSource,
   observeRootMarker,
-  logicalSourceCurrent,
   sourceOriginCurrent,
   sourceOriginCurrentNow,
   type LogicalSource,
+  type OriginFileAdapters,
 } from "./observations.ts";
-import type { WritableStage, WritableGuard } from "./writable-trace.ts";
-export type { WritableStage, WritableGuard } from "./writable-trace.ts";
 import {
   computeCheckStatus,
   isEligibleSource,
@@ -69,24 +62,38 @@ import {
   type CheckStatus,
 } from "./source-policy.ts";
 export type { CheckStatus } from "./source-policy.ts";
-
-// Supplied only by the ownership test for its existing invocation. Normal
-// extension callbacks leave this absent; no observation channel is installed.
-export type WritableStageCollector = (
-  stage: WritableStage,
-  guard?: WritableGuard,
-) => void;
-function writableStage(
-  collect: WritableStageCollector | undefined,
-  stage: WritableStage,
-  guard?: WritableGuard,
-): void {
-  try {
-    collect?.(stage, guard);
-  } catch {
-    // Test evidence must not replace a product result or error.
-  }
-}
+import {
+  checkSavedRequest,
+  checkSnapshotRequest,
+  formatRequest,
+  queryRequest,
+} from "./cli-requests.ts";
+import { buildCodeActions, textEdits } from "./code-actions.ts";
+import {
+  defaultContextFiles,
+  escapes,
+  observeContextFingerprint,
+  resolveContextTarget,
+  resolveContextTargets,
+  type ContextFileSystem,
+  type ContextTarget,
+} from "./context-events.ts";
+export type { ContextFileSystem } from "./context-events.ts";
+import {
+  isSnapshotCurrent,
+  verifyWritableSnapshot,
+  verifyWritableSnapshotNow,
+  writableStage,
+  type Snapshot,
+  type SnapshotAuthorityState,
+  type SourceOwner,
+  type WritableStageCollector,
+} from "./snapshot-authority.ts";
+export type {
+  WritableGuard,
+  WritableStage,
+  WritableStageCollector,
+} from "./snapshot-authority.ts";
 
 export interface EditorAdapters {
   runProcess: typeof runProcess;
@@ -95,6 +102,7 @@ export interface EditorAdapters {
   schedule: (perform: () => void, milliseconds: number) => () => void;
   roots: Partial<RootAdapters>;
   navigation: Partial<NavigationAdapters>;
+  validateNavigation: typeof validateNavigation;
   createOutputChannel: (name: string) => vscode.OutputChannel;
   createStatusBarItem: (
     alignment?: vscode.StatusBarAlignment,
@@ -102,44 +110,11 @@ export interface EditorAdapters {
   ) => vscode.StatusBarItem;
   showErrorMessage: (message: string) => PromiseLike<unknown>;
   contextFiles: Partial<ContextFileSystem>;
+  files: OriginFileAdapters;
+  renderDiagnostics: typeof renderDiagnostics;
   windowFocus: WindowFocus;
-}
-// Asynchronous observations of a changed context file. realpath from
-// node:fs/promises resolves through the native implementation.
-export interface ContextFileSystem {
-  lstat(path: string, options: { bigint: true }): Promise<BigIntStats>;
-  stat(path: string, options: { bigint: true }): Promise<BigIntStats>;
-  realpath(path: string): Promise<string>;
-  readFile(path: string): Promise<Uint8Array>;
-}
-const contextFiles: ContextFileSystem = {
-  lstat: (path, options) => lstat(path, options),
-  stat: (path, options) => stat(path, options),
-  realpath: (path) => realpath(path),
-  readFile: (path) => readFile(path),
-};
-interface ContextTarget {
-  folder: vscode.WorkspaceFolder;
-  key: string;
-  root: string;
-  relative: string;
-  known?: SourceOwner;
-  kind: "read" | "metadata" | undefined;
-  dependent: boolean;
-}
-interface Snapshot extends Identity {
-  logical?: LogicalSource;
-  sourceFilename: string;
-  markerFingerprint: string;
-  uri: vscode.Uri;
-  version: number;
-  text: string;
-  hash: string;
-  folder: string;
-  rootRevision: number;
-  documentRevision: number;
-  dependencyRevision: number;
-  index: SnapshotIndex;
+  liveTimers: LiveCheckTimers;
+  vscode: VscodeApi;
 }
 interface DocumentResult {
   id: string;
@@ -153,23 +128,11 @@ interface PendingCheck {
   dependencyRevision: number;
   work: Promise<void>;
 }
-interface SourceOwner extends Identity {
-  physical?: boolean;
-  logical?: LogicalSource;
-}
-// Whether a path.relative() result leaves its base directory.
-function escapes(relative: string): boolean {
-  return (
-    relative === ".." ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  );
-}
-function textEdits(edits: EditorEdit[]): vscode.TextEdit[] {
-  return edits.map((edit) => vscode.TextEdit.replace(range(edit), edit.text));
-}
 
 export class EditorIntegration implements vscode.Disposable {
+  private get api(): VscodeApi {
+    return this.adapters?.vscode ?? runtimeVscode();
+  }
   private physicalSources?: WeakSet<vscode.TextDocument>;
   private readonly roots: MarkedRoots;
   private readonly eligibilityChanged: vscode.EventEmitter<void>;
@@ -178,8 +141,8 @@ export class EditorIntegration implements vscode.Disposable {
   private readonly fileListener: vscode.Disposable;
   private readonly externalRefresh: ExternalRootRefresh<string>;
   private readonly displayListeners: vscode.Disposable;
-  private activeFile = vscode.window.activeTextEditor?.document.uri;
-  private activeProjectOnly = this.displayActiveProjectOnly();
+  private activeFile: vscode.Uri | undefined;
+  private activeProjectOnly: boolean;
   private readonly lint = new Scheduler("retain");
   private liveChecks?: LiveChecks<vscode.TextDocument>;
   private readonly formatting = new Scheduler();
@@ -235,43 +198,51 @@ export class EditorIntegration implements vscode.Disposable {
     { token: string; message: string }
   >();
   private readonly executable: string;
+  private readonly adapters: Partial<EditorAdapters>;
   private readonly initialization: Promise<void>;
-  constructor(
-    executable: string,
-    private readonly adapters: Partial<EditorAdapters> = {},
-  ) {
+  constructor(executable: string, adapters: Partial<EditorAdapters> = {}) {
     this.executable = executable;
+    this.adapters = adapters;
+    this.activeFile = this.api.window.activeTextEditor?.document.uri;
+    this.activeProjectOnly = this.displayActiveProjectOnly();
     const acquired: vscode.Disposable[] = [];
     const own = <T extends vscode.Disposable>(resource: T): T => {
       acquired.push(resource);
       return resource;
     };
     try {
-      this.eligibilityChanged = own(new vscode.EventEmitter<void>());
+      this.eligibilityChanged = own(new this.api.EventEmitter<void>());
       this.onDidChangeEligibility = this.eligibilityChanged.event;
       this.navigation = own(
-        new Navigation((document, position, operation, token, manual) =>
-          this.query(document, position, operation, token, manual),
+        new Navigation(
+          (document, position, operation, token, manual) =>
+            this.query(document, position, operation, token, manual),
+          this.api,
         ),
       );
       this.collection = own(
-        vscode.languages.createDiagnosticCollection("saltbox-lint"),
+        this.api.languages.createDiagnosticCollection("saltbox-lint"),
       );
       this.statusBar = own(
-        (adapters.createStatusBarItem ?? vscode.window.createStatusBarItem)(
-          vscode.StatusBarAlignment.Left,
+        (adapters.createStatusBarItem ?? this.api.window.createStatusBarItem)(
+          this.api.StatusBarAlignment.Left,
           0,
         ),
       );
       this.output = own(
-        (adapters.createOutputChannel ?? vscode.window.createOutputChannel)(
+        (adapters.createOutputChannel ?? this.api.window.createOutputChannel)(
           "Saltbox Lint",
         ),
       );
       this.roots = own(
-        new MarkedRoots((error) => this.error(error, false), adapters.roots),
+        new MarkedRoots((error) => this.error(error, false), {
+          ...adapters.roots,
+          vscode: this.api,
+        }),
       );
-      this.help = own(new RuleHelp(executable, adapters.runProcess));
+      this.help = own(
+        new RuleHelp(executable, adapters.runProcess, { vscode: this.api }),
+      );
       this.statusBar.command = "saltboxLint.showStatus";
       this.rootListener = own(
         this.roots.onDidChange((folder) => {
@@ -285,14 +256,15 @@ export class EditorIntegration implements vscode.Disposable {
       this.fileListener = own(
         this.roots.onDidChangeFile((uri) => this.contextEvent(uri)),
       );
+      const api = this.api;
       this.externalRefresh = own(
         new ExternalRootRefresh<string>(
           adapters.windowFocus ?? {
             get state() {
-              return vscode.window.state;
+              return api.window.state;
             },
             onDidChangeWindowState: (listener) =>
-              vscode.window.onDidChangeWindowState(listener),
+              api.window.onDidChangeWindowState(listener),
           },
           (roots, signal) => this.sweepExternalRoots(roots, signal),
           (work) => this.background(work),
@@ -302,7 +274,7 @@ export class EditorIntegration implements vscode.Disposable {
       const displayListeners: vscode.Disposable[] = [];
       displayListeners.push(
         own(
-          vscode.window.onDidChangeActiveTextEditor((editor) => {
+          this.api.window.onDidChangeActiveTextEditor((editor) => {
             this.updateStatus();
             if (editor?.document.uri.scheme !== "file") return;
             this.activeFile = editor.document.uri;
@@ -312,7 +284,7 @@ export class EditorIntegration implements vscode.Disposable {
       );
       displayListeners.push(
         own(
-          vscode.workspace.onDidChangeConfiguration((event) => {
+          this.api.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration("saltboxLint.checkOnType"))
               this.liveChecks?.cancelWhere(
                 (document) => !this.typingEligible(document),
@@ -347,7 +319,7 @@ export class EditorIntegration implements vscode.Disposable {
   }
   private statusRevisionToken(document: vscode.TextDocument): string {
     const folder =
-      vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ?? "";
+      this.api.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ?? "";
     const identity = this.sourceOwners.get(document.uri.toString());
     return `${document.version}:${this.documentRevision(document)}:${this.rootRevision(folder)}:${identity ? this.dependencies.revision(folder, identity.path) : 0}`;
   }
@@ -372,14 +344,14 @@ export class EditorIntegration implements vscode.Disposable {
     )
       return pending;
   }
-  status(document = vscode.window.activeTextEditor?.document): CheckStatus {
+  status(document = this.api.window.activeTextEditor?.document): CheckStatus {
     if (
       !document ||
-      !vscode.workspace.isTrusted ||
+      !this.api.workspace.isTrusted ||
       document.uri.scheme !== "file"
     )
       return computeCheckStatus({
-        trusted: vscode.workspace.isTrusted,
+        trusted: this.api.workspace.isTrusted,
         document: document && {
           scheme: document.uri.scheme,
           path: document.uri.path,
@@ -393,7 +365,7 @@ export class EditorIntegration implements vscode.Disposable {
         hasResult: false,
         resultCurrent: false,
       });
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)
       ?.uri.toString();
     const hasMarkedRoot = Boolean(folder && this.roots.get(folder));
@@ -416,7 +388,7 @@ export class EditorIntegration implements vscode.Disposable {
         ? this.results.document(key)
         : undefined;
     return computeCheckStatus({
-      trusted: vscode.workspace.isTrusted,
+      trusted: this.api.workspace.isTrusted,
       document: {
         scheme: document.uri.scheme,
         path: document.uri.path,
@@ -433,7 +405,7 @@ export class EditorIntegration implements vscode.Disposable {
     });
   }
   private updateStatus(): void {
-    const document = vscode.window.activeTextEditor?.document;
+    const document = this.api.window.activeTextEditor?.document;
     if (
       !document ||
       document.uri.scheme !== "file" ||
@@ -449,9 +421,9 @@ export class EditorIntegration implements vscode.Disposable {
   }
   async showStatus(): Promise<CheckStatus> {
     await this.ready();
-    const document = vscode.window.activeTextEditor?.document;
+    const document = this.api.window.activeTextEditor?.document;
     const folder =
-      document && vscode.workspace.getWorkspaceFolder(document.uri);
+      document && this.api.workspace.getWorkspaceFolder(document.uri);
     if (folder) await this.roots.refresh(folder.uri.toString());
     await this.ready();
     const status = this.status(document);
@@ -471,7 +443,7 @@ export class EditorIntegration implements vscode.Disposable {
     }
   }
   private displayActiveProjectOnly(): boolean {
-    return vscode.workspace
+    return this.api.workspace
       .getConfiguration("saltboxLint")
       .get<boolean>("activeProjectOnly", true);
   }
@@ -479,12 +451,12 @@ export class EditorIntegration implements vscode.Disposable {
     this.updateStatus();
     const uris = this.results.uris();
     this.collection.forEach((uri) => uris.add(uri.toString()));
-    for (const uri of uris) this.publish(vscode.Uri.parse(uri));
+    for (const uri of uris) this.publish(this.api.Uri.parse(uri));
   }
   private eligible(document: vscode.TextDocument): boolean {
     if (
       this.disposed ||
-      !vscode.workspace.isTrusted ||
+      !this.api.workspace.isTrusted ||
       document.isClosed ||
       this.closedTabs.has(document.uri.toString())
     )
@@ -495,7 +467,7 @@ export class EditorIntegration implements vscode.Disposable {
       closedTab: false,
       hasMarkedRoot: Boolean(
         this.roots.get(
-          vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ??
+          this.api.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ??
             "",
         ),
       ),
@@ -539,7 +511,7 @@ export class EditorIntegration implements vscode.Disposable {
     await this.roots.ready();
   }
   providerDocuments(): vscode.TextDocument[] {
-    return vscode.workspace.textDocuments.filter(
+    return this.api.workspace.textDocuments.filter(
       (document) =>
         this.eligible(document) &&
         this.sourceOwners.has(document.uri.toString()),
@@ -559,7 +531,7 @@ export class EditorIntegration implements vscode.Disposable {
   ): void {
     if (identity.physical)
       (this.physicalSources ??= new WeakSet()).add(document);
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)!
       .uri.toString();
     const pending = this.pendingCheck(document, folder);
@@ -583,7 +555,7 @@ export class EditorIntegration implements vscode.Disposable {
     });
     this.roots.watchSource(document.uri, identity);
     this.eligibilityChanged.fire();
-    const canonical = vscode.Uri.file(identity.filename);
+    const canonical = this.api.Uri.file(identity.filename);
     if (canonical.toString() !== document.uri.toString())
       this.publish(canonical);
   }
@@ -600,7 +572,7 @@ export class EditorIntegration implements vscode.Disposable {
     this.formatting.cancel(key);
     this.roots.forgetSource(key);
     this.failures.delete(key);
-    this.results.close(key, vscode.Uri.file(owner.filename).toString());
+    this.results.close(key, this.api.Uri.file(owner.filename).toString());
     this.collection.delete(document.uri);
     this.sourceOwners.delete(key);
     this.documentFolders.delete(key);
@@ -615,8 +587,8 @@ export class EditorIntegration implements vscode.Disposable {
     )
       this.dependencies.remove(folder, owner.path);
     for (const uri of this.results.invalidateRelated())
-      this.publish(vscode.Uri.parse(uri));
-    this.publish(vscode.Uri.file(owner.filename));
+      this.publish(this.api.Uri.parse(uri));
+    this.publish(this.api.Uri.file(owner.filename));
     this.eligibilityChanged.fire();
     this.updateStatus();
   }
@@ -629,13 +601,13 @@ export class EditorIntegration implements vscode.Disposable {
   ): Promise<boolean> {
     if (
       this.disposed ||
-      !vscode.workspace.isTrusted ||
+      !this.api.workspace.isTrusted ||
       document.isClosed ||
       this.closedTabs.has(document.uri.toString()) ||
       document.uri.scheme !== "file"
     )
       return false;
-    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    const folder = this.api.workspace.getWorkspaceFolder(document.uri);
     if (!folder) return false;
     const key = folder.uri.toString();
     const rootRevision = this.rootRevision(key);
@@ -644,7 +616,7 @@ export class EditorIntegration implements vscode.Disposable {
     if (!root) return false;
     const current = () =>
       !this.disposed &&
-      vscode.workspace.isTrusted &&
+      this.api.workspace.isTrusted &&
       !document.isClosed &&
       !this.closedTabs.has(document.uri.toString()) &&
       document.version === expectedVersion &&
@@ -653,12 +625,24 @@ export class EditorIntegration implements vscode.Disposable {
       this.roots.get(key) === root;
     let identity: SourceOwner;
     try {
-      identity = await identify(root, document.uri.fsPath);
+      identity = await identify(
+        root,
+        document.uri.fsPath,
+        this.adapters?.files,
+      );
       // An ordinary new YAML leaf may have a logical identity before it is
       // saved. Previously owned sources and all templates need a live file.
       try {
         if (
-          !(await (this.adapters?.stat ?? stat)(document.uri.fsPath)).isFile()
+          !(
+            await (
+              this.adapters?.stat ??
+              (this.adapters?.files?.stat
+                ? (filename: string) =>
+                    this.adapters!.files!.stat!(filename, { bigint: true })
+                : stat)
+            )(document.uri.fsPath)
+          ).isFile()
         )
           throw new SourceIdentityError("Source is not a regular file");
         identity.physical = true;
@@ -680,8 +664,15 @@ export class EditorIntegration implements vscode.Disposable {
         ) {
           const logical =
             previous?.logical ??
-            (await observeLogicalSource(identity, document.uri.fsPath));
-          if (!logical || !(await logicalSourceCurrent(logical)))
+            (await observeLogicalSource(
+              identity,
+              document.uri.fsPath,
+              this.adapters?.files,
+            ));
+          if (
+            !logical ||
+            !(await logicalSourceCurrent(logical, this.adapters?.files))
+          )
             throw new SourceIdentityError("Logical source identity changed");
           identity.physical = false;
           identity.logical = logical;
@@ -731,11 +722,11 @@ export class EditorIntegration implements vscode.Disposable {
   }
   private async synchronizeSources(): Promise<void> {
     const live = new Set(
-      vscode.workspace.textDocuments
+      this.api.workspace.textDocuments
         .filter(
           (document) =>
             !document.isClosed &&
-            !!vscode.workspace.getWorkspaceFolder(document.uri),
+            !!this.api.workspace.getWorkspaceFolder(document.uri),
         )
         .map((document) => document.uri.toString()),
     );
@@ -744,8 +735,8 @@ export class EditorIntegration implements vscode.Disposable {
         this.sourceOwners.delete(uri);
         this.roots.forgetSource(uri);
       }
-    for (const document of vscode.workspace.textDocuments) {
-      const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    for (const document of this.api.workspace.textDocuments) {
+      const folder = this.api.workspace.getWorkspaceFolder(document.uri);
       if (!folder) continue;
       const key = folder.uri.toString();
       const revision = this.rootRevision(key);
@@ -773,7 +764,7 @@ export class EditorIntegration implements vscode.Disposable {
       return;
     if (!(await this.admit(document, expectedVersion))) return;
     if (!this.eligible(document)) return;
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)!
       .uri.toString();
     const rootRevision = this.rootRevision(folder);
@@ -782,12 +773,16 @@ export class EditorIntegration implements vscode.Disposable {
     const version = document.version;
     const text = document.getText();
     const root = await this.root(
-      vscode.workspace.getWorkspaceFolder(document.uri)!,
+      this.api.workspace.getWorkspaceFolder(document.uri)!,
     );
     if (!root) return;
     let identity: Identity;
     try {
-      identity = await identify(root, document.uri.fsPath);
+      identity = await identify(
+        root,
+        document.uri.fsPath,
+        this.adapters?.files,
+      );
     } catch (error) {
       if (!unavailableSource(error)) throw error;
       if (
@@ -801,10 +796,14 @@ export class EditorIntegration implements vscode.Disposable {
     }
     const owner = this.sourceOwners.get(document.uri.toString());
     const logical = owner?.logical;
-    if (logical && !(await logicalSourceCurrent(logical))) return;
+    if (logical && !(await logicalSourceCurrent(logical, this.adapters?.files)))
+      return;
     // Watcher delivery and root timestamps cannot prove that the marker
     // admitted above still exists when a result returns. Pin it here.
-    const markerFingerprint = await observeRootMarker(identity.root);
+    const markerFingerprint = await observeRootMarker(
+      identity.root,
+      this.adapters?.files,
+    );
     if (!markerFingerprint) return;
     const snapshot = {
       ...identity,
@@ -829,68 +828,38 @@ export class EditorIntegration implements vscode.Disposable {
     });
     return snapshot;
   }
+  private snapshotAuthority(): SnapshotAuthorityState {
+    return {
+      eligible: (doc) => this.eligible(doc),
+      writable: (doc) => this.writable(doc),
+      rootFor: (folder) => this.roots.get(folder),
+      refreshRoot: (folder) => this.roots.refresh(folder),
+      rootRevision: (folder) => this.rootRevision(folder),
+      documentRevision: (doc) => this.documentRevision(doc),
+      dependencyRevision: (folder, sourcePath) =>
+        this.dependencies.revision(folder, sourcePath),
+      statFile: this.adapters?.stat,
+      files: this.adapters?.files,
+    };
+  }
   private current(document: vscode.TextDocument, snapshot: Snapshot): boolean {
-    return (
-      this.eligible(document) &&
-      this.roots.get(snapshot.folder) === snapshot.root &&
-      snapshot.rootRevision === this.rootRevision(snapshot.folder) &&
-      snapshot.documentRevision === this.documentRevision(document) &&
-      snapshot.dependencyRevision ===
-        this.dependencies.revision(snapshot.folder, snapshot.path) &&
-      document.version === snapshot.version &&
-      hash(document.getText()) === snapshot.hash
-    );
+    return isSnapshotCurrent(this.snapshotAuthority(), document, snapshot);
   }
   private async writableSnapshot(
     document: vscode.TextDocument,
     snapshot: Snapshot,
   ): Promise<boolean> {
-    if (!this.current(document, snapshot) || !this.writable(document))
-      return false;
-    await this.roots.refresh(snapshot.folder);
-    try {
-      // Filesystem notifications may still be queued. Resolve the original
-      // spelling again rather than granting writes from its remembered owner.
-      const source = snapshot.logical
-        ? undefined
-        : await (this.adapters?.stat ?? stat)(snapshot.sourceFilename);
-      const identity = await identify(snapshot.root, snapshot.sourceFilename);
-      return (
-        (snapshot.logical
-          ? await logicalSourceCurrent(snapshot.logical)
-          : source!.isFile()) &&
-        this.current(document, snapshot) &&
-        this.roots.get(snapshot.folder) === snapshot.root &&
-        identity.filename === snapshot.filename &&
-        identity.path === snapshot.path &&
-        !templatePath(identity.filename) &&
-        !templatePath(identity.path) &&
-        this.writableSnapshotNow(document, snapshot)
-      );
-    } catch {
-      // A missing, escaping or inaccessible source cannot authorize an edit.
-      return false;
-    }
+    return verifyWritableSnapshot(this.snapshotAuthority(), document, snapshot);
   }
   private writableSnapshotNow(
     document: vscode.TextDocument,
     snapshot: Snapshot,
   ): boolean {
-    try {
-      // Awaited observations do not grant writes. Check the original URI and
-      // physical presence again at the return or application boundary.
-      return (
-        this.current(document, snapshot) &&
-        this.writable(document) &&
-        !templatePath(snapshot.filename) &&
-        !templatePath(snapshot.path) &&
-        sourceOriginCurrentNow(snapshot) &&
-        realpathSync.native(snapshot.root) === snapshot.root &&
-        (!!snapshot.logical || statSync(snapshot.sourceFilename).isFile())
-      );
-    } catch {
-      return false;
-    }
+    return verifyWritableSnapshotNow(
+      this.snapshotAuthority(),
+      document,
+      snapshot,
+    );
   }
   /**
    * `edited` publication follows a buffer change. VS Code already holds an
@@ -911,7 +880,7 @@ export class EditorIntegration implements vscode.Disposable {
       this.collection.delete(uri);
       return;
     }
-    const document = vscode.workspace.textDocuments.find(
+    const document = this.api.workspace.textDocuments.find(
       (doc) => doc.uri.toString() === key,
     );
     const own = this.results.document(key);
@@ -922,7 +891,7 @@ export class EditorIntegration implements vscode.Disposable {
     if (
       document ||
       [...this.sourceOwners.values()].some(
-        (owner) => vscode.Uri.file(owner.filename).toString() === key,
+        (owner) => this.api.Uri.file(owner.filename).toString() === key,
       )
     ) {
       this.collection.delete(uri);
@@ -943,7 +912,7 @@ export class EditorIntegration implements vscode.Disposable {
       this.background(
         (
           this.adapters?.showErrorMessage ??
-          ((notice: string) => vscode.window.showErrorMessage(notice))
+          ((notice: string) => this.api.window.showErrorMessage(notice))
         )(`Saltbox Lint: ${message}`),
         false,
       );
@@ -1000,7 +969,7 @@ export class EditorIntegration implements vscode.Disposable {
     const version = expectedVersion ?? document.version;
     const revision = this.documentRevision(document);
     if (manual) {
-      const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+      const folder = this.api.workspace.getWorkspaceFolder(document.uri);
       if (folder) await this.roots.refresh(folder.uri.toString());
     }
     await this.ready();
@@ -1010,7 +979,7 @@ export class EditorIntegration implements vscode.Disposable {
       this.documentRevision(document) !== revision
     )
       return;
-    const sourceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+    const sourceFolder = this.api.workspace.getWorkspaceFolder(document.uri);
     const sourceRootRevision = sourceFolder
       ? this.rootRevision(sourceFolder.uri.toString())
       : undefined;
@@ -1041,7 +1010,7 @@ export class EditorIntegration implements vscode.Disposable {
       (typing && !this.typingEligible(document))
     )
       return;
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)!
       .uri.toString();
     const key = this.checkKey(document, folder);
@@ -1093,7 +1062,7 @@ export class EditorIntegration implements vscode.Disposable {
   ): Promise<(() => void) | undefined> {
     const key = document.uri.toString();
     const revision = this.documentRevision(document);
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)!
       .uri.toString();
     const rootRevision = this.rootRevision(folder);
@@ -1157,41 +1126,12 @@ export class EditorIntegration implements vscode.Disposable {
           // template keeps its admitted spelling and exact raw bytes together.
           const savedYaml = unsupported && !this.isTemplate(document);
           const wire = await (this.adapters?.runProcess ?? runProcess)(
-            {
-              executable: this.executable,
-              cwd: snapshot.root,
-              args: savedYaml
-                ? [
-                    "check",
-                    "--root",
-                    snapshot.root,
-                    "--format",
-                    "json",
-                    "--include-analysis",
-                    "--",
-                    snapshot.path,
-                  ]
-                : [
-                    "check",
-                    "--root",
-                    snapshot.root,
-                    "--stdin-filename",
-                    snapshot.filename,
-                    ...(templatePath(snapshot.sourceFilename)
-                      ? ["--stdin-source-filename", snapshot.sourceFilename]
-                      : []),
-                    "--format",
-                    "json",
-                    "--include-analysis",
-                    "-",
-                  ],
-              input: savedYaml
-                ? undefined
-                : unsupported || savedBOM
-                  ? bytes
-                  : snapshot.text,
-              successCodes: [0, 1],
-            },
+            checkSnapshotRequest(
+              this.executable,
+              snapshot,
+              savedYaml,
+              unsupported || savedBOM ? bytes : undefined,
+            ),
             signal,
           );
           return {
@@ -1222,7 +1162,11 @@ export class EditorIntegration implements vscode.Disposable {
       const { wire, snapshot, sourceHash, unsupported } = result;
       if (!current() || !this.current(document, snapshot)) return retry();
       if (unsupported && document.isDirty) return;
-      const identity = await identify(snapshot.root, snapshot.sourceFilename);
+      const identity = await identify(
+        snapshot.root,
+        snapshot.sourceFilename,
+        this.adapters?.files,
+      );
       if (
         !current() ||
         !this.current(document, snapshot) ||
@@ -1255,12 +1199,15 @@ export class EditorIntegration implements vscode.Disposable {
       const relatedRevision = this.relatedRevision;
       const diagnostics = unsupported
         ? []
-        : await renderDiagnostics(
+        : await (this.adapters?.renderDiagnostics ?? renderDiagnostics)(
             report.diagnostics,
             snapshot.index,
             snapshot.root,
             documentedRules,
-            { readFile: this.adapters?.readFile },
+            {
+              readFile: this.adapters?.readFile,
+              vscode: this.api,
+            },
           );
       if (!current() || !this.current(document, snapshot)) return retry();
       if (relatedRevision !== this.relatedRevision)
@@ -1273,11 +1220,13 @@ export class EditorIntegration implements vscode.Disposable {
         this.isTemplate(document)
           ? { ...snapshot, sha256: sourceHash }
           : undefined,
+        false,
+        this.adapters?.files,
       );
       if (!current() || !this.current(document, snapshot)) return retry();
       for (const file of observed.changed)
         this.contextEvent(
-          vscode.Uri.file(path.join(snapshot.root, ...file.split("/"))),
+          this.api.Uri.file(path.join(snapshot.root, ...file.split("/"))),
         );
       // Results wait for admitted fingerprints instead of being accepted, or
       // retried, against a pending fence.
@@ -1301,7 +1250,7 @@ export class EditorIntegration implements vscode.Disposable {
       if (unsupported) {
         // Clean buffers may contain replacement characters for raw disk bytes.
         // Keep the raw dependency record without publishing invented positions.
-        const canonical = vscode.Uri.file(snapshot.filename);
+        const canonical = this.api.Uri.file(snapshot.filename);
         this.results.close(key, canonical.toString());
         this.output.appendLine(
           `Skipped ${snapshot.path}: invalid UTF-8; editor diagnostics require UTF-8. Use the CLI to inspect parse findings.`,
@@ -1334,12 +1283,12 @@ export class EditorIntegration implements vscode.Disposable {
     }
   }
   async checkWorkspace(): Promise<void> {
-    if (!vscode.workspace.isTrusted || this.disposed) return;
+    if (!this.api.workspace.isTrusted || this.disposed) return;
     await this.roots.refresh();
     await this.ready();
-    for (const folder of vscode.workspace.workspaceFolders ?? [])
+    for (const folder of this.api.workspace.workspaceFolders ?? [])
       await this.checkSaved(folder, true);
-    for (const document of vscode.workspace.textDocuments)
+    for (const document of this.api.workspace.textDocuments)
       if (!document.isDirty && this.eligible(document))
         await this.check(document, false, document.version);
   }
@@ -1368,9 +1317,9 @@ export class EditorIntegration implements vscode.Disposable {
       if (selected) {
         for (const { uri } of selected.values()) this.queueFile(uri, true);
       } else if (
-        vscode.workspace.isTrusted &&
+        this.api.workspace.isTrusted &&
         this.roots.get(folderKey) === root &&
-        vscode.workspace.workspaceFolders?.some(
+        this.api.workspace.workspaceFolders?.some(
           (folder) => folder.uri.toString() === folderKey,
         )
       ) {
@@ -1389,21 +1338,11 @@ export class EditorIntegration implements vscode.Disposable {
         async (signal) => {
           if (!current() || !this.roots.get(folderKey)) return;
           return (this.adapters?.runProcess ?? runProcess)(
-            {
-              executable: this.executable,
-              cwd: root,
-              args: [
-                "check",
-                "--root",
-                root,
-                "--format",
-                "json",
-                "--include-analysis",
-                "--",
-                ...(selected ? selected.keys() : ["."]),
-              ],
-              successCodes: [0, 1],
-            },
+            checkSavedRequest(
+              this.executable,
+              root,
+              selected ? selected.keys() : undefined,
+            ),
             signal,
           );
         },
@@ -1442,12 +1381,16 @@ export class EditorIntegration implements vscode.Disposable {
         let filename: string;
         let bytes: Buffer;
         try {
-          filename = await resolveSource(root, relative);
-          bytes = await (this.adapters?.readFile ?? readFile)(filename);
+          filename = await resolveSource(root, relative, this.adapters?.files);
+          bytes = await (
+            this.adapters?.readFile ??
+            this.adapters?.files?.readFile ??
+            readFile
+          )(filename);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             this.confirmMissing(
-              vscode.Uri.file(
+              this.api.Uri.file(
                 selected?.get(relative)?.filename ??
                   path.join(root, ...relative.split("/")),
               ),
@@ -1463,14 +1406,19 @@ export class EditorIntegration implements vscode.Disposable {
             error.message === "Source identity changed" &&
             (templatePath(relative) ||
               templatePath(
-                (await identify(root, path.join(root, ...relative.split("/"))))
-                  .path,
+                (
+                  await identify(
+                    root,
+                    path.join(root, ...relative.split("/")),
+                    this.adapters?.files,
+                  )
+                ).path,
               ))
           )
             continue;
           throw error;
         }
-        const uri = vscode.Uri.file(filename);
+        const uri = this.api.Uri.file(filename);
         const owner = this.roots.folder(uri);
         if (owner && owner.uri.toString() !== folderKey) continue;
         const sourceHash = hash(bytes);
@@ -1501,9 +1449,16 @@ export class EditorIntegration implements vscode.Disposable {
           if (fix.path === relative) index.edits(fix.edits);
         entries.set(
           uri.toString(),
-          await renderDiagnostics(findings, index, root, documentedRules, {
-            readFile: this.adapters?.readFile,
-          }),
+          await (this.adapters?.renderDiagnostics ?? renderDiagnostics)(
+            findings,
+            index,
+            root,
+            documentedRules,
+            {
+              readFile: this.adapters?.readFile,
+              vscode: this.api,
+            },
+          ),
         );
         accepted.add(relative);
       }
@@ -1520,9 +1475,18 @@ export class EditorIntegration implements vscode.Disposable {
           accepted.has(source.path),
         ),
       };
-      const observed = await observeAnalysis(acceptedAnalysis);
+      const observed = await observeAnalysis(
+        acceptedAnalysis,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        this.adapters?.files,
+      );
       for (const file of observed.changed)
-        this.contextEvent(vscode.Uri.file(path.join(root, ...file.split("/"))));
+        this.contextEvent(
+          this.api.Uri.file(path.join(root, ...file.split("/"))),
+        );
       // Results wait for admitted fingerprints instead of being accepted, or
       // retried, against a pending fence.
       if (this.contextQueue) await this.contextQueue;
@@ -1570,7 +1534,7 @@ export class EditorIntegration implements vscode.Disposable {
           `Skipped ${relative}: invalid UTF-8; editor diagnostics require UTF-8. Use the CLI to inspect parse findings.`,
         );
       for (const uri of this.results.storeScan(folderKey, entries, !!selected))
-        this.publish(vscode.Uri.parse(uri));
+        this.publish(this.api.Uri.parse(uri));
       return accepted;
     } catch (error) {
       if (current()) this.error(error, manual);
@@ -1582,70 +1546,13 @@ export class EditorIntegration implements vscode.Disposable {
   ): vscode.CodeAction[] {
     const result = this.results.document(document.uri.toString());
     if (!result || !this.current(document, result.snapshot)) return [];
-    const actions: vscode.CodeAction[] = [];
-    const explained = new Set<string>();
-    for (const diagnostic of result.diagnostics) {
-      if (!diagnostic.range.intersection(requested)) continue;
-      const id =
-        typeof diagnostic.code === "object"
-          ? diagnostic.code.value
-          : diagnostic.code;
-      // Documentation links are assigned only for registry-backed rules.
-      if (
-        typeof diagnostic.code !== "object" ||
-        typeof id !== "string" ||
-        explained.has(id)
-      )
-        continue;
-      explained.add(id);
-      const help = new vscode.CodeAction(
-        `Saltbox Lint: Explain ${id}`,
-        vscode.CodeActionKind.QuickFix,
-      );
-      help.diagnostics = [diagnostic];
-      help.command = {
-        command: "saltboxLint.explainRule",
-        title: help.title,
-        arguments: [id],
-      };
-      actions.push(help);
-    }
-    if (!this.writable(document)) return actions;
-    const seen = new Set<string>();
-    result.report.diagnostics.forEach((finding, index) => {
-      if (
-        !finding.fix_id ||
-        seen.has(finding.fix_id) ||
-        !result.diagnostics[index].range.intersection(requested)
-      )
-        return;
-      seen.add(finding.fix_id);
-      const fix = result.report.fixes.get(finding.fix_id)!;
-      const action = new vscode.CodeAction(
-        `Saltbox Lint: ${fix.message} (this file)`,
-        vscode.CodeActionKind.QuickFix,
-      );
-      action.diagnostics = result.report.diagnostics.flatMap((other, i) =>
-        other.fix_id === fix.id ? [result.diagnostics[i]] : [],
-      );
-      action.command = {
-        command: "saltboxLint.applySharedFix",
-        title: action.title,
-        arguments: [document.uri, result.snapshot.hash, fix.id, result.id],
-      };
-      actions.push(action);
-    });
-    const all = new vscode.CodeAction(
-      "Saltbox Lint: Fix All in Document",
-      vscode.CodeActionKind.SourceFixAll.append("saltboxLint"),
+    return buildCodeActions(
+      document,
+      requested,
+      result,
+      this.writable(document),
+      this.api,
     );
-    all.command = {
-      command: "saltboxLint.fixAll",
-      title: all.title,
-      arguments: [document.uri],
-    };
-    actions.push(all);
-    return actions;
   }
   async applyShared(
     uri: vscode.Uri,
@@ -1653,9 +1560,9 @@ export class EditorIntegration implements vscode.Disposable {
     id: string,
     reportId: string,
   ): Promise<void> {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    const folder = this.api.workspace.getWorkspaceFolder(uri);
     if (folder) await this.roots.refresh(folder.uri.toString());
-    const document = vscode.workspace.textDocuments.find(
+    const document = this.api.workspace.textDocuments.find(
       (doc) => doc.uri.toString() === uri.toString(),
     );
     const result = this.results.document(uri.toString());
@@ -1670,14 +1577,14 @@ export class EditorIntegration implements vscode.Disposable {
       return;
     const fix: SharedFix | undefined = result.report.fixes.get(id);
     if (!fix || fix.path !== result.snapshot.path) return;
-    const edit = new vscode.WorkspaceEdit();
-    edit.set(uri, textEdits(result.snapshot.index.edits(fix.edits)));
+    const edit = new this.api.WorkspaceEdit();
+    edit.set(uri, textEdits(result.snapshot.index.edits(fix.edits), this.api));
     if (
       !(await this.writableSnapshot(document, result.snapshot)) ||
       !this.writableSnapshotNow(document, result.snapshot)
     )
       return;
-    await vscode.workspace.applyEdit(edit);
+    await this.api.workspace.applyEdit(edit);
   }
   private async query(
     document: vscode.TextDocument,
@@ -1702,7 +1609,7 @@ export class EditorIntegration implements vscode.Disposable {
     try {
       await this.ready();
       if (manual) {
-        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+        const folder = this.api.workspace.getWorkspaceFolder(document.uri);
         if (folder) await this.roots.refresh(folder.uri.toString());
       }
       // Marker refresh can revoke or restore request ownership. Capture its
@@ -1716,7 +1623,11 @@ export class EditorIntegration implements vscode.Disposable {
         !document.isDirty &&
         !isUtf8(
           await (this.adapters?.readFile ?? readFile)(
-            await resolveSource(snapshot.root, snapshot.path),
+            await resolveSource(
+              snapshot.root,
+              snapshot.path,
+              this.adapters?.files,
+            ),
           ),
         )
       )
@@ -1724,36 +1635,18 @@ export class EditorIntegration implements vscode.Disposable {
       if (!current()) return;
       const offset = snapshot.index.byteOffset(position);
       querySubmitted = true;
-      const wire = await this.queryLanes.get(operation)!.submit(
-        document.uri.toString(),
-        1,
-        (signal) =>
-          (this.adapters?.runProcess ?? runProcess)(
-            {
-              executable: this.executable,
-              cwd: snapshot.root,
-              args: [
-                "query",
-                "--root",
-                snapshot.root,
-                "--stdin-filename",
-                snapshot.filename,
-                ...(templatePath(snapshot.sourceFilename)
-                  ? ["--stdin-source-filename", snapshot.sourceFilename]
-                  : []),
-                "--operation",
-                operation,
-                "--offset",
-                String(offset),
-                "-",
-              ],
-              input: snapshot.text,
-              maxBytes: 16 * 1024 * 1024,
-            },
-            signal,
-          ),
-        abort.signal,
-      );
+      const wire = await this.queryLanes
+        .get(operation)!
+        .submit(
+          document.uri.toString(),
+          1,
+          (signal) =>
+            (this.adapters?.runProcess ?? runProcess)(
+              queryRequest(this.executable, snapshot, operation, offset),
+              signal,
+            ),
+          abort.signal,
+        );
       if (wire === undefined || !current()) return;
       const report = parseQuery(
         wire,
@@ -1766,12 +1659,16 @@ export class EditorIntegration implements vscode.Disposable {
       const dependencies = new Set(
         report.dependencies.sources[0].files.map((file) => file.path),
       );
-      for (const buffer of vscode.workspace.textDocuments) {
+      for (const buffer of this.api.workspace.textDocuments) {
         if (buffer.isClosed || !buffer.isDirty || buffer.uri.scheme !== "file")
           continue;
         let identity: Identity;
         try {
-          identity = await identify(snapshot.root, buffer.uri.fsPath);
+          identity = await identify(
+            snapshot.root,
+            buffer.uri.fsPath,
+            this.adapters?.files,
+          );
         } catch {
           continue;
         }
@@ -1790,9 +1687,12 @@ export class EditorIntegration implements vscode.Disposable {
           ? { ...snapshot, sha256: snapshot.hash }
           : undefined,
         true,
+        this.adapters?.files,
       );
       if (!current() || observed.changed.size) return;
-      const answer = await validateNavigation(
+      const answer = await (
+        this.adapters?.validateNavigation ?? validateNavigation
+      )(
         report,
         snapshot.text,
         snapshot.index,
@@ -1815,19 +1715,31 @@ export class EditorIntegration implements vscode.Disposable {
               ]
             : []),
         ]),
-        this.adapters?.navigation,
+        {
+          files: this.adapters?.files,
+          ...this.adapters?.navigation,
+          vscode: this.api,
+        },
       );
       if (!answer || !current()) return;
-      if (!(await sourceOriginCurrent(snapshot)) || !current()) return;
+      if (
+        !(await sourceOriginCurrent(snapshot, this.adapters?.files)) ||
+        !current()
+      )
+        return;
       // Events which arrived before a previously unknown query dependency was
       // loaded still prevent late acceptance. Do not overwrite lint ownership.
       // Keep the original URI's owner in the final cohort even when that
       // spelling is absent from the report's dependencies and targets.
       if (
         !(await answer.targetsCurrent()) ||
-        (snapshot.logical && !(await logicalSourceCurrent(snapshot.logical))) ||
+        (snapshot.logical &&
+          !(await logicalSourceCurrent(
+            snapshot.logical,
+            this.adapters?.files,
+          ))) ||
         !answer.targetsCurrentNow() ||
-        !sourceOriginCurrentNow(snapshot) ||
+        !sourceOriginCurrentNow(snapshot, this.adapters?.files) ||
         !current() ||
         this.dependencies.begin() !== dependencyToken
       )
@@ -1936,21 +1848,7 @@ export class EditorIntegration implements vscode.Disposable {
         mode === "canonical" ? 2 : 1,
         (signal) =>
           (this.adapters?.runProcess ?? runProcess)(
-            {
-              executable: this.executable,
-              cwd: snapshot.root,
-              args: [
-                "format",
-                "--root",
-                snapshot.root,
-                "--stdin-filename",
-                snapshot.filename,
-                "--mode",
-                mode,
-                "-",
-              ],
-              input: snapshot.text,
-            },
+            formatRequest(this.executable, snapshot, mode),
             signal,
             observeFailure,
           ),
@@ -1986,7 +1884,7 @@ export class EditorIntegration implements vscode.Disposable {
         return;
       }
       writableStage(collect, "final-authority-accepted");
-      return { snapshot, edits: textEdits(plan.edits) };
+      return { snapshot, edits: textEdits(plan.edits, this.api) };
     } catch (error) {
       if (stage === "operation")
         writableStage(
@@ -2007,17 +1905,17 @@ export class EditorIntegration implements vscode.Disposable {
   ): Promise<void> {
     if (this.disposed) return;
     const document = uri
-      ? vscode.workspace.textDocuments.find(
+      ? this.api.workspace.textDocuments.find(
           (doc) => doc.uri.toString() === uri.toString(),
         )
-      : vscode.window.activeTextEditor?.document;
+      : this.api.window.activeTextEditor?.document;
     if (!document) {
       writableStage(collect, "snapshot-declined", "fixall-document");
       return;
     }
     const version = document.version;
     const sourceHash = hash(document.getText());
-    const folder = vscode.workspace
+    const folder = this.api.workspace
       .getWorkspaceFolder(document.uri)
       ?.uri.toString();
     if (!folder) {
@@ -2043,7 +1941,7 @@ export class EditorIntegration implements vscode.Disposable {
       writableStage(collect, "final-authority-declined", "fixall-result");
       return;
     }
-    const edit = new vscode.WorkspaceEdit();
+    const edit = new this.api.WorkspaceEdit();
     edit.set(document.uri, result.edits);
     if (
       !(await this.writableSnapshot(document, result.snapshot)) ||
@@ -2057,7 +1955,7 @@ export class EditorIntegration implements vscode.Disposable {
       return;
     }
     writableStage(collect, "final-authority-accepted");
-    await vscode.workspace.applyEdit(edit);
+    await this.api.workspace.applyEdit(edit);
   }
   change(document: vscode.TextDocument): void {
     if (this.disposed) return;
@@ -2066,7 +1964,7 @@ export class EditorIntegration implements vscode.Disposable {
       !this.documentFolders.has(key) &&
       (document.uri.scheme !== "file" ||
         !(/\.ya?ml$/i.test(document.uri.path) || this.isTemplate(document)) ||
-        !vscode.workspace.getWorkspaceFolder(document.uri))
+        !this.api.workspace.getWorkspaceFolder(document.uri))
     )
       return;
     if (this.pendingDiskReload.delete(key) && !document.isDirty)
@@ -2078,17 +1976,17 @@ export class EditorIntegration implements vscode.Disposable {
     this.formatting.cancel(key);
     this.publish(document.uri, true);
     const identity = this.sourceOwners.get(key);
-    if (identity) this.publish(vscode.Uri.file(identity.filename), true);
+    if (identity) this.publish(this.api.Uri.file(identity.filename), true);
     // Saved related coordinates may now point into a dirty buffer. Primary
     // snapshots and proposals in other documents remain valid.
     for (const uri of this.results.invalidateRelated())
-      this.publish(vscode.Uri.parse(uri));
+      this.publish(this.api.Uri.parse(uri));
     this.scheduleTyping(document);
   }
   private typingEligible(document: vscode.TextDocument): boolean {
     return (
       this.writable(document) &&
-      vscode.workspace
+      this.api.workspace
         .getConfiguration("saltboxLint", document.uri)
         .get<boolean>("checkOnType", false)
     );
@@ -2102,6 +2000,7 @@ export class EditorIntegration implements vscode.Disposable {
       (document, signal) =>
         this.check(document, false, document.version, true, signal),
       (error) => this.error(error, false),
+      this.adapters?.liveTimers,
     );
     this.liveChecks.schedule(document);
   }
@@ -2114,9 +2013,9 @@ export class EditorIntegration implements vscode.Disposable {
   close(document: vscode.TextDocument): void {
     if (this.disposed) return;
     const key = document.uri.toString();
-    const stillOwned = vscode.window.tabGroups.all.some((group) =>
+    const stillOwned = this.api.window.tabGroups.all.some((group) =>
       group.tabs.some((tab) =>
-        tabDocumentUris(tab).some((uri) => uri.toString() === key),
+        tabDocumentUris(tab, this.api).some((uri) => uri.toString() === key),
       ),
     );
     if (!document.isClosed && stillOwned) return;
@@ -2129,7 +2028,7 @@ export class EditorIntegration implements vscode.Disposable {
     const canonical = this.sourceOwners.get(key)?.filename;
     this.results.close(
       key,
-      canonical ? vscode.Uri.file(canonical).toString() : undefined,
+      canonical ? this.api.Uri.file(canonical).toString() : undefined,
     );
     this.collection.delete(document.uri);
     if (document.isClosed) {
@@ -2217,9 +2116,9 @@ export class EditorIntegration implements vscode.Disposable {
     requested: ReadonlySet<string> | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    const files = { ...contextFiles, ...this.adapters?.contextFiles };
+    const files = { ...defaultContextFiles, ...this.adapters?.contextFiles };
     const live = () => !this.disposed && !signal.aborted;
-    const workspaceFolders = (vscode.workspace.workspaceFolders ?? []).filter(
+    const workspaceFolders = (this.api.workspace.workspaceFolders ?? []).filter(
       (folder) => folder.uri.scheme === "file",
     );
     const folders = workspaceFolders.filter(
@@ -2243,7 +2142,7 @@ export class EditorIntegration implements vscode.Disposable {
     }
     // Open buffers own their files' results, including through an alias.
     const open = new Set<string>();
-    for (const document of vscode.workspace.textDocuments) {
+    for (const document of this.api.workspace.textDocuments) {
       if (document.isClosed || document.uri.scheme !== "file") continue;
       open.add(document.uri.fsPath);
       const owner = this.sourceOwners.get(document.uri.toString());
@@ -2264,7 +2163,7 @@ export class EditorIntegration implements vscode.Disposable {
         if (!live() || this.roots.get(key) !== root) break;
         const filename = path.join(root, ...relative.split("/"));
         if (inside(filename) || open.has(filename)) continue;
-        const uri = vscode.Uri.file(filename);
+        const uri = this.api.Uri.file(filename);
         if (this.roots.folder(uri)?.uri.toString() !== key) continue;
         const target = this.contextTarget(folder, uri);
         if (!target) continue;
@@ -2286,139 +2185,38 @@ export class EditorIntegration implements vscode.Disposable {
   settleContext(): Promise<void> {
     return this.contextQueue ?? Promise.resolve();
   }
-  // The most specific active root that contains a file owns its event, even
-  // when the innermost workspace folder is unmarked. Other active roots are
-  // notified only when their recorded analysis observes the path, and only
-  // for the sources they own; the owner's own requests are left in place.
   private contextTargets(uri: vscode.Uri): ContextTarget[] {
-    const owner = this.roots.folder(uri);
-    if (!owner) return [];
-    const ownerKey = owner.uri.toString();
-    // An unmarked folder's own addition or removal is a root refresh, not a
-    // file event for an enclosing root.
-    if (!this.roots.get(ownerKey) && uri.toString() === ownerKey) return [];
-    const candidates: ContextTarget[] = [];
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-      const target = this.contextTarget(folder, uri);
-      if (target) candidates.push(target);
-    }
-    const primary = this.roots.get(ownerKey)
-      ? (candidates.find((target) => target.key === ownerKey) ??
-        this.contextTarget(owner, uri))
-      : candidates.sort((a, b) => b.root.length - a.root.length)[0];
-    if (!primary) return [];
-    return [
-      primary,
-      ...candidates
-        .filter(
-          (target) =>
-            target.key !== primary.key &&
-            this.dependencies.tracks(target.key, target.relative),
-        )
-        .map((target) => ({ ...target, dependent: true })),
-    ];
+    return resolveContextTargets(
+      uri,
+      this.roots,
+      this.sourceOwners,
+      this.dependencies,
+      this.api,
+    );
   }
   private contextTarget(
     folder: vscode.WorkspaceFolder,
     uri: vscode.Uri,
   ): ContextTarget | undefined {
-    const key = folder.uri.toString();
-    const root = this.roots.get(key);
-    if (!root) return;
-    const known = this.sourceOwners.get(uri.toString());
-    let relative =
-      known?.root === root
-        ? known.path
-        : path.relative(root, uri.fsPath).split(path.sep).join("/");
-    if (
-      relative === ".." ||
-      relative.startsWith("../") ||
-      path.isAbsolute(relative)
-    ) {
-      const configured = path.resolve(
-        folder.uri.fsPath,
-        vscode.workspace
-          .getConfiguration("saltboxLint", folder.uri)
-          .get<string>("root", "") || ".",
-      );
-      relative = path
-        .relative(configured, uri.fsPath)
-        .split(path.sep)
-        .join("/");
-    }
-    if (
-      !relative ||
-      relative === ".." ||
-      relative.startsWith("../") ||
-      path.isAbsolute(relative)
-    )
-      return;
-    return {
+    return resolveContextTarget(
       folder,
-      key,
-      root,
-      relative,
-      known: known?.root === root ? known : undefined,
-      kind: this.dependencies.observationKind(key, relative),
-      dependent: false,
-    };
+      uri,
+      this.roots,
+      this.sourceOwners,
+      this.dependencies,
+      this.api,
+    );
   }
   private async contextFingerprint(
     uri: vscode.Uri,
-    { root, relative, known, kind }: ContextTarget,
+    target: ContextTarget,
   ): Promise<string> {
-    const files = { ...contextFiles, ...this.adapters?.contextFiles };
-    try {
-      // Known aliases share the canonical dependency key and its observation.
-      // A retargeted alias must still invalidate the old owner instead of
-      // borrowing an unchanged fingerprint from its previous destination.
-      const filename =
-        known && (await files.realpath(uri.fsPath)) === known.filename
-          ? known.filename
-          : uri.fsPath;
-      const stat = await files.lstat(filename, { bigint: true });
-      const target = stat.isSymbolicLink()
-        ? await files.stat(filename, { bigint: true })
-        : undefined;
-      let fingerprint = observationFingerprint(stat, target);
-      const marker = /^(saltbox|sandbox)\.ya?ml$/.test(relative);
-      if (
-        (target ?? stat).isFile() &&
-        kind !== "metadata" &&
-        (!marker || kind === "read")
-      ) {
-        const actual = path.relative(root, await files.realpath(uri.fsPath));
-        if (
-          actual === ".." ||
-          actual.startsWith(`..${path.sep}`) ||
-          path.isAbsolute(actual)
-        )
-          fingerprint += ":escaped";
-        else
-          fingerprint = contentFingerprint(
-            stat,
-            await files.readFile(filename),
-            target,
-          );
-        const after = await files.lstat(filename, { bigint: true });
-        const afterTarget = after.isSymbolicLink()
-          ? await files.stat(filename, { bigint: true })
-          : undefined;
-        if (
-          observationFingerprint(stat, target) !==
-          observationFingerprint(after, afterTarget)
-        )
-          fingerprint += `:unstable:${++this.nextRevision}`;
-      }
-      if (
-        filename !== uri.fsPath &&
-        (await files.realpath(uri.fsPath)) !== filename
-      )
-        fingerprint += `:unstable:${++this.nextRevision}`;
-      return fingerprint;
-    } catch {
-      return "unavailable";
-    }
+    return observeContextFingerprint(
+      uri,
+      target,
+      { ...defaultContextFiles, ...this.adapters?.contextFiles },
+      () => ++this.nextRevision,
+    );
   }
   private applyContextEvent(
     uri: vscode.Uri,
@@ -2439,13 +2237,13 @@ export class EditorIntegration implements vscode.Disposable {
       const filename = path.join(root, ...source.split("/"));
       const aliases = [...this.sourceOwners]
         .filter(([, owner]) => owner.root === root && owner.path === source)
-        .map(([origin]) => vscode.Uri.parse(origin));
+        .map(([origin]) => this.api.Uri.parse(origin));
       for (const target of aliases.length
         ? aliases
-        : [vscode.Uri.file(filename)]) {
+        : [this.api.Uri.file(filename)]) {
         this.lint.cancel(target.toString());
         this.formatting.cancel(target.toString());
-        const document = vscode.workspace.textDocuments.find(
+        const document = this.api.workspace.textDocuments.find(
           (doc) => doc.uri.toString() === target.toString(),
         );
         if (document?.isDirty) {
@@ -2466,7 +2264,7 @@ export class EditorIntegration implements vscode.Disposable {
       for (const [pendingKey, pending] of this.pendingFiles) {
         if (this.roots.folder(pending.uri)?.uri.toString() !== key) continue;
         if (
-          !vscode.workspace.textDocuments.some(
+          !this.api.workspace.textDocuments.some(
             (doc) => doc.uri.toString() === pendingKey && !doc.isClosed,
           )
         )
@@ -2485,7 +2283,7 @@ export class EditorIntegration implements vscode.Disposable {
       /\.ya?ml$/i.test(uri.path) ||
       templatePath(uri.path) ||
       templatePath(relative) ||
-      vscode.workspace.textDocuments.some(
+      this.api.workspace.textDocuments.some(
         (document) =>
           document.uri.toString() === uri.toString() && this.eligible(document),
       )
@@ -2508,7 +2306,7 @@ export class EditorIntegration implements vscode.Disposable {
         this.refreshTimer = undefined;
         const pending = new Set(this.pendingRefresh);
         this.pendingRefresh.clear();
-        for (const current of vscode.workspace.workspaceFolders ?? [])
+        for (const current of this.api.workspace.workspaceFolders ?? [])
           if (
             pending.has(current.uri.toString()) &&
             this.roots.get(current.uri.toString())
@@ -2523,7 +2321,7 @@ export class EditorIntegration implements vscode.Disposable {
       uri.scheme !== "file" ||
       (!/\.ya?ml$/i.test(uri.path) &&
         !templatePath(uri.path) &&
-        !vscode.workspace.textDocuments.some(
+        !this.api.workspace.textDocuments.some(
           (document) =>
             document.uri.toString() === uri.toString() &&
             this.isTemplate(document) &&
@@ -2537,9 +2335,9 @@ export class EditorIntegration implements vscode.Disposable {
     // Keep canonical root cancellation even when that buffer uses an alias.
     if (!force && !this.sourceOwners.has(uri.toString())) {
       for (const [origin, identity] of this.sourceOwners) {
-        if (vscode.Uri.file(identity.filename).toString() !== uri.toString())
+        if (this.api.Uri.file(identity.filename).toString() !== uri.toString())
           continue;
-        uri = vscode.Uri.parse(origin);
+        uri = this.api.Uri.parse(origin);
         break;
       }
     }
@@ -2602,7 +2400,11 @@ export class EditorIntegration implements vscode.Disposable {
         const key = uri.toString();
         let filename: string | undefined;
         try {
-          const identity = await identify(root, uri.fsPath);
+          const identity = await identify(
+            root,
+            uri.fsPath,
+            this.adapters?.files,
+          );
           // Closed templates are read-only primaries of directory scans. A
           // selected check names them explicitly, which the CLI defines with
           // the same diagnostics as discovery; they are never written.
@@ -2612,7 +2414,7 @@ export class EditorIntegration implements vscode.Disposable {
           );
           const sourceHash = hash(bytes);
           this.missingFiles.delete(key);
-          const document = vscode.workspace.textDocuments.find(
+          const document = this.api.workspace.textDocuments.find(
             (doc) => doc.uri.toString() === key && !doc.isClosed,
           );
           const fingerprint = `${root}:${sourceHash}:${document?.version ?? 0}`;
@@ -2662,7 +2464,7 @@ export class EditorIntegration implements vscode.Disposable {
           affected.get(key) === this.rootRevision(key) &&
           admissions.get(key) === this.dependencies.admissionRevision(key);
         if (!current()) continue;
-        const folder = vscode.workspace.workspaceFolders?.find(
+        const folder = this.api.workspace.workspaceFolders?.find(
           (folder) => folder.uri.toString() === key,
         );
         if (!folder) continue;
@@ -2689,7 +2491,7 @@ export class EditorIntegration implements vscode.Disposable {
       }
       // A selected event can cancel the initial full scan before it publishes.
       // Partial results must not replace that root's outstanding full coverage.
-      for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      for (const folder of this.api.workspace.workspaceFolders ?? []) {
         const key = folder.uri.toString();
         const revision = affected.get(key);
         if (
@@ -2733,7 +2535,7 @@ export class EditorIntegration implements vscode.Disposable {
     const canonical = filename ?? this.sourceOwners.get(key)?.filename;
     const keys = new Set([
       key,
-      ...(canonical ? [vscode.Uri.file(canonical).toString()] : []),
+      ...(canonical ? [this.api.Uri.file(canonical).toString()] : []),
     ]);
     this.results.forget(keys);
     const owner = this.sourceOwners.get(key);
@@ -2742,7 +2544,7 @@ export class EditorIntegration implements vscode.Disposable {
     for (const target of keys) {
       this.lint.cancel(target);
       this.formatting.cancel(target);
-      this.collection.delete(vscode.Uri.parse(target));
+      this.collection.delete(this.api.Uri.parse(target));
     }
     const folder = this.roots.folder(uri);
     if (folder) {
@@ -2775,7 +2577,7 @@ export class EditorIntegration implements vscode.Disposable {
         (uri) =>
           this.rootRevisions.has(uri.toString()) ||
           [...this.canonicalRoots.values()].includes(uri.fsPath) ||
-          vscode.workspace.workspaceFolders?.some(
+          this.api.workspace.workspaceFolders?.some(
             (folder) => folder.uri.toString() === uri.toString(),
           ),
       );
@@ -2783,12 +2585,12 @@ export class EditorIntegration implements vscode.Disposable {
     }
     const affected = new Set<string>();
     if (!uris) {
-      for (const folder of vscode.workspace.workspaceFolders ?? [])
+      for (const folder of this.api.workspace.workspaceFolders ?? [])
         affected.add(folder.uri.toString());
       for (const folder of this.rootRevisions.keys()) affected.add(folder);
     } else {
       for (const uri of uris) {
-        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        const folder = this.api.workspace.getWorkspaceFolder(uri);
         if (folder) affected.add(folder.uri.toString());
         if (this.rootRevisions.has(uri.toString()))
           affected.add(uri.toString());
@@ -2817,7 +2619,7 @@ export class EditorIntegration implements vscode.Disposable {
   private refreshFolders(affected: Set<string>): void {
     this.liveChecks?.cancelWhere((document) =>
       affected.has(
-        vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ??
+        this.api.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ??
           this.documentFolders.get(document.uri.toString()) ??
           "",
       ),
@@ -2833,14 +2635,14 @@ export class EditorIntegration implements vscode.Disposable {
         .filter(([, owner]) => owner === folder)
         .map(([uri]) => uri);
       for (const uri of this.results.refresh(folder, owned))
-        this.publish(vscode.Uri.parse(uri));
+        this.publish(this.api.Uri.parse(uri));
       for (const [uri, ownerFolder] of this.documentFolders) {
         if (ownerFolder !== folder) continue;
         this.lint.cancel(uri);
         this.formatting.cancel(uri);
-        this.collection.delete(vscode.Uri.parse(uri));
+        this.collection.delete(this.api.Uri.parse(uri));
         if (
-          !vscode.workspace.workspaceFolders?.some(
+          !this.api.workspace.workspaceFolders?.some(
             (current) => current.uri.toString() === folder,
           )
         ) {
@@ -2855,11 +2657,11 @@ export class EditorIntegration implements vscode.Disposable {
       this.refreshTimer = undefined;
       const pending = new Set(this.pendingRefresh);
       this.pendingRefresh.clear();
-      for (const folder of vscode.workspace.workspaceFolders ?? [])
+      for (const folder of this.api.workspace.workspaceFolders ?? [])
         if (pending.has(folder.uri.toString()))
           this.background(this.checkSaved(folder, false));
-      for (const document of vscode.workspace.textDocuments) {
-        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+      for (const document of this.api.workspace.textDocuments) {
+        const folder = this.api.workspace.getWorkspaceFolder(document.uri);
         const result = this.results.document(document.uri.toString());
         if (
           folder &&
@@ -2932,9 +2734,12 @@ export class EditorIntegration implements vscode.Disposable {
   }
 }
 
-export function tabDocumentUris(tab: vscode.Tab): readonly vscode.Uri[] {
-  if (tab.input instanceof vscode.TabInputText) return [tab.input.uri];
-  if (tab.input instanceof vscode.TabInputTextDiff)
+export function tabDocumentUris(
+  tab: vscode.Tab,
+  api: VscodeApi = runtimeVscode(),
+): readonly vscode.Uri[] {
+  if (tab.input instanceof api.TabInputText) return [tab.input.uri];
+  if (tab.input instanceof api.TabInputTextDiff)
     return [tab.input.original, tab.input.modified];
   return [];
 }

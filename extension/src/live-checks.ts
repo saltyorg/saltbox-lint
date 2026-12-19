@@ -1,8 +1,13 @@
 export const typingDebounceMs = 300;
 export const typingDocumentLimit = 32;
 
+export interface LiveCheckTimers {
+  setTimeout(callback: () => void, milliseconds: number): unknown;
+  clearTimeout(timer: unknown): void;
+}
+
 interface Entry {
-  timer?: ReturnType<typeof setTimeout>;
+  timer?: unknown;
   active?: AbortController;
   work?: Promise<void>;
   ready: boolean;
@@ -18,12 +23,15 @@ export class LiveChecks<Document extends object> {
     signal: AbortSignal,
   ) => Promise<void>;
   private readonly failed: (error: unknown) => void;
+  private readonly timers: LiveCheckTimers;
   constructor(
     run: (document: Document, signal: AbortSignal) => Promise<void>,
     failed: (error: unknown) => void,
+    timers: LiveCheckTimers = { setTimeout, clearTimeout },
   ) {
     this.run = run;
     this.failed = failed;
+    this.timers = timers;
   }
 
   schedule(document: Document): void {
@@ -43,9 +51,9 @@ export class LiveChecks<Document extends object> {
     entry.cancelled = false;
     entry.ready = false;
     entry.active?.abort();
-    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.timer !== undefined) this.timers.clearTimeout(entry.timer);
     const owned = entry;
-    entry.timer = setTimeout(() => {
+    entry.timer = this.timers.setTimeout(() => {
       owned.timer = undefined;
       owned.ready = true;
       this.start(document, owned);
@@ -74,7 +82,7 @@ export class LiveChecks<Document extends object> {
     if (!entry) return;
     entry.cancelled = true;
     entry.ready = false;
-    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.timer !== undefined) this.timers.clearTimeout(entry.timer);
     entry.timer = undefined;
     entry.active?.abort();
     if (!entry.active) this.entries.delete(document);

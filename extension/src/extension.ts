@@ -1,4 +1,4 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import * as path from "node:path";
 import {
   EditorIntegration,
@@ -7,6 +7,7 @@ import {
 } from "./editor.ts";
 import { rootMarker } from "./roots.ts";
 import { updateProviders, type ProviderRegistration } from "./providers.ts";
+import { runtimeVscode } from "./vscode-runtime.ts";
 
 let activeEditor: EditorIntegration | undefined;
 let deactivation: Promise<void> | undefined;
@@ -48,7 +49,8 @@ export function activate(
   context: vscode.ExtensionContext,
   adapters: Partial<EditorAdapters> = {},
 ): void {
-  if (!vscode.workspace.isTrusted) return;
+  const api = adapters.vscode ?? runtimeVscode();
+  if (!api.workspace.isTrusted) return;
   const editor = new EditorIntegration(
     context.asAbsolutePath(
       path.join(
@@ -56,72 +58,69 @@ export function activate(
         "saltbox-lint" + (process.platform === "win32" ? ".exe" : ""),
       ),
     ),
-    adapters,
+    { ...adapters, vscode: api },
   );
   activeEditor = editor;
   const providers = new Map<string, ProviderRegistration>();
-  const refreshProviders = () => updateProviders(editor, providers);
+  const refreshProviders = () =>
+    updateProviders(editor, providers, { vscode: api });
   context.subscriptions.push(
     editor,
     editor.onDidChangeEligibility(refreshProviders),
-    new vscode.Disposable(() => {
+    new api.Disposable(() => {
       for (const registration of providers.values())
         registration.disposable.dispose();
       providers.clear();
     }),
   );
   context.subscriptions.push(
-    vscode.commands.registerCommand("saltboxLint.explainRule", (id?: string) =>
+    api.commands.registerCommand("saltboxLint.explainRule", (id?: string) =>
       editor.explainRule(id),
     ),
-    vscode.commands.registerCommand("saltboxLint.showImpact", () =>
+    api.commands.registerCommand("saltboxLint.showImpact", () =>
       editor.navigation.impact(),
     ),
-    vscode.commands.registerCommand("saltboxLint.showStatus", () =>
+    api.commands.registerCommand("saltboxLint.showStatus", () =>
       editor.showStatus(),
     ),
-    vscode.commands.registerCommand("saltboxLint.checkDocument", () => {
-      const document = vscode.window.activeTextEditor?.document;
+    api.commands.registerCommand("saltboxLint.checkDocument", () => {
+      const document = api.window.activeTextEditor?.document;
       return document && editor.check(document, true);
     }),
-    vscode.commands.registerCommand("saltboxLint.checkWorkspace", () =>
+    api.commands.registerCommand("saltboxLint.checkWorkspace", () =>
       editor.checkWorkspace(),
     ),
-    vscode.commands.registerCommand("saltboxLint.fixAll", (uri?: vscode.Uri) =>
+    api.commands.registerCommand("saltboxLint.fixAll", (uri?: vscode.Uri) =>
       editor.fixAll(uri),
     ),
-    vscode.commands.registerCommand(
+    api.commands.registerCommand(
       "saltboxLint.applySharedFix",
       (uri: vscode.Uri, hash: string, id: string, reportId: string) =>
         editor.applyShared(uri, hash, id, reportId),
     ),
-    vscode.window.tabGroups.onDidChangeTabs((event) => {
+    api.window.tabGroups.onDidChangeTabs((event) => {
       for (const tab of event.closed)
-        for (const uri of tabDocumentUris(tab)) {
-          const document = vscode.workspace.textDocuments.find(
+        for (const uri of tabDocumentUris(tab, api)) {
+          const document = api.workspace.textDocuments.find(
             (doc) => doc.uri.toString() === uri.toString(),
           );
           if (document) editor.close(document);
         }
       for (const tab of event.opened)
-        for (const uri of tabDocumentUris(tab)) {
-          const document = vscode.workspace.textDocuments.find(
+        for (const uri of tabDocumentUris(tab, api)) {
+          const document = api.workspace.textDocuments.find(
             (doc) => doc.uri.toString() === uri.toString(),
           );
           if (document) editor.open(document);
         }
     }),
-    vscode.workspace.onDidOpenTextDocument((document) => editor.open(document)),
-    vscode.workspace.onDidSaveTextDocument((document) =>
-      editor.saved(document),
-    ),
-    vscode.workspace.onDidChangeTextDocument((event) => {
+    api.workspace.onDidOpenTextDocument((document) => editor.open(document)),
+    api.workspace.onDidSaveTextDocument((document) => editor.saved(document)),
+    api.workspace.onDidChangeTextDocument((event) => {
       if (event.contentChanges.length) editor.change(event.document);
     }),
-    vscode.workspace.onDidCloseTextDocument((document) =>
-      editor.close(document),
-    ),
-    vscode.workspace.onDidRenameFiles((event) =>
+    api.workspace.onDidCloseTextDocument((document) => editor.close(document)),
+    api.workspace.onDidRenameFiles((event) =>
       editor.refresh(
         event.files
           .filter((file) =>
@@ -132,19 +131,19 @@ export function activate(
           .flatMap((file) => [file.oldUri, file.newUri]),
       ),
     ),
-    vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+    api.workspace.onDidChangeWorkspaceFolders((event) => {
       editor.configureRoots();
       editor.refresh(
         [...event.added, ...event.removed].map((folder) => folder.uri),
       );
     }),
-    vscode.workspace.onDidChangeConfiguration((event) => {
-      const affected = (vscode.workspace.workspaceFolders ?? []).filter(
-        (folder) => event.affectsConfiguration("saltboxLint.root", folder.uri),
+    api.workspace.onDidChangeConfiguration((event) => {
+      const affected = (api.workspace.workspaceFolders ?? []).filter((folder) =>
+        event.affectsConfiguration("saltboxLint.root", folder.uri),
       );
       if (affected.length) editor.configureRoots();
     }),
   );
-  for (const document of vscode.workspace.textDocuments)
+  for (const document of api.workspace.textDocuments)
     editor.checkBackground(document);
 }
