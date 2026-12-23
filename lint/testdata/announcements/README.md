@@ -1,8 +1,9 @@
 # Announcements contract fixtures
 
 Byte-exact copies of Saltbox's announcements contract version 1 (GPL-3.0,
-saltyorg/Saltbox branch `feat/role-metadata` at
-e4226f915a00ac761b9cfe2c08bf2195a1a3a18c):
+saltyorg/Saltbox master at 54ff218ad5f126c0c48b1fab68f230ca9d66159a,
+"feat(schema): add the announcements conditions contract version 1", which
+last changed them):
 
 - `announcements.v1.schema.json` is `schema/announcements.v1.schema.json`;
 - `cases/*.yml` are the conformance corpus,

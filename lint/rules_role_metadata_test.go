@@ -110,7 +110,7 @@ func TestRoleMetadataSchemaInvalid(t *testing.T) {
 		{"unknown field", immichPath, base + "extra: \"x\"\n", "additional", "extra", nil},
 		{"both instance models", immichPath, "schema: 1\ninstances:\n  multi: []\n  single: \"x\"\n", "maxProperties", "", nil},
 		{"bad instance name", immichPath, "schema: 1\ninstances:\n  single: \"-x\"\n", "does not match pattern", "\"-x\"", nil},
-		// Saltbox 30b2cc8f: two characters at least, as Docker requires.
+		// Saltbox 07f6c7f4: two characters at least, as Docker requires.
 		{"one-character instance name", immichPath, "schema: 1\ninstances:\n  single: \"a\"\n", "does not match pattern", "\"a\"", nil},
 		{"plain string", immichPath, "schema: 1\ninstances:\n  single: immich\n", "double-quoted", "immich", nil},
 		{"single-quoted string", immichPath, "schema: 1\ninstances:\n  single: 'immich'\n", "double-quoted", "'immich'", nil},
